@@ -7,11 +7,12 @@ Módulo 2: Resposta Dinâmica de Sensoriamento (I × t — Ciclos de Gás, Umida
   - Correção opcional de deriva de linha de base (Drift Linear / Polinomial / Âncoras Pré-Pulso)
   - Extração cinética completa por ciclo: Sensibilidade (ΔI/I₀ %), Tempo de Resposta (t90),
     Tempo de Recuperação (t_rec90) com interpolação sub-ponto e Taxa de Recuperação (%)
+  - Cálculo e seleção de todos os CoVs (%) possíveis por bloco (entre ciclos e estabilidade de base/purga)
   - Descarte opcional/padrão do último ponto (bug de fim de aquisição), corte em 17 min e
     dois gráficos/análises: todos os ciclos (0–17 min) e sem o 1º ciclo.
 """
 
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -42,7 +43,101 @@ ICON = "⏱️"
 ORDER = 20
 
 _ORIGEM_REGISTRO = "addon_02_keithley_it"
-_UNIDADES_IT = {"sensibilidade": "%", "t90": "s", "t_rec90": "s", "recuperacao": "%", "I0": "A"}
+_UNIDADES_IT = {
+    "sensibilidade": "%",
+    "t90": "s",
+    "t_rec90": "s",
+    "recuperacao": "%",
+    "I0": "A",
+    "cov_i_base_pct": "%",
+    "cov_i_pico_pct": "%",
+    "cov_delta_i_pct": "%",
+    "cov_sensibilidade_pct": "%",
+    "cov_t90_pct": "%",
+    "cov_t_rec90_pct": "%",
+    "cov_recuperacao_pct": "%",
+    "cov_estabilidade_pre_pct": "%",
+    "cov_estabilidade_purga_pct": "%",
+}
+
+_MAPA_COV_COLUNAS: Dict[str, Tuple[str, str]] = {
+    "CoV I_base (%)": ("I_base (µA)", "cov_i_base_pct"),
+    "CoV I_pico (%)": ("I_pico (µA)", "cov_i_pico_pct"),
+    "CoV ΔI (µA)": ("ΔI (µA)", "cov_delta_i_pct"),
+    "CoV Sensibilidade (%)": ("Sensib. ΔI/I₀ (%)", "cov_sensibilidade_pct"),
+    "CoV t90 (%)": ("t90 (s)", "cov_t90_pct"),
+    "CoV t_rec90 (%)": ("t_rec90 (s)", "cov_t_rec90_pct"),
+    "CoV Recuperação (%)": ("Recuperação (%)", "cov_recuperacao_pct"),
+    "CoV Ruído Pré-Base (%)": ("Ruído Pré-Base (%)", "cov_estabilidade_pre_pct"),
+    "CoV Ruído Purga (%)": ("Ruído Purga (%)", "cov_estabilidade_purga_pct"),
+}
+
+
+def _calc_cov_pct(valores) -> float:
+    """Calcula CoV (%) = (std_amostral / |media|) * 100 com proteção para poucos pontos ou média nula."""
+    arr = np.asarray(valores, dtype=float)
+    arr = arr[np.isfinite(arr)]
+    if arr.size < 2:
+        return np.nan
+    media = float(np.mean(arr))
+    if np.isclose(media, 0.0, atol=1e-18):
+        return np.nan
+    desvio = float(np.std(arr, ddof=1))
+    return float((desvio / abs(media)) * 100.0)
+
+
+def _calcular_covs_bloco(
+    metricas_ciclos: List[dict],
+    t_plot: np.ndarray,
+    i_amp_si: np.ndarray,
+    janelas_exibir: List[Tuple[float, float]],
+    t_max_corte: float,
+) -> Tuple[Dict[str, float], Dict[str, float]]:
+    """
+    Retorna:
+      1) covs_por_rotulo: {"CoV Sensibilidade (%)": valor, ...}
+      2) covs_por_chave_reg: {"cov_sensibilidade_pct": valor, ...}
+    """
+    df_mc = pd.DataFrame(metricas_ciclos) if metricas_ciclos else pd.DataFrame()
+
+    ruidos_pre: List[float] = []
+    ruidos_purga: List[float] = []
+
+    for idx_j, (j_ini, j_fim) in enumerate(janelas_exibir):
+        dur_pulso = max(1e-6, j_fim - j_ini)
+        prox_ini = janelas_exibir[idx_j + 1][0] if (idx_j + 1) < len(janelas_exibir) else t_max_corte
+
+        mask_pre = (t_plot >= j_ini - 0.35 * dur_pulso) & (t_plot <= j_ini)
+        if np.sum(mask_pre) >= 3:
+            pts_pre = i_amp_si[mask_pre]
+            med_pre = float(np.mean(pts_pre))
+            if not np.isclose(med_pre, 0.0, atol=1e-18):
+                ruidos_pre.append(float((np.std(pts_pre, ddof=1) / abs(med_pre)) * 100.0))
+
+        mask_purga = (t_plot >= j_fim) & (t_plot <= prox_ini)
+        if np.sum(mask_purga) >= 3:
+            pts_pur = i_amp_si[mask_purga]
+            med_pur = float(np.mean(pts_pur))
+            if not np.isclose(med_pur, 0.0, atol=1e-18):
+                ruidos_purga.append(float((np.std(pts_pur, ddof=1) / abs(med_pur)) * 100.0))
+
+    covs_rotulo: Dict[str, float] = {}
+    covs_chave: Dict[str, float] = {}
+
+    for rotulo, (col_df, chave_reg) in _MAPA_COV_COLUNAS.items():
+        if rotulo == "CoV Ruído Pré-Base (%)":
+            val = _calc_cov_pct(ruidos_pre)
+        elif rotulo == "CoV Ruído Purga (%)":
+            val = _calc_cov_pct(ruidos_purga)
+        elif not df_mc.empty and col_df in df_mc.columns:
+            val = _calc_cov_pct(df_mc[col_df].to_numpy())
+        else:
+            val = np.nan
+
+        covs_rotulo[rotulo] = val
+        covs_chave[chave_reg] = val
+
+    return covs_rotulo, covs_chave
 
 
 def _interpolar_tempo_90(t_arr: np.ndarray, progresso: np.ndarray, nivel: float = 0.90) -> float:
@@ -183,12 +278,12 @@ def _calcular_ciclos(
 
         idx_ext = int(np.argmax(np.abs(i_pulso - i_base_c)))
         i_pico_c = float(i_pulso[idx_ext])
-        delta_i = i_pico_c - i_base_c
-        sens_pct = (delta_i / abs(i_base_c)) * 100.0 if abs(i_base_c) > 1e-18 else np.nan
+        delta_i_ua = (i_pico_c - i_base_c) * 1e6
+        sens_pct = ((i_pico_c - i_base_c) / abs(i_base_c)) * 100.0 if abs(i_base_c) > 1e-18 else np.nan
 
         t90_plot_unid = np.nan
-        if abs(delta_i) > 1e-18:
-            progresso_resp = (i_pulso - i_base_c) / delta_i
+        if abs(i_pico_c - i_base_c) > 1e-18:
+            progresso_resp = (i_pulso - i_base_c) / (i_pico_c - i_base_c)
             t90_plot_unid = _interpolar_tempo_90(t_pulso, progresso_resp, nivel=0.90)
             if np.isfinite(t90_plot_unid):
                 t_abs_90 = float(t_pulso[0]) + t90_plot_unid
@@ -226,6 +321,7 @@ def _calcular_ciclos(
                 f"Pulso ({sigla_t_plot})": f"{j_ini:g} – {j_fim:g}",
                 "I_base (µA)": round(i_base_c * 1e6, 3),
                 "I_pico (µA)": round(i_pico_c * 1e6, 3),
+                "ΔI (µA)": round(delta_i_ua, 3),
                 "Sensib. ΔI/I₀ (%)": round(sens_pct, 2) if np.isfinite(sens_pct) else np.nan,
                 "t90 (s)": round(t90_plot_unid * fator_plot_para_seg, 2) if np.isfinite(t90_plot_unid) else np.nan,
                 "t_rec90 (s)": round(trec90_plot_unid * fator_plot_para_seg, 2) if np.isfinite(trec90_plot_unid) else np.nan,
@@ -234,6 +330,55 @@ def _calcular_ciclos(
         )
 
     return metricas_ciclos, pontos_t90_plot, pontos_trec_plot
+
+
+def _render_bloco_covs(
+    *,
+    sufixo_key: str,
+    legenda_it: str,
+    covs_rotulo: Dict[str, float],
+    usar_virgula: bool,
+    cfg_plot: dict,
+) -> None:
+    """Exibe seletor e métricas de CoV (%) para o bloco atual."""
+    st.markdown("#### Coeficientes de Variação (CoV %)")
+    todos_rotulos = list(covs_rotulo.keys())
+    validos_padrao = [k for k, v in covs_rotulo.items() if np.isfinite(v)]
+    if not validos_padrao:
+        validos_padrao = todos_rotulos
+
+    selecionados = st.multiselect(
+        "Escolha quais CoVs exibir e exportar neste bloco:",
+        options=todos_rotulos,
+        default=validos_padrao,
+        key=f"it_cov_sel_{sufixo_key}",
+    )
+
+    if not selecionados:
+        st.caption("Nenhum CoV selecionado para exibição neste bloco.")
+        return
+
+    cols = st.columns(min(len(selecionados), 3))
+    linhas_export = []
+    for idx_c, nome_cov in enumerate(selecionados):
+        val = covs_rotulo.get(nome_cov, np.nan)
+        if np.isfinite(val):
+            texto_metrica = f"{fmt_num(float(val), 2, usar_virgula)} %"
+            val_export = round(float(val), 4)
+        else:
+            texto_metrica = "—"
+            val_export = np.nan
+
+        cols[idx_c % len(cols)].metric(nome_cov, texto_metrica)
+        linhas_export.append({"Indicador": nome_cov, "Valor (%)": val_export})
+
+    botao_download_csv(
+        pd.DataFrame(linhas_export),
+        f"CoVs_Ixt_{legenda_it}_{sufixo_key}",
+        cfg_plot,
+        f"it_cov_csv_{sufixo_key}",
+        label="📉 Baixar CoVs Selecionados (.CSV)",
+    )
 
 
 def _render_bloco_grafico(
@@ -254,6 +399,7 @@ def _render_bloco_grafico(
     converter_si_fn,
     janelas_exibir: List[Tuple[float, float]],
     metricas_ciclos: List[dict],
+    covs_rotulo: Dict[str, float],
     pontos_t90_plot: List[Tuple[float, float]],
     pontos_trec_plot: List[Tuple[float, float]],
     t_min_corte: float,
@@ -266,7 +412,7 @@ def _render_bloco_grafico(
     usar_virgula: bool,
     cfg_plot: dict,
 ) -> None:
-    """Renderiza um gráfico Origin + tabela/métricas/exportação para um recorte de ciclos."""
+    """Renderiza um gráfico Origin + tabela/métricas/CoVs/exportação para um recorte de ciclos."""
     st.markdown(f"### {subtitulo}")
 
     t_ini_plot = t_min_corte if t_min_exibir is None else max(t_min_corte, float(t_min_exibir))
@@ -394,6 +540,14 @@ def _render_bloco_grafico(
                 f"it_ciclos_{sufixo_key}",
                 label="📊 Baixar Métricas dos Ciclos (.CSV)",
             )
+
+        _render_bloco_covs(
+            sufixo_key=sufixo_key,
+            legenda_it=legenda_it,
+            covs_rotulo=covs_rotulo,
+            usar_virgula=usar_virgula,
+            cfg_plot=cfg_plot,
+        )
 
     plt.close(fig_it)
 
@@ -671,34 +825,49 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     y_it, lbl_y_it = _converter_si_para_eixo_y(i_amp_si)
 
-    # 4. Métricas de todos os ciclos (0–17 min) e sem o 1º ciclo
+    # 4. Métricas e CoVs de todos os ciclos (0–17 min) e sem o 1º ciclo
     metricas_todos, pt90_todos, ptrec_todos = _calcular_ciclos(
         t_plot, i_amp_si, y_it, janelas_validas, t_max_corte, sigla_t_plot, fator_plot_para_seg, criterio_trec
     )
+    covs_rotulo_todos, covs_chave_todos = _calcular_covs_bloco(
+        metricas_todos, t_plot, i_amp_si, janelas_validas, t_max_corte
+    )
+
     janelas_sem_1o = janelas_validas[1:] if len(janelas_validas) > 1 else []
     metricas_sem_1o, pt90_sem_1o, ptrec_sem_1o = _calcular_ciclos(
         t_plot, i_amp_si, y_it, janelas_sem_1o, t_max_corte, sigla_t_plot, fator_plot_para_seg, criterio_trec
     )
+    covs_rotulo_sem_1o, covs_chave_sem_1o = _calcular_covs_bloco(
+        metricas_sem_1o, t_plot, i_amp_si, janelas_sem_1o, t_max_corte
+    )
 
     # Registro central: usa análise sem o 1º ciclo quando houver >= 2 ciclos, senão todos os ciclos
     metricas_reg = metricas_sem_1o if len(metricas_sem_1o) >= 1 else metricas_todos
+    covs_reg = covs_chave_sem_1o if len(metricas_sem_1o) >= 1 else covs_chave_todos
+
     if metricas_reg:
         df_reg_ciclos = pd.DataFrame(metricas_reg)
 
         def _media_ou_nan(coluna: str) -> float:
+            if coluna not in df_reg_ciclos.columns:
+                return float("nan")
             serie = df_reg_ciclos[coluna].dropna()
             return float(serie.mean()) if len(serie) else float("nan")
 
+        payload_registro = {
+            "sensibilidade": _media_ou_nan("Sensib. ΔI/I₀ (%)"),
+            "t90": _media_ou_nan("t90 (s)"),
+            "t_rec90": _media_ou_nan("t_rec90 (s)"),
+            "recuperacao": _media_ou_nan("Recuperação (%)"),
+            "n_ciclos": int(len(df_reg_ciclos)),
+            "I0": float(i0_base),
+        }
+        for chave_cov, val_cov in covs_reg.items():
+            payload_registro[chave_cov] = float(val_cov) if np.isfinite(val_cov) else float("nan")
+
         coletor.adicionar(
             legenda_it,
-            {
-                "sensibilidade": _media_ou_nan("Sensib. ΔI/I₀ (%)"),
-                "t90": _media_ou_nan("t90 (s)"),
-                "t_rec90": _media_ou_nan("t_rec90 (s)"),
-                "recuperacao": _media_ou_nan("Recuperação (%)"),
-                "n_ciclos": int(len(df_reg_ciclos)),
-                "I0": float(i0_base),
-            },
+            payload_registro,
             unidades=_UNIDADES_IT,
             meta={
                 "arquivo": nome_arquivo_it,
@@ -730,6 +899,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         converter_si_fn=_converter_si_para_eixo_y,
         janelas_exibir=janelas_validas,
         metricas_ciclos=metricas_todos,
+        covs_rotulo=covs_rotulo_todos,
         pontos_t90_plot=pt90_todos,
         pontos_trec_plot=ptrec_todos,
         t_min_corte=t_min_corte,
@@ -767,6 +937,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         converter_si_fn=_converter_si_para_eixo_y,
         janelas_exibir=janelas_sem_1o,
         metricas_ciclos=metricas_sem_1o,
+        covs_rotulo=covs_rotulo_sem_1o,
         pontos_t90_plot=pt90_sem_1o,
         pontos_trec_plot=ptrec_sem_1o,
         t_min_corte=t_min_corte,
