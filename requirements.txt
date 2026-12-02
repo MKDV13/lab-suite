@@ -1,0 +1,10 @@
+# Suite Analitica Modular - dependencias de execucao
+# Instalar manualmente:  python -m pip install -r requirements.txt
+# O Iniciar_Suite.bat confere este arquivo a cada inicializacao do servidor.
+# Use apenas ">=" ou "==" nas linhas (o conferidor ignora outros operadores).
+
+streamlit>=1.37    # app.py usa st.fragment; addon_03 usa st.rerun(scope="app")
+numpy>=1.24
+pandas>=2.0
+matplotlib>=3.7
+scipy>=1.10        # addon_04: least_squares, find_peaks, savgol_filter (ajuste CNLS)
