@@ -62,11 +62,11 @@ from core.ui import legenda_origin, nova_figura_origin
 BASE_DIR = Path(__file__).resolve().parent.parent
 HC_EV_NM = 1239.841984  # h·c em eV·nm (mesmo valor do add-on UV-Vis)
 
-ADDON_IV = "addon_01_keithley_iv"
-ADDON_IT = "addon_02_keithley_it"
-ADDON_EIS = "addon_03_solartron_eis"
-ADDON_ZVIEW = "addon_04_zview_predictor"
-ADDON_UVVIS = "addon_05_cary_uvvis"
+ADDON_IV = "addon_iv_dc"
+ADDON_IT = "addon_it_transiente"
+ADDON_EIS = "addon_eis_solartron"
+ADDON_ZVIEW = "addon_zview_preditor"
+ADDON_UVVIS = "addon_uvvis"
 
 PALETA_CONJUNTA = PALETAS_CORES["origin_classico"]
 
@@ -191,7 +191,7 @@ def _por_arquivo_e_media(
 
 
 # ==============================================================================
-# I×V (KEITHLEY) — reaproveita addon_01: _interpolar_ramo, _ajustar_reta_ohm, _integrar_trapezio, _meta_registro_iv
+# I×V (DC / KEITHLEY) — reaproveita addon_iv_dc: _interpolar_ramo, _ajustar_reta_ohm, _integrar_trapezio, _meta_registro_iv
 # ==============================================================================
 IV_MODOS = ("consolidada", "ida", "volta", "histerese")
 IV_ROTULO_MODO = {
@@ -322,7 +322,7 @@ def _iv_figura_grupo(
 
 
 # ==============================================================================
-# I×t (KEITHLEY) — reaproveita addon_02: _estimar_curva_drift, _calcular_ciclos, _calcular_covs_bloco, _UNIDADES_IT
+# I×t (KEITHLEY) — reaproveita addon_it_transiente: _estimar_curva_drift, _calcular_ciclos, _calcular_covs_bloco, _UNIDADES_IT
 # ==============================================================================
 IT_DRIFTS = (
     "Desativada (Sinal Original)",
@@ -603,7 +603,7 @@ def _it_figura_grupo(
 
 
 # ==============================================================================
-# EIS (SOLARTRON) — métricas espelham addon_03 (4 estatísticas diretas das colunas)
+# EIS (SOLARTRON) — métricas espelham addon_eis_solartron (4 estatísticas diretas das colunas)
 # ==============================================================================
 EIS_PARAMETROS = {"inverter_sinal_zim": None, "faixa_log_f": None}
 
@@ -726,7 +726,7 @@ def _eis_figura_grupo(
 
 
 # ==============================================================================
-# ZVIEW — reaproveita addon_04: executar_predicao_cnls_cached (com cache), ResultadoCircuito,
+# ZVIEW — reaproveita addon_zview_preditor: executar_predicao_cnls_cached (com cache), ResultadoCircuito,
 #         _registrar_resultado_zview (via coletor de captura) e desenhar_esquema_zview
 # ==============================================================================
 ZV_PESOS = ("Modulus (Padrão ZView)", "Proporcional à Escala Máxima")
@@ -836,7 +836,7 @@ def _zv_figura_grupo(
 
 
 # ==============================================================================
-# UV-VIS (CARY) — reaproveita addon_05: _calcular_w_spano_mev, _encontrar_janela_linear_tauc, _UNIDADES_UVVIS
+# UV-VIS (CARY) — reaproveita addon_uvvis: _calcular_w_spano_mev, _encontrar_janela_linear_tauc, _UNIDADES_UVVIS
 # ==============================================================================
 UV_TRANSICOES = {
     "direta_permitida": 2.0,

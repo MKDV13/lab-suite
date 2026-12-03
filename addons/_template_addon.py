@@ -5,8 +5,8 @@ Modelo oficial copiável para criação de novos módulos (Add-ons) na plataform
 
 Arquivos iniciados por `_` são ignorados automaticamente pelo carregador de `app.py`.
 Para criar um novo módulo (ex.: transistores orgânicos, DSC, TGA, perfilometria, Hall):
-  1. Copie este arquivo para `addons/addon_07_meu_modulo.py` (sem `_` inicial),
-     ou envie o `.py` pelo instalador da barra lateral em `app.py`.
+  1. Copie este arquivo para `addons/addon_meu_modulo.py` (nome descritivo em snake_case,
+     sem numeração fixa e sem `_` inicial), ou envie o `.py` pelo instalador da barra lateral em `app.py`.
   2. Mantenha o contrato obrigatório no topo do arquivo:
        - TITLE (str): nome exibido na aba
        - ICON  (str): ícone curto da aba
@@ -338,7 +338,7 @@ def _render_corpo(cfg_plot: dict) -> None:
 def render(cfg_plot: dict) -> None:
     """
     Ponto de entrada obrigatório chamado pelo `app.py` dentro de um `@st.fragment`.
-    Para publicar métricas no Relatório Consolidado (`addon_99`), envolva `_render_corpo`
+    Para publicar métricas no Relatório Consolidado (`addon_relatorio_consolidado.py`), envolva `_render_corpo`
     com `with sessao_resultados("MinhaTecnica", "meu_addon", cfg_plot, "key_reg") as coletor:`.
     """
     _render_corpo(cfg_plot)

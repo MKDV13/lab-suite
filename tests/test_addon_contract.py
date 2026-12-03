@@ -10,6 +10,7 @@ import ast
 import importlib.util
 import inspect
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -94,6 +95,41 @@ class TestContratoAddons:
 
     def test_todos_addons_reais_importam_e_respeitam_contrato(self):
         _validar_pasta_addons(PASTA_ADDONS, min_modulos=6)
+
+    def test_addons_sem_numeracao_fixa_e_ordenacao_por_order_preservada(self):
+        from core import lote_tecnicas
+
+        descobertos = app._listar_arquivos_addons(PASTA_ADDONS)
+        assert all(not re.match(r"^addon_\d+_", p.name) for p in descobertos), (
+            f"Add-ons não devem usar numeração fixa no nome do arquivo: {[p.name for p in descobertos]}"
+        )
+
+        modulos, erros = app._importar_addons(PASTA_ADDONS)
+        assert erros == []
+        esperados = [
+            ("addon_iv_dc.py", 10.0),
+            ("addon_it_transiente.py", 20.0),
+            ("addon_eis_solartron.py", 30.0),
+            ("addon_zview_preditor.py", 40.0),
+            ("addon_uvvis.py", 50.0),
+            ("addon_eis_quantitativo.py", 60.0),
+            ("addon_lote_amostras.py", 980.0),
+            ("addon_relatorio_consolidado.py", 990.0),
+        ]
+        observados = [(m["filename"], float(m["order"])) for m in modulos]
+        for esperado in esperados:
+            assert esperado in observados
+        posicoes = [observados.index(e) for e in esperados]
+        assert posicoes == sorted(posicoes)
+
+        for stem in (
+            lote_tecnicas.ADDON_IV,
+            lote_tecnicas.ADDON_IT,
+            lote_tecnicas.ADDON_EIS,
+            lote_tecnicas.ADDON_ZVIEW,
+            lote_tecnicas.ADDON_UVVIS,
+        ):
+            assert (PASTA_ADDONS / f"{stem}.py").is_file()
 
     def test_app_nao_carrega_community_addons_automaticamente(self):
         assert PASTA_COMMUNITY_ADDONS.is_dir()

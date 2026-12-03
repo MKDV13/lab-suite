@@ -19,10 +19,11 @@ Aplicação modular em Streamlit para análise, visualização e exportação de
   - `core/eis_core.py`: leitura/normalização de EIS (`.csv`), inferência de metadados, validação Kramers-Kronig (Voigt linearizado), ajuste de circuito equivalente (`scipy.optimize.least_squares`) e gráficos Nyquist por amostra / Bode comparativo / Resíduos.
   - `core/presets_export.py`: presets de estilo (incluindo paletas adequadas a daltonismo como Okabe-Ito e Paul Tol) e empacotamento consolidado em `.zip` em memória (`io.BytesIO`).
   - `core/lote.py`, `core/lote_tecnicas.py` e `core/resultados.py`: processamento em lote por amostra canônica e registro central de métricas.
-- `addons/`: módulos de análise e visualização carregados dinamicamente como abas, incluindo:
-  - `addons/addon_06_eis_quantitativo.py`: **EIS Quantitativo (EEC & KK)** — análise espectral, validação Kramers-Kronig, ajuste nas topologias `R_s + (R_1 || C_1)`, `R_s + (R_1 || CPE_1)` e `R_s + (R_1 || CPE_1) + (R_2 || CPE_2)`, presets visuais e exportação completa em `.zip`.
-  - `addons/addon_98_lote_amostras.py`: **Processamento em Lote** — integra todas as técnicas (incluindo `EIS Quantitativo (EEC & KK)`) com geração de gráficos por amostra/grupo e download consolidado em `.zip` com `MANIFEST.json`.
-  - `addons/addon_99_relatorio_consolidado.py`: consolidação das métricas entre técnicas e extensões de pesquisa (`report_extensions/`).
+- `addons/`: módulos de análise e visualização carregados dinamicamente como abas (ordenados exclusivamente pela constante `ORDER`, sem numeração fixa nos nomes de arquivo), incluindo:
+  - `addons/addon_iv_dc.py`: **Curvas I×V DC (Universal / Keithley)** — análise ôhmica, semilog/retificação, histerese cíclica e densidade de corrente ($J \times V$).
+  - `addons/addon_eis_quantitativo.py`: **EIS Quantitativo (EEC & KK)** — análise espectral, validação Kramers-Kronig, ajuste nas topologias `R_s + (R_1 || C_1)`, `R_s + (R_1 || CPE_1)` e `R_s + (R_1 || CPE_1) + (R_2 || CPE_2)`, presets visuais e exportação completa em `.zip`.
+  - `addons/addon_lote_amostras.py`: **Processamento em Lote** — integra todas as técnicas (incluindo `EIS Quantitativo (EEC & KK)`) com geração de gráficos por amostra/grupo e download consolidado em `.zip` com `MANIFEST.json`.
+  - `addons/addon_relatorio_consolidado.py`: consolidação das métricas entre técnicas e extensões de pesquisa (`report_extensions/`).
 - `addons/_template_addon.py`: contrato base copiável com metadados (`TITLE`, `ICON`, `ORDER`), funções puras separadas da UI e exportação `.zip`.
 - `community_addons/`: biblioteca opcional de add-ons da comunidade (`community_addons/README.md`), não carregada automaticamente pelo `app.py` (instalação sob demanda pelo usuário), mas validada pelo contrato e pelo CI.
 - `.github/`: workflow de CI automatizado (`.github/workflows/tests.yml`) para `push`/`pull_request` em `main` e template de Pull Request (`.github/PULL_REQUEST_TEMPLATE.md`).
@@ -37,7 +38,7 @@ Aplicação modular em Streamlit para análise, visualização e exportação de
 
 ## Exportação Consolidada em `.zip` e Presets de Visualização
 
-Tanto o módulo **6. EIS Quantitativo (`addons/addon_06_eis_quantitativo.py`)** quanto o **98. Processamento em Lote (`addons/addon_98_lote_amostras.py`)** oferecem presets de estilo (`core/presets_export.py`) e geração de pacote `.zip` em memória (compatível com `st.download_button`, sem caminhos locais hardcoded), contendo:
+Tanto o módulo **6. EIS Quantitativo (`addons/addon_eis_quantitativo.py`)** quanto o **98. Processamento em Lote (`addons/addon_lote_amostras.py`)** oferecem presets de estilo (`core/presets_export.py`) e geração de pacote `.zip` em memória (compatível com `st.download_button`, sem caminhos locais hardcoded), contendo:
 
 - Tabelas consolidadas de parâmetros ajustados, incertezas (Jacobiana) e métricas espectrais/lote (`.csv`, respeitando o padrão Internacional ou Excel Brasil da barra lateral).
 - Dados experimentais normalizados e curvas ajustadas contínuas (`.csv`).
@@ -84,11 +85,11 @@ O `atualizar.bat` **não funciona** em cópias baixadas como `.zip`, pois a past
 ## Como Criar ou Instalar um Add-on
 
 - **Instalar um add-on da comunidade:** consulte o catálogo em [community_addons/README.md](community_addons/README.md) e copie o `.py` desejado para `addons/` (ou envie-o pela opção **🧩 Instalar / Gerenciar Add-ons** na barra lateral da aplicação). Os módulos de `community_addons/` não são carregados automaticamente na inicialização padrão.
-- **Uso privado / experimental (local):** mantenha o seu `.py` apenas localmente dentro de `addons/` (sem enviá-lo para a pasta padrão no repositório).
+- **Uso privado / experimental (local):** mantenha o seu `.py` apenas localmente dentro de `addons/` (sem numeração no nome, ex.: `addon_ofet_transistores.py`, ordenando a aba via `ORDER`).
 - **Criando com IA (recomendado para pesquisadores):** siga o passo a passo em [docs/CRIAR_ADDON_COM_IA.md](docs/CRIAR_ADDON_COM_IA.md) (o que anexar na IDE ou no chat web, prompt-molde e validação). Se estiver usando um agente de código na IDE, instrua-o a seguir [AGENTS.md](AGENTS.md).
 - **Criando manualmente a partir do template:**
   1. Leia o guia rápido em [docs/CRIANDO_ADDONS.md](docs/CRIANDO_ADDONS.md) e use `addons/_template_addon.py` como ponto de partida (arquivos iniciados por `_` são ignorados automaticamente pelo carregador).
-  2. Defina `TITLE`, `ICON`, `ORDER` e implemente `render(cfg_plot)`.
+  2. Use um nome descritivo em `snake_case` **sem numeração fixa no nome do arquivo** (`addon_<tecnica>.py`), defina `TITLE`, `ICON`, `ORDER` e implemente `render(cfg_plot)`.
   3. Para testar localmente, coloque o arquivo `.py` em `addons/` ou envie-o diretamente pela opção **Instalar / Gerenciar Add-ons** na barra lateral da aplicação.
 
 ## Contribuindo com a Comunidade (Pull Request)

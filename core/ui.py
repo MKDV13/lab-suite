@@ -646,7 +646,7 @@ def sessao_resultados(
     acontece UMA vez, no fim — inclusive quando o corpo sai cedo por falta de dados (registro espelhado vazio).
 
         def render(cfg_plot):
-            with sessao_resultados(TEC_IV, "addon_01", cfg_plot, "iv") as coletor:
+            with sessao_resultados(TEC_IV, "addon_iv_dc", cfg_plot, "iv") as coletor:
                 _render_corpo(cfg_plot, coletor)
     """
     coletor = ColetorResultados(tecnica, origem, cfg_plot, key_prefix, exibir_painel)

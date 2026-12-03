@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-addons/addon_02_keithley_it.py
+addons/addon_it_transiente.py
 Módulo 2: Resposta Dinâmica de Sensoriamento (I × t — Ciclos de Gás, Umidade e COVs)
   - Integrado ao extrair_keithley_it sem escalonamento oculto: seletor explícito da unidade
     de corrente bruta usando info_escala["unidade_sugerida"] exclusivamente como recomendação
@@ -42,7 +42,7 @@ TITLE = "2. Sensoriamento I × t (Ciclos)"
 ICON = "⏱️"
 ORDER = 20
 
-_ORIGEM_REGISTRO = "addon_02_keithley_it"
+_ORIGEM_REGISTRO = "addon_it_transiente"
 _UNIDADES_IT = {
     "sensibilidade": "%",
     "t90": "s",

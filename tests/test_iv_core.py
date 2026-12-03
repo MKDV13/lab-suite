@@ -2,7 +2,7 @@
 """
 tests/test_iv_core.py
 Testes unitários do núcleo universal I×V (`core/iv_core.py`) e da compatibilidade
-integral de `addons/addon_01_keithley_iv.py` com arquivos Keithley e o fluxo em lote.
+integral de `addons/addon_iv_dc.py` com arquivos Keithley e o fluxo em lote.
 """
 
 import io
@@ -21,7 +21,7 @@ RAIZ_PROJETO = Path(__file__).resolve().parents[1]
 if str(RAIZ_PROJETO) not in sys.path:
     sys.path.insert(0, str(RAIZ_PROJETO))
 
-from addons import addon_01_keithley_iv as addon_iv  # noqa: E402
+from addons import addon_iv_dc as addon_iv  # noqa: E402
 from core import lote_tecnicas  # noqa: E402
 from core.iv_core import (  # noqa: E402
     ajustar_regime_ohmico,

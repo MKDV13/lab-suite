@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-addons/addon_03_solartron_eis.py
+addons/addon_eis_solartron.py
 Módulo 3: Espectroscopia de Impedância Eletroquímica (EIS — Solartron Bode & Nyquist)
   - Integrado ao extrair_solartron_eis e ao painel retrátil render_painel_override_parser
   - Sobreposição de múltiplos espectros (ex.: Antes, Exposto à Umidade, Após Exposição)
@@ -85,7 +85,7 @@ def _publicar_para_aba4(mapa_ref: Dict[str, pd.DataFrame]) -> None:
 # ==============================================================================
 # REGISTRO CENTRAL DE RESULTADOS (core/resultados.py)
 # ==============================================================================
-_ORIGEM_REGISTRO = "addon_03_solartron_eis"
+_ORIGEM_REGISTRO = "addon_eis_solartron"
 _UNIDADES_EIS = {
     "Z_real_alta_freq": "Ω",
     "Z_real_max": "Ω",

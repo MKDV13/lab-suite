@@ -35,7 +35,7 @@ from core.parsers import OpcoesParser
 # ==============================================================================
 # CONSTANTES
 # ==============================================================================
-ORIGEM_LOTE = "addon_98_lote_amostras"
+ORIGEM_LOTE = "addon_lote_amostras"
 SCHEMA_PLANO = 1
 TIPO_PLANO = "plano_lote_amostras"
 TAMANHO_MAX_AMOSTRA = 120

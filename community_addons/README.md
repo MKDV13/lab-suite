@@ -32,7 +32,7 @@ Escolha uma das duas formas abaixo:
 ## Como Contribuir com um Novo Add-on
 
 - **Sem commits diretos na `main`:** crie uma branch e envie sua contribuição via **Pull Request**.
-- Salve o novo módulo em **`community_addons/`** (e não diretamente em `addons/`). Add-ons privados ou experimentais devem ficar apenas localmente na sua pasta `addons/`.
+- Salve o novo módulo em **`community_addons/`** (e não diretamente em `addons/`) usando nome descritivo em `snake_case` **sem numeração fixa** e sem `_` inicial (ex.: `addon_ofet_transistores.py`, com `ORDER` na faixa livre `70`–`970`). Add-ons privados ou experimentais devem ficar apenas localmente na sua pasta `addons/`.
 - Baseie-se em [`addons/_template_addon.py`](../addons/_template_addon.py) e siga as regras de [`AGENTS.md`](../AGENTS.md) (veja também [`docs/CRIAR_ADDON_COM_IA.md`](../docs/CRIAR_ADDON_COM_IA.md) e [`docs/CRIANDO_ADDONS.md`](../docs/CRIANDO_ADDONS.md)).
 - Atualize a tabela-catálogo acima com os dados do seu add-on.
 - Antes de abrir o Pull Request, valide tudo localmente:

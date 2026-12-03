@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-addons/addon_99_relatorio_consolidado.py
+addons/addon_relatorio_consolidado.py
 Módulo 99: Relatório Consolidado e Extensões de Pesquisa (core/resultados.py)
   - Agrega automaticamente todas as métricas escalares registradas por amostra e técnica
     (I×V, I×t, EIS, ZView, UV-Vis e qualquer add-on futuro)
@@ -28,7 +28,7 @@ from core.ui import cabecalho_secao, msg_aviso, msg_sem_dados
 
 TITLE = "99. Relatório Consolidado"
 ICON = "📋"
-ORDER = 99
+ORDER = 990
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 EXTENSIONS_DIR = BASE_DIR / "report_extensions"

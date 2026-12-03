@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-addons/addon_01_keithley_iv.py
-Módulo 1: Caracterização Elétrica DC (I × V Universal / 2 Terminais)
+addons/addon_iv_dc.py
+Módulo: Caracterização Elétrica DC (I × V Universal / 2 Terminais)
   - Compatível integralmente com arquivos Keithley (`.dat`, `.csv`, `.txt`) e com o fluxo em lote
   - Leitura universal via `core/addon_utils.py` (Keithley, Keysight, Autolab, Ivium, planilhas `.tsv`/`.xlsx`)
   - Modos de análise opcionais (funções puras em `core/iv_core.py`):
@@ -74,7 +74,7 @@ ICON = "⚡"
 ORDER = 10
 
 # Registro central de resultados + símbolos reutilizados por `core/lote_tecnicas.py`
-_ORIGEM_REGISTRO = "addon_01_keithley_iv"
+_ORIGEM_REGISTRO = "addon_iv_dc"
 _UNIDADES_IV: Dict[str, str] = dict(UNIDADES_IV_REGISTRO)
 _integrar_trapezio = integrar_trapezio
 _interpolar_ramo = interpolar_ramo_iv

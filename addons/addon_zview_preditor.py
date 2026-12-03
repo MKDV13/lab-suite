@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-addons/addon_04_zview_predictor.py
+addons/addon_zview_preditor.py
 Módulo 4: Preditor e Pré-Ajuste de Circuito Equivalente para o ZView 2.9c (Solartron)
   - Cache reativo (@st.cache_data) no teste causal Boukamp Lin-KK e na otimização CNLS,
     tornando instantânea qualquer troca de unidades, cores, modelos do ranking ou formato decimal
@@ -57,7 +57,7 @@ ORDER = 40
 
 # Registro central de resultados (core/resultados.py). A amostra usa a MESMA regra de nome da Aba 3
 # (legenda = nome do arquivo sem extensão), para o EIS e o ajuste ZView da mesma amostra se encontrarem.
-_ORIGEM_REGISTRO = "addon_04_zview_predictor"
+_ORIGEM_REGISTRO = "addon_zview_preditor"
 
 
 # ==============================================================================

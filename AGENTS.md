@@ -12,12 +12,12 @@ Este arquivo define as regras inegociáveis para criar ou manter módulos na pla
   - `core/presets_export.py`: presets visuais, paletas (incluindo Okabe-Ito e Paul Tol para daltonismo) e `PacoteExportacaoZip` / `empacotar_zip_em_memoria`.
   - `core/ui.py` & `core/plotting.py`: componentes visuais (`painel_entrada`, `cabecalho_secao`, `linha_metricas`, `sessao_resultados`, `aplicar_estilo_origin`, `legenda_origin`, `botao_download_csv`, `botao_download_figura`, `fmt_num`, `fmt_cientifico`).
   - `core/parsers.py`: detector multi-dialeto de tabelas científicas (`ler_arquivo_cientifico`, `OpcoesParser`).
-  - `core/resultados.py`, `core/lote.py`, `core/lote_tecnicas.py`: registro consolidado entre abas (`addon_99`) e processamento em lote (`addon_98`).
-  - `core/eis_core.py`: núcleo quantitativo de EIS (Kramers-Kronig e ajuste EEC).
-- `addons/`: módulos ativos carregados como abas (`addon_01`..`addon_06` com `ORDER` `10`..`60`; `addon_98` com `98`; `addon_99` com `99`) e template oficial `addons/_template_addon.py`.
-  - Novos módulos privados/locais devem usar nomes sem `_` inicial e ordem na faixa livre (`61`–`97`), por exemplo: `addons/addon_07_<tecnica>.py` com `ORDER = 70`.
+  - `core/resultados.py`, `core/lote.py`, `core/lote_tecnicas.py`: registro consolidado entre abas (`addon_relatorio_consolidado.py`) e processamento em lote (`addon_lote_amostras.py`).
+  - `core/eis_core.py`, `core/iv_core.py`: núcleos quantitativos puros (EIS e I×V DC universal).
+- `addons/`: módulos ativos carregados como abas sem numeração no nome do arquivo (`addon_iv_dc.py`, `addon_it_transiente.py`, `addon_eis_solartron.py`, `addon_zview_preditor.py`, `addon_uvvis.py`, `addon_eis_quantitativo.py` com `ORDER` `10`..`60`; `addon_lote_amostras.py` com `ORDER = 980`; `addon_relatorio_consolidado.py` com `ORDER = 990`) e template oficial `addons/_template_addon.py`.
+  - **Regra de nomenclatura:** novos módulos **não devem** usar numeração fixa no nome do arquivo (use apenas nome descritivo em `snake_case`, sem `_` inicial, ex.: `addon_ofet_transistores.py`), controlando a posição da aba exclusivamente por `ORDER` (faixa livre `70`–`970`).
 - `community_addons/`: biblioteca opcional de add-ons da comunidade (`community_addons/README.md`). **Não** é carregada automaticamente pelo `app.py` (o usuário instala sob demanda copiando para `addons/` ou pela barra lateral), mas é validada automaticamente por `tests/test_addon_contract.py`.
-- `tests/`: suíte `pytest` (`tests/test_addon_contract.py`, `tests/test_addon_utils.py`, `tests/test_presets_export.py`, `tests/test_eis_core.py`, `tests/test_parsers.py`).
+- `tests/`: suíte `pytest` (`tests/test_addon_contract.py`, `tests/test_addon_utils.py`, `tests/test_presets_export.py`, `tests/test_eis_core.py`, `tests/test_iv_core.py`, `tests/test_parsers.py`).
 - `docs/`: `docs/CRIANDO_ADDONS.md` e `docs/CRIAR_ADDON_COM_IA.md`.
 - `.github/`: CI automatizado em `.github/workflows/tests.yml` (`push` e `pull_request` para `main`) e `.github/PULL_REQUEST_TEMPLATE.md`.
 
@@ -25,7 +25,7 @@ Este arquivo define as regras inegociáveis para criar ou manter módulos na pla
 
 ## 2. Contrato Obrigatório de Todo Add-on
 
-Todo módulo em `addons/<nome>.py` ou `community_addons/<nome>.py` (sem `_` inicial) **deve** definir no nível de módulo:
+Todo módulo em `addons/addon_<tecnica>.py` ou `community_addons/addon_<tecnica>.py` (nome descritivo em `snake_case`, **sem numeração fixa** no arquivo e sem `_` inicial) **deve** definir no nível de módulo:
 
 1. `TITLE`: `str` não vazia (ex.: `"7. Transistores (OFET)"`).
 2. `ICON`: `str` não vazia (ex.: `"🔌"`).
@@ -102,7 +102,7 @@ Use os utilitários já existentes e testados do repositório:
 ### `core/ui.py` & `core/plotting.py`
 - `painel_entrada(...)`, `cabecalho_secao(...)`, `linha_metricas(...)`, `msg_sem_dados(...)`, `msg_aviso(...)`, `msg_erro_leitura(...)`, `legenda_origin(...)`.
 - `aplicar_estilo_origin(...)`, `botao_download_csv(...)`, `botao_download_figura(...)`, `fmt_num(...)`, `fmt_cientifico(...)`.
-- Opcional: `with sessao_resultados("Tecnica", "id_addon", cfg_efetivo, estado.key("reg")) as coletor:` para publicar métricas escalares no `addon_99_relatorio_consolidado.py`.
+- Opcional: `with sessao_resultados("Tecnica", "id_addon", cfg_efetivo, estado.key("reg")) as coletor:` para publicar métricas escalares no `addon_relatorio_consolidado.py`.
 
 ---
 

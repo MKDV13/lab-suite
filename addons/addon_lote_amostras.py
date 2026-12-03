@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-addons/addon_98_lote_amostras.py
+addons/addon_lote_amostras.py
 Processamento em lote por AMOSTRA CANÔNICA: vários arquivos de uma vez, vínculo explícito
 arquivo -> (amostra canônica, técnica, saídas, grupo de gráfico), execução com isolamento de erros
-e registro em core/resultados.py (o que alimenta automaticamente o addon_99_relatorio_consolidado
+e registro em core/resultados.py (o que alimenta automaticamente o addon_relatorio_consolidado
 e as report_extensions/).
 
 Divisão de responsabilidades (para manter a lógica testável fora do Streamlit):
@@ -50,7 +50,7 @@ from core.ui import (
 
 TITLE = "98. Processamento em Lote"
 ICON = "🗂️"
-ORDER = 98
+ORDER = 980
 
 KEY = "lote"
 TIPOS_UPLOAD = None
@@ -909,7 +909,7 @@ def _gerar_zip(
     pacote = PacoteExportacaoZip(
         cfg_plot,
         metadados={
-            "origem": "addon_98_lote_amostras",
+            "origem": nucleo.ORIGEM_LOTE,
             "n_itens_individuais": len(itens_gerais),
             "n_grupos_conjuntos": len(conjuntos),
             "n_itens_eis_eec": len(eis_lista),

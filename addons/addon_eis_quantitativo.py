@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-addons/addon_06_eis_quantitativo.py
+addons/addon_eis_quantitativo.py
 Módulo 6: Análise Quantitativa de EIS (CSV) — Validação Kramers-Kronig (Linear KK)
 e Ajuste de Circuito Equivalente (CNLS via scipy.optimize.least_squares).
   - Leitura tolerante de múltiplos dialetos CSV/encodings com normalização automática de colunas
@@ -68,7 +68,7 @@ ICON = "🔬"
 ORDER = 60
 
 _KEY = "eisq"
-_ORIGEM_REGISTRO = "addon_06_eis_quantitativo"
+_ORIGEM_REGISTRO = "addon_eis_quantitativo"
 
 
 @st.cache_data(show_spinner=False, max_entries=128)

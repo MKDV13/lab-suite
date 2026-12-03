@@ -3,8 +3,8 @@
 # O Iniciar_Suite.bat confere este arquivo a cada inicializacao do servidor.
 # Use apenas ">=" ou "==" nas linhas (o conferidor ignora outros operadores).
 
-streamlit>=1.37    # app.py usa st.fragment; addon_03 usa st.rerun(scope="app")
+streamlit>=1.37    # app.py usa st.fragment; addon_eis_solartron usa st.rerun(scope="app")
 numpy>=1.24
 pandas>=2.0
 matplotlib>=3.7
-scipy>=1.10        # addon_04, core/eis_core e addon_06: least_squares, find_peaks, savgol_filter (CNLS / EEC)
+scipy>=1.10        # addon_zview_preditor, core/eis_core e addon_eis_quantitativo: least_squares, find_peaks, savgol_filter (CNLS / EEC)

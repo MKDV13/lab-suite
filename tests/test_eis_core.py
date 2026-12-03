@@ -27,7 +27,7 @@ from core import lote as L  # noqa: E402
 from core import lote_tecnicas as LT  # noqa: E402
 from core import presets_export as PE  # noqa: E402
 from core import resultados as R  # noqa: E402
-from addons import addon_06_eis_quantitativo as A06  # noqa: E402
+from addons import addon_eis_quantitativo as A06  # noqa: E402
 
 
 def _cfg_plot_padrao(csv_br: bool = False, usar_virgula: bool = False) -> dict:

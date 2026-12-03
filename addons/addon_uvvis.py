@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-addons/addon_05_cary_uvvis.py
+addons/addon_uvvis.py
 Módulo 5: Espectroscopia de Absorção UV-Vis e Tauc Plot (Cary 100 WinUV — P3HT & P3DT)
   - Leitura nativa de planilhas multi-amostra pareadas do Cary WinUV, matrizes e arquivos individuais
   - Extração automática de λ_máx, razão vibrônica A0-0 / A0-1 e Largura de Banda de Éxcitons Livres W
@@ -42,7 +42,7 @@ ORDER = 50
 HC_EV_NM = 1239.841984  # Constante h·c em eV·nm
 
 # Registro central de resultados (core/resultados.py): a amostra é a legenda do espectro (nome editável na tela).
-_ORIGEM_REGISTRO = "addon_05_cary_uvvis"
+_ORIGEM_REGISTRO = "addon_uvvis"
 _UNIDADES_UVVIS = {"lambda_max": "nm", "E_max": "eV", "W_Spano": "meV", "Eg": "eV", "lambda_onset": "nm"}
 
 

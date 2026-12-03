@@ -29,7 +29,7 @@ Exemplo
     from core import resultados as res
 
     status = res.registrar("P3HT_A1", res.TEC_IV, {"sigma": 1.2e-3, "R2": 0.998},
-                           unidades={"sigma": "S/m"}, meta={"arquivo": "iv_a1.dat"}, origem="addon_01")
+                           unidades={"sigma": "S/m"}, meta={"arquivo": "iv_a1.dat"}, origem="addon_iv_dc")
     df = res.para_dataframe("consolidado")          # uma linha por amostra, colunas "<técnica> · <métrica>"
 """
 

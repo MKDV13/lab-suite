@@ -8,10 +8,10 @@ Este guia mostra como adicionar qualquer nova técnica de caracterização em Ci
 
 ## 1. Comece pelo Template Copiável
 
-1. Copie [`addons/_template_addon.py`](../addons/_template_addon.py) para um novo arquivo **sem `_` inicial**:
-   - **Uso privado / experimental no seu computador:** salve localmente em `addons/` (ex.: `addons/addon_07_ofet_transistores.py`).
+1. Copie [`addons/_template_addon.py`](../addons/_template_addon.py) para um novo arquivo em `snake_case`, **sem numeração fixa no nome** e **sem `_` inicial** (ex.: `addon_ofet_transistores.py`):
+   - **Uso privado / experimental no seu computador:** salve localmente em `addons/` (ex.: `addons/addon_ofet_transistores.py`).
    - **Compartilhar com a comunidade via Pull Request:** salve em [`community_addons/`](../community_addons/README.md) (para não alterar a instalação padrão de `addons/`).
-   > **Regra do carregador (`app.py`):** arquivos iniciados por `_` (como `_template_addon.py`) são ignorados automaticamente na inicialização da suíte, e `community_addons/` **não** é carregado automaticamente. Qualquer outro `.py` em `addons/` vira uma aba ordenada por `ORDER`.
+   > **Regra do carregador (`app.py`):** arquivos iniciados por `_` (como `_template_addon.py`) são ignorados automaticamente na inicialização da suíte, e `community_addons/` **não** é carregado automaticamente. Não coloque números no nome do arquivo — a ordem das abas na interface é controlada exclusivamente por `ORDER` (faixa livre `70`–`970`; `980` e `990` ficam reservados para Lote e Relatório Consolidado).
 
 2. Defina o contrato obrigatório no topo do arquivo:
    ```python
@@ -53,7 +53,7 @@ O uso é **100% opcional** — use apenas o que ajudar a sua técnica:
 
 - **`core/ui.py` e `core/parsers.py`**: `painel_entrada()`, `cabecalho_secao()`, `linha_metricas()`, `nova_figura_origin()`, `legenda_origin()`.
 - **`core/presets_export.py`**: `PacoteExportacaoZip`, `aplicar_preset_cfg()`, `cor_da_paleta()`, `estilo_serie_cfg()`.
-- **`core/resultados.py`** *(opcional)*: envolva `_render_corpo` com `with sessao_resultados("MinhaTecnica", "addon_07_ofet", cfg_plot, "ofet_reg") as coletor:` para enviar métricas escalares ao **99. Relatório Consolidado**.
+- **`core/resultados.py`** *(opcional)*: envolva `_render_corpo` com `with sessao_resultados("MinhaTecnica", "addon_ofet_transistores", cfg_plot, "ofet_reg") as coletor:` para enviar métricas escalares ao **Relatório Consolidado** (`addons/addon_relatorio_consolidado.py`).
 
 ### Exemplo Mínimo (ex.: Transistores Sustentáveis)
 
@@ -77,13 +77,13 @@ Passe `aliases_colunas=ALIASES_OFET, colunas_obrigatorias=("Vg", "Id")` em `ler_
 
 ---
 
-## 4. Integração Opcional ao Processamento em Lote (`addon_98`)
+## 4. Integração Opcional ao Processamento em Lote (`addon_lote_amostras`)
 
 Se a sua técnica também precisar rodar em lote sobre dezenas de amostras:
 
 1. Defina uma constante de técnica em `core/resultados.py` (ex.: `TEC_OFET = "OFET"`).
 2. Registre o adaptador (`TecnicaLote`) em `construir_tecnicas()` e `FIGURAS_GRUPO_POR_TECNICA` dentro de `core/lote_tecnicas.py`.
-3. Adicione a função `_widgets_<tecnica>(tid)` em `WIDGETS_TECNICA` dentro de `addons/addon_98_lote_amostras.py`.
+3. Adicione a função `_widgets_<tecnica>(tid)` em `WIDGETS_TECNICA` dentro de `addons/addon_lote_amostras.py`.
 
 ---
 

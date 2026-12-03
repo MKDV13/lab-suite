@@ -54,7 +54,7 @@ Quero criar um novo add-on para o `lab-suite` seguindo estritamente as regras do
 Antes de escrever código, leia `AGENTS.md` e `addons/_template_addon.py` no repositório.
 
 Dados do novo módulo:
-- Nome na aba e ordem sugerida: `[ex.: 7. Transistores Sustentáveis (OFET)]`, arquivo `[ex.: addons/addon_07_ofet_transistores.py]`, `ORDER = [ex.: 70]`.
+- Nome na aba e ordem sugerida: `[ex.: Transistores Sustentáveis (OFET)]`, arquivo `[ex.: addons/addon_ofet_transistores.py — sem numeração fixa no nome]`, `ORDER = [ex.: 70]`.
 
 1. O que é o experimento:
 [Explique brevemente a técnica, o equipamento e o tipo de amostra.]
@@ -79,7 +79,7 @@ Requisitos técnicos:
 
 ### Exemplo Breve Preenchido *(Transistores Sustentáveis / OFET)*
 
-> - **Aba / arquivo:** `7. Transistores (OFET)`, arquivo `addons/addon_07_ofet_transistores.py`, `ORDER = 70`.
+> - **Aba / arquivo:** `Transistores (OFET)`, arquivo `addons/addon_ofet_transistores.py` *(nome descritivo em `snake_case`, sem numeração fixa)*, `ORDER = 70`.
 > - **1. Experimento:** Caracterização elétrica de transistores orgânicos biodegradáveis (curvas de transferência $I_d \times V_g$ com varredura ida/volta e curvas de saída $I_d \times V_d$ em diferentes $V_g$).
 > - **2. Colunas:** `Vg` (V), `Vd` (V), `Id` (A) e `Ig` (A). Nos gráficos de transferência em escala log, plotar $|I_d|$ em A; na curva de saída, mostrar $I_d$ em µA.
 > - **3. Gráficos *(prints anexos)*:**
@@ -94,11 +94,11 @@ Requisitos técnicos:
 ## 5. Como Salvar, Abrir, Validar e Compartilhar o Add-on Gerado
 
 ### Passo A — Onde salvar o arquivo
-- **Se for apenas para seu uso privado / experimental:** salve o `.py` localmente dentro da pasta `addons/` com um nome **sem `_` no início**, por exemplo:
+- **Se for apenas para seu uso privado / experimental:** salve o `.py` localmente dentro da pasta `addons/` usando um nome descritivo em `snake_case`, **sem numeração fixa** e **sem `_` no início**, por exemplo:
   ```text
-  addons/addon_07_transistores.py
+  addons/addon_transistores.py
   ```
-  *(Arquivos iniciados com `_`, como `_template_addon.py`, são ignorados pelo carregador do `app.py`.)*
+  *(Arquivos iniciados com `_`, como `_template_addon.py`, são ignorados pelo carregador do `app.py`, e a ordem na barra de abas é definida apenas por `ORDER`.)*
   - **Alternativa sem mexer em pastas:** abra o `lab-suite`, vá na barra lateral esquerda em **🧩 Instalar / Gerenciar Add-ons**, envie o `.py` e clique em **📥 Validar e Instalar Add-on(s)**.
 - **Se quiser compartilhar o add-on com a comunidade:** **não** salve em `addons/` nem faça commit direto na `main`. Crie uma branch separada, salve o arquivo em **`community_addons/`**, atualize a tabela-catálogo de [`community_addons/README.md`](../community_addons/README.md) e abra um **Pull Request** seguindo [`.github/PULL_REQUEST_TEMPLATE.md`](../.github/PULL_REQUEST_TEMPLATE.md). *(Para testar o módulo no seu computador antes de abrir o PR, basta enviá-lo pela barra lateral ou copiá-lo temporariamente para `addons/`.)*
 
