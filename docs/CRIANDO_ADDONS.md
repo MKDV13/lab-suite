@@ -1,0 +1,100 @@
+# Guia Rápido: Criando um Novo Add-on no `lab-suite`
+
+Este guia mostra como adicionar qualquer nova técnica de caracterização em Ciência de Materiais (ex.: transistores orgânicos/sustentáveis, DSC/TGA, perfilometria, efeito Hall) mantendo compatibilidade com o `app.py`, `@st.fragment`, presets visuais e exportação em `.zip`.
+
+---
+
+## 1. Comece pelo Template Copiável
+
+1. Copie [`addons/_template_addon.py`](../addons/_template_addon.py) para um novo arquivo **sem `_` inicial** em `addons/`, por exemplo:
+   ```text
+   addons/addon_07_ofet_transistores.py
+   ```
+   > **Regra do carregador (`app.py`):** arquivos iniciados por `_` (como `_template_addon.py`) são ignorados automaticamente na inicialização da suíte. Qualquer outro `.py` em `addons/` vira uma aba ordenada por `ORDER`.
+
+2. Defina o contrato obrigatório no topo do arquivo:
+   ```python
+   TITLE = "7. Transistores (OFET)"
+   ICON = "🔌"
+   ORDER = 70
+
+   def render(cfg_plot: dict) -> None:
+       ...
+   ```
+
+3. **Regras de isolamento (`@st.fragment`):**
+   - Cada aba executa isoladamente dentro de um `@st.fragment` criado pelo `app.py`.
+   - **Não** use `st.sidebar` nem `st.rerun()` dentro do add-on.
+   - **Não** use caminhos locais hardcoded: leia uploads em memória (`st.file_uploader` / `painel_entrada`) e gere downloads em memória (`io.BytesIO`).
+
+---
+
+## 2. Separe Lógica Pura da Interface
+
+Para manter o código limpo e testável no `pytest` sem depender do servidor Streamlit:
+
+- **Funções puras de cálculo/física** (no topo do add-on ou em `core/<sua_tecnica>_core.py`): recebem `DataFrame`/`ndarray` e devolvem métricas, curvas ou figuras Matplotlib (`Figure`).
+- **Camada de UI (`_render_corpo` / `render(cfg_plot)`)**: apenas coleta widgets, chama as funções puras via `executar_com_aviso_ui(...)` e exibe resultados/downloads.
+
+---
+
+## 3. Utilitários Disponíveis em `core/`
+
+O uso é **100% opcional** — use apenas o que ajudar a sua técnica:
+
+- **`core/addon_utils.py`** (helpers leves para qualquer add-on):
+  - `namespace_estado("ofet")`: gera chaves isoladas (`ofet_<nome>`) em `st.session_state` sem colisão entre abas.
+  - `ler_arquivos_flexiveis_ui(entrada, ...)` / `ler_tabela_flexivel(...)`: lê `.csv`, `.txt`, `.tsv`, `.dat` (e `.xlsx` se `openpyxl` estiver instalado), detectando separador, decimal e encoding, mapeando colunas por aliases (`aliases_colunas`) e validando colunas obrigatórias com mensagens claras.
+  - `extrair_metadados_nome(...)` + `editar_metadados_ui(...)`: infere amostra, condição e parâmetros pelo nome do arquivo (extensível com `tokens_condicao` e `padroes_extras`) com edição em grade.
+  - `seletor_preset_ui(cfg_plot, estado)` + `aplicar_estilo_figura(...)`: aplica presets de publicação e paletas adequadas a daltonismo sem tocar na barra lateral.
+  - `exportar_resultados_zip(...)` + `render_botao_exportacao_zip(...)`: empacota tabelas `.csv`, figuras de alta resolução e `MANIFEST.json` em um único `.zip` em memória.
+  - `executar_com_aviso_ui(...)`: exibe `st.warning` / `st.error` legível na aba se um arquivo ou ajuste falhar.
+
+- **`core/ui.py` e `core/parsers.py`**: `painel_entrada()`, `cabecalho_secao()`, `linha_metricas()`, `nova_figura_origin()`, `legenda_origin()`.
+- **`core/presets_export.py`**: `PacoteExportacaoZip`, `aplicar_preset_cfg()`, `cor_da_paleta()`, `estilo_serie_cfg()`.
+- **`core/resultados.py`** *(opcional)*: envolva `_render_corpo` com `with sessao_resultados("MinhaTecnica", "addon_07_ofet", cfg_plot, "ofet_reg") as coletor:` para enviar métricas escalares ao **99. Relatório Consolidado**.
+
+### Exemplo Mínimo (ex.: Transistores Sustentáveis)
+
+```python
+from core.addon_utils import (
+    executar_com_aviso_ui,
+    exportar_resultados_zip,
+    ler_arquivos_flexiveis_ui,
+    namespace_estado,
+    render_botao_exportacao_zip,
+    seletor_preset_ui,
+)
+
+ALIASES_OFET = {
+    "Vg": ("Vg", "V_g", "Gate Voltage"),
+    "Id": ("Id", "I_d", "Drain Current"),
+}
+```
+
+Passe `aliases_colunas=ALIASES_OFET, colunas_obrigatorias=("Vg", "Id")` em `ler_arquivos_flexiveis_ui(...)` para validar colunas automaticamente antes de calcular transcondutância ($g_m = \partial I_d / \partial V_g$), razão $I_{\text{on}}/I_{\text{off}}$ e histerese.
+
+---
+
+## 4. Integração Opcional ao Processamento em Lote (`addon_98`)
+
+Se a sua técnica também precisar rodar em lote sobre dezenas de amostras:
+
+1. Defina uma constante de técnica em `core/resultados.py` (ex.: `TEC_OFET = "OFET"`).
+2. Registre o adaptador (`TecnicaLote`) em `construir_tecnicas()` e `FIGURAS_GRUPO_POR_TECNICA` dentro de `core/lote_tecnicas.py`.
+3. Adicione a função `_widgets_<tecnica>(tid)` em `WIDGETS_TECNICA` dentro de `addons/addon_98_lote_amostras.py`.
+
+---
+
+## 5. Testes Automatizados e Validação de Contrato
+
+Antes de abrir um PR ou compartilhar o novo add-on, execute a suíte completa no ambiente virtual `.venv`:
+
+```bash
+.venv\Scripts\python.exe -m pytest tests -v
+```
+
+O arquivo [`tests/test_addon_contract.py`](../tests/test_addon_contract.py) verifica automaticamente todos os módulos em `addons/`:
+- carregamento sem erros pelo `app.py`;
+- presença e tipos válidos de `TITLE`, `ICON`, `ORDER` e `render(cfg_plot)`;
+- ausência de chamadas a `st.sidebar`.

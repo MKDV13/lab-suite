@@ -1,59 +1,60 @@
 # -*- coding: utf-8 -*-
 """
 addons/_template_addon.py
-Modelo oficial documentado para criação de novos módulos (Add-ons) na Suíte Analítica.
+Modelo oficial copiável para criação de novos módulos (Add-ons) na plataforma `lab-suite`.
 
-COMO CRIAR UM NOVO ADD-ON:
-  1. Copie este arquivo para a pasta `addons/` com um nome que NÃO comece com `_`
-     (exemplo: `addon_06_perfilometria.py` ou `addon_07_afm_rugosidade.py`),
-     ou envie o arquivo `.py` diretamente pelo instalador na barra lateral do `app.py`.
-  2. Defina as constantes de contrato no topo do módulo:
-       - TITLE (str): Nome exibido no cabeçalho da aba.
-       - ICON  (str): Emoji ou símbolo curto exibido ao lado do título da aba.
-       - ORDER (int | float): Ordem numérica da aba da esquerda para a direita (ex.: 10, 20, 60).
-  3. Implemente a função obrigatória `render(cfg_plot: dict) -> None`:
-       - `cfg_plot` contém todas as preferências visuais globais escolhidas na barra lateral:
-         `font_family`, `usar_virgula`, `tick_dir`, `ticks_top_right`, `minor_ticks`,
-         `grid_style`, `font_labels`, `font_ticks`, `font_legend`, `spine_lw`,
-         `fig_w`, `fig_h`, `export_dpi`, `export_fmt`, `transparent_bg`, `csv_br`.
-  4. Utilize sempre widgets com `key` exclusivo (prefixado pelo nome do seu add-on)
-     para evitar colisão de estados entre abas no Streamlit. Os helpers de `core.ui`
-     já geram keys no formato `f"{KEY}_<função>"` a partir do prefixo que você informa.
-  5. O app.py executa cada aba dentro de um @st.fragment: não use st.sidebar nem st.rerun() no add-on.
-
-HELPERS DISPONÍVEIS EM `core.ui` (reaproveitam core.parsers e core.plotting, sem duplicar regras):
-  Entrada ....... painel_entrada()  -> uploader único/múltiplo + override do parser + slot de diagnóstico
-  Leitura ....... ler_arquivos()    -> aplica um extrator a cada arquivo, trata erros e mostra o diagnóstico
-  Colunas ....... selecionar_colunas_xy(), selecionar_coluna_numerica(), colunas_numericas()
-  Visual ........ cabecalho_secao(), seletor_amostra(), seletor_amostras(), linha_metricas(),
-                  msg_sem_dados(), msg_aviso(), msg_erro_leitura(),
-                  nova_figura_origin(), legenda_origin(), bloco_exportacao()
-
-Extratores prontos de `core.parsers` que funcionam com ler_arquivos():
-  ler_arquivo_cientifico (tabela genérica), extrair_keithley_iv, extrair_keithley_it,
-  extrair_solartron_eis, extrair_cary_uvvis (use nome_kwarg="nome_arquivo").
+Arquivos iniciados por `_` são ignorados automaticamente pelo carregador de `app.py`.
+Para criar um novo módulo (ex.: transistores orgânicos, DSC, TGA, perfilometria, Hall):
+  1. Copie este arquivo para `addons/addon_07_meu_modulo.py` (sem `_` inicial),
+     ou envie o `.py` pelo instalador da barra lateral em `app.py`.
+  2. Mantenha o contrato obrigatório no topo do arquivo:
+       - TITLE (str): nome exibido na aba
+       - ICON  (str): ícone curto da aba
+       - ORDER (int | float): ordem de exibição da aba (ex.: 70)
+       - render(cfg_plot: dict) -> None: função principal de entrada
+  3. Separe a lógica científica/física (funções puras testáveis no `pytest` sem
+     Streamlit) da camada de interface (`_render_corpo` / `render`), mantendo
+     compatibilidade total com `@st.fragment` (sem `st.sidebar` nem `st.rerun()`).
+  4. Consulte `docs/CRIANDO_ADDONS.md` para o guia completo.
 """
 
-import matplotlib.pyplot as plt
-import streamlit as st
+from __future__ import annotations
 
-from core.parsers import ler_arquivo_cientifico
+import hashlib
+from typing import Dict, List, Optional, Sequence, Tuple
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import streamlit as st
+from matplotlib.figure import Figure
+
+from core.addon_utils import (
+    MetadadosArquivo,
+    TabelaCarregada,
+    aplicar_estilo_figura,
+    editar_metadados_ui,
+    executar_com_aviso_ui,
+    exportar_resultados_zip,
+    extrair_metadados_nome,
+    ler_arquivos_flexiveis_ui,
+    namespace_estado,
+    render_botao_exportacao_zip,
+    seletor_preset_ui,
+    validar_colunas_tabela,
+)
+from core.plotting import botao_download_csv, fmt_num
+from core.presets_export import cor_da_paleta, estilo_serie_cfg, nome_seguro_arquivo
 from core.ui import (
-    bloco_exportacao,
     cabecalho_secao,
-    chave,
-    legenda_origin,
-    ler_arquivos,
     linha_metricas,
+    msg_aviso,
     msg_sem_dados,
-    nova_figura_origin,
     painel_entrada,
-    selecionar_colunas_xy,
-    seletor_amostra,
 )
 
 # ==============================================================================
-# CONTRATO PADRÃO DO ADD-ON
+# CONTRATO OBRIGATÓRIO DO ADD-ON (validado por app.py e tests/test_addon_contract.py)
 # ==============================================================================
 TITLE = "Template de Novo Módulo"
 ICON = "🧩"
@@ -61,89 +62,283 @@ ORDER = 999
 
 
 # ==============================================================================
-# FUNÇÃO PRINCIPAL DE RENDERIZAÇÃO DA ABA
+# CAMADA 1: FUNÇÕES PURAS DE CÁLCULO E PLOTAGEM (testáveis no pytest sem Streamlit)
 # ==============================================================================
-def render(cfg_plot: dict) -> None:
-    """Ponto de entrada chamado automaticamente pelo app.py ao desenhar esta aba."""
-    KEY = "tpl"
-    usar_virgula = bool(cfg_plot.get("usar_virgula", True))
+def analisar_curva_generica(
+    df: pd.DataFrame,
+    col_x: str,
+    col_y: str,
+) -> Dict[str, float]:
+    """
+    Exemplo de função científica pura (sem chamadas `st.*`):
+    calcula estatísticas básicas, posição do pico, integral trapezoidal e derivada
+    máxima |dY/dX| (útil como base para transcondutância, inclinação ou sensibilidade).
+    """
+    validar_colunas_tabela(df, [col_x, col_y], numericas=[col_x, col_y], min_pontos_validos=3)
+
+    pares = df[[col_x, col_y]].apply(pd.to_numeric, errors="coerce").dropna()
+    if len(pares) < 3:
+        raise ValueError("São necessários pelo menos 3 pares numéricos válidos (X, Y).")
+
+    pares = pares.sort_values(col_x, kind="mergesort")
+    x = pares[col_x].to_numpy(dtype=float)
+    y = pares[col_y].to_numpy(dtype=float)
+
+    idx_max = int(np.argmax(y))
+    trapz_fn = getattr(np, "trapezoid", None) or getattr(np, "trapz")
+    area = float(trapz_fn(y, x))
+
+    dx = np.diff(x)
+    valid_dx = np.abs(dx) > 1e-15
+    if np.any(valid_dx):
+        derivadas = np.diff(y)[valid_dx] / dx[valid_dx]
+        max_abs_dydx = float(np.max(np.abs(derivadas)))
+    else:
+        max_abs_dydx = float("nan")
+
+    return {
+        "n_pontos": float(len(x)),
+        "x_min": float(np.min(x)),
+        "x_max": float(np.max(x)),
+        "y_min": float(np.min(y)),
+        "y_max": float(np.max(y)),
+        "x_pico": float(x[idx_max]),
+        "area_trapezoidal": area,
+        "max_abs_dydx": max_abs_dydx,
+    }
+
+
+def plotar_curvas_template(
+    curvas: Sequence[Tuple[str, pd.DataFrame, str, str]],
+    cfg_plot: dict,
+    *,
+    xlabel: str,
+    ylabel: str,
+    titulo: Optional[str] = None,
+) -> Figure:
+    """
+    Gera figura comparativa no padrão OriginPro respeitando `cfg_plot` e o preset
+    ativo (paleta acessível a daltonismo, espessura de linha e tamanho de marcador).
+    Cada item em `curvas` é `(rotulo, df, col_x, col_y)`.
+    """
+    if not curvas:
+        raise ValueError("Nenhuma curva disponível para plotagem.")
+
+    fig, ax = plt.subplots(
+        figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.5))),
+        dpi=150,
+    )
+    lw, ms = estilo_serie_cfg(cfg_plot)
+    marcadores = ("o", "s", "^", "D", "v", "P", "X")
+
+    for idx, (rotulo, df, col_x, col_y) in enumerate(curvas):
+        pares = df[[col_x, col_y]].apply(pd.to_numeric, errors="coerce").dropna()
+        ax.plot(
+            pares[col_x].to_numpy(dtype=float),
+            pares[col_y].to_numpy(dtype=float),
+            linestyle="-",
+            marker=marcadores[idx % len(marcadores)],
+            color=cor_da_paleta(idx, cfg_plot),
+            linewidth=lw,
+            markersize=ms,
+            label=rotulo,
+            zorder=3,
+        )
+
+    aplicar_estilo_figura(
+        fig,
+        ax,
+        cfg_plot,
+        xlabel=xlabel,
+        ylabel=ylabel,
+        titulo=titulo,
+        legenda_loc="best",
+    )
+    return fig
+
+
+# ==============================================================================
+# CAMADA 2: INTERFACE STREAMLIT (roda dentro do @st.fragment de app.py)
+# ==============================================================================
+def _render_corpo(cfg_plot: dict) -> None:
+    # Substitua `"tpl"` por um prefixo curto único no seu add-on (ex.: `"ofet"`).
+    estado = namespace_estado("tpl")
 
     cabecalho_secao(
-        "Módulo de Exemplo — Base para Novos Instrumentos",
-        "Use este arquivo (`addons/_template_addon.py`) como ponto de partida para adicionar "
-        "novas técnicas experimentais mantendo o estilo OriginPro e o parser blindado.",
-        icone="🧩",
+        "Template Modular para Novas Técnicas",
+        "Exemplo ponta a ponta com leitura flexível em memória, metadados editáveis, "
+        "presets de estilo, funções puras separadas e exportação consolidada em `.zip`.",
+        icone=ICON,
     )
 
-    # 1) Entrada: uploader + painel retrátil de override do parser + slot de diagnóstico
+    # 1) Upload múltiplo + painel retrátil de override do parser
     entrada = painel_entrada(
-        KEY,
-        "Carregar arquivo(s) tabular(es) (.dat, .csv, .txt)",
-        tipos=("dat", "csv", "txt"),
+        estado.prefixo,
+        "Carregar arquivo(s) de medidas (.csv, .txt, .tsv, .dat)",
+        tipos=("csv", "txt", "tsv", "dat"),
         multiplos=True,
+        key_uploader=estado.key("uploader"),
     )
     if entrada.vazia:
-        msg_sem_dados("Carregue um arquivo acima para visualizar o fluxo padrão de leitura e plotagem.")
+        msg_sem_dados("Envie um ou mais arquivos tabulares acima para iniciar a análise.")
         return
 
-    # 2) Leitura: troque `ler_arquivo_cientifico` pelo extrator do seu instrumento
-    lidos = ler_arquivos(entrada, ler_arquivo_cientifico)
-    if not lidos:
-        return
-
-    # 3) Escolha da amostra (só aparece se houver mais de um arquivo)
-    if len(lidos) > 1:
-        nome_sel = seletor_amostra([item.nome for item in lidos], key=chave(KEY, "amostra"), rotulo="Arquivo / Amostra")
-        if nome_sel is None:
-            return
-    else:
-        nome_sel = lidos[0].nome
-    tabela = next(item.resultado for item in lidos if item.nome == nome_sel)
-
-    # 4) Colunas numéricas dos eixos (mensagens claras se o arquivo não for compatível)
-    selecao = selecionar_colunas_xy(tabela.df, tabela.decimal_usado, KEY)
-    if selecao is None:
-        return
-
-    c1, c2 = st.columns(2)
-    legenda = c1.text_input(
-        "Nome na Legenda",
-        value=nome_sel.rsplit(".", 1)[0],
-        key=chave(KEY, "leg", nome_sel),
+    # 2) Leitura isolada por arquivo (erros individuais não derrubam o lote/aba)
+    tabelas: List[TabelaCarregada] = ler_arquivos_flexiveis_ui(
+        entrada,
+        contexto_erro="arquivo tabular",
+        min_linhas=3,
+        min_colunas_numericas=2,
     )
-    cor_linha = c2.color_picker("Cor da Curva", value="#1F618D", key=chave(KEY, "cor"))
+    if not tabelas:
+        return
 
-    # 5) Gráfico no padrão Origin
-    fig, ax = nova_figura_origin(cfg_plot, selecao.col_x, selecao.col_y)
-    ax.plot(
-        selecao.df[selecao.col_x].values,
-        selecao.df[selecao.col_y].values,
-        "o-",
-        color=cor_linha,
-        markersize=4.5,
-        lw=1.5,
-        label=legenda,
+    # 3) Extração opcional e edição de metadados pelo nome do arquivo
+    metas_inf = [extrair_metadados_nome(t.nome_arquivo) for t in tabelas]
+    extras_ui = [{"Colunas numéricas": ", ".join(t.colunas_numericas[:4])} for t in tabelas]
+    metas_editadas, ativos = editar_metadados_ui(
+        metas_inf,
+        estado,
+        extra_colunas_leitura=extras_ui,
+        expanded=False,
     )
-    legenda_origin(ax, cfg_plot)
-    fig.tight_layout()
 
-    col_graf, col_info = st.columns([2.2, 1.0])
-    with col_graf:
-        st.pyplot(fig)
-    with col_info:
-        st.markdown("#### Resumo Rápido")
-        y = selecao.df[selecao.col_y]
-        linha_metricas(
-            [
-                ("Nº de Pontos Válidos", len(selecao.df)),
-                ("Máximo em Y", float(y.max())),
-                ("Mínimo em Y", float(y.min())),
-            ],
-            usar_virgula=usar_virgula,
-            casas=4,
-            container=col_info,
-            vertical=True,
+    pares_ativos: List[Tuple[TabelaCarregada, MetadadosArquivo]] = [
+        (t, m) for t, m, ok in zip(tabelas, metas_editadas, ativos) if ok
+    ]
+    if not pares_ativos:
+        msg_aviso("Nenhum arquivo marcado como ativo na tabela de metadados.")
+        return
+
+    # 4) Seleção de colunas e preset visual (sem usar st.sidebar)
+    with st.expander("⚙️ Colunas de Análise e Preset Visual", expanded=True):
+        cols_comuns = list(pares_ativos[0][0].colunas_numericas)
+        c1, c2 = st.columns(2)
+        col_x = c1.selectbox("Coluna Eixo X", cols_comuns, index=0, key=estado.key("col_x"))
+        idx_y = 1 if len(cols_comuns) > 1 else 0
+        col_y = c2.selectbox("Coluna Eixo Y", cols_comuns, index=idx_y, key=estado.key("col_y"))
+        cfg_efetivo = seletor_preset_ui(cfg_plot, estado)
+
+    if col_x == col_y:
+        msg_aviso("Escolha colunas diferentes para os eixos X e Y.")
+        return
+
+    usar_virgula = bool(cfg_efetivo.get("usar_virgula", True))
+
+    # 5) Processamento com tratamento padronizado de erro
+    resumos: List[Dict[str, object]] = []
+    curvas_plot: List[Tuple[str, pd.DataFrame, str, str]] = []
+    avisos_zip: List[str] = []
+
+    for tab, meta in pares_ativos:
+        rotulo = f"{meta.amostra} ({meta.condicao})" if meta.condicao != "Padrão" else meta.amostra
+        metricas = executar_com_aviso_ui(
+            analisar_curva_generica,
+            tab.df,
+            col_x,
+            col_y,
+            contexto=f"análise de '{meta.arquivo}'",
+            fallback=None,
         )
-        bloco_exportacao(fig, selecao.df, legenda, cfg_plot, KEY)
+        if metricas is None:
+            avisos_zip.append(f"Falha ao calcular métricas de '{meta.arquivo}'.")
+            continue
+
+        resumos.append(
+            {
+                "Amostra": meta.amostra,
+                "Condição": meta.condicao,
+                "Parâmetros": meta.parametros_nome,
+                "Arquivo": meta.arquivo,
+                **metricas,
+            }
+        )
+        curvas_plot.append((rotulo, tab.df, col_x, col_y))
+
+    if not resumos:
+        return
+
+    df_resumo = pd.DataFrame(resumos)
+    linha_metricas(
+        [
+            ("Arquivos analisados", len(df_resumo)),
+            ("Máximo global em Y", float(df_resumo["y_max"].max())),
+            ("Máximo |dY/dX|", float(df_resumo["max_abs_dydx"].max())),
+        ],
+        usar_virgula=usar_virgula,
+    )
+
+    # 6) Visualização respeitando cfg_efetivo
+    fig = plotar_curvas_template(
+        curvas_plot,
+        cfg_efetivo,
+        xlabel=col_x,
+        ylabel=col_y,
+        titulo=f"{col_y} vs. {col_x}",
+    )
+    st.pyplot(fig)
+    st.dataframe(
+        df_resumo.assign(
+            y_max=df_resumo["y_max"].map(lambda v: fmt_num(float(v), 4, usar_virgula)),
+            max_abs_dydx=df_resumo["max_abs_dydx"].map(lambda v: fmt_num(float(v), 4, usar_virgula)),
+        ),
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    # 7) Exportação individual (.CSV) e pacote consolidado (.ZIP em memória)
+    col_dl1, col_dl2 = st.columns(2)
+    with col_dl1:
+        botao_download_csv(
+            df_resumo,
+            f"Resumo_{nome_seguro_arquivo(col_y)}",
+            cfg_efetivo,
+            estado.key("dl_csv"),
+            label="📊 Baixar Tabela Resumo (.CSV)",
+        )
+    with col_dl2:
+        assinatura_zip = hashlib.sha1(
+            "|".join(
+                [meta.arquivo + ":" + meta.amostra + ":" + meta.condicao for _, meta in pares_ativos]
+                + [col_x, col_y, str(cfg_efetivo.get("preset_id")), str(cfg_efetivo.get("palette_id")), str(cfg_efetivo.get("export_fmt")), str(cfg_efetivo.get("export_dpi")), str(cfg_efetivo.get("csv_br"))]
+            ).encode("utf-8")
+        ).hexdigest()[:12]
+
+        def _construir_pacote() -> bytes:
+            df_dados = pd.concat(
+                [
+                    tab.df[[col_x, col_y]].assign(Amostra=meta.amostra, Condicao=meta.condicao, Arquivo=meta.arquivo)
+                    for tab, meta in pares_ativos
+                ],
+                ignore_index=True,
+            )
+            fig_exp = plotar_curvas_template(curvas_plot, cfg_efetivo, xlabel=col_x, ylabel=col_y)
+            return exportar_resultados_zip(
+                cfg_efetivo,
+                tabelas={
+                    "tabelas/resumo_metricas.csv": df_resumo,
+                    "dados/curvas_consolidadas.csv": df_dados,
+                },
+                figuras={"figuras/grafico_comparativo": fig_exp},
+                metadados={"modulo": TITLE, "eixo_x": col_x, "eixo_y": col_y},
+                avisos=avisos_zip,
+            )
+
+        render_botao_exportacao_zip(
+            estado,
+            cfg_efetivo,
+            _construir_pacote,
+            assinatura=assinatura_zip,
+            nome_arquivo="Pacote_Template.zip",
+        )
 
     plt.close(fig)
+
+
+def render(cfg_plot: dict) -> None:
+    """
+    Ponto de entrada obrigatório chamado pelo `app.py` dentro de um `@st.fragment`.
+    Para publicar métricas no Relatório Consolidado (`addon_99`), envolva `_render_corpo`
+    com `with sessao_resultados("MinhaTecnica", "meu_addon", cfg_plot, "key_reg") as coletor:`.
+    """
+    _render_corpo(cfg_plot)

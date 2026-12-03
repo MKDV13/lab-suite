@@ -15,7 +15,7 @@ Aplicação modular em Streamlit para análise, visualização e exportação de
 - `app.py`: aplicação principal em Streamlit, carregamento dinâmico de *add-ons* com cache por `mtime`, ordenação por `ORDER`, isolamento de abas via `@st.fragment`, barra lateral global de padronização gráfica e instalador de módulos `.py`.
 - `core/`: motor compartilhado da aplicação:
   - `core/parsers.py`: leitor tabular multi-dialeto (`,`, `;`, `\t`, espaços), decimais `.`/`,` e múltiplos encodings.
-  - `core/plotting.py` e `core/ui.py`: padrão visual OriginPro e helpers compartilhados.
+  - `core/plotting.py`, `core/ui.py` e `core/addon_utils.py`: padrão visual OriginPro, helpers compartilhados de UI, namespace de estado e leitura/validação flexível para novos add-ons.
   - `core/eis_core.py`: leitura/normalização de EIS (`.csv`), inferência de metadados, validação Kramers-Kronig (Voigt linearizado), ajuste de circuito equivalente (`scipy.optimize.least_squares`) e gráficos Nyquist por amostra / Bode comparativo / Resíduos.
   - `core/presets_export.py`: presets de estilo (incluindo paletas adequadas a daltonismo como Okabe-Ito e Paul Tol) e empacotamento consolidado em `.zip` em memória (`io.BytesIO`).
   - `core/lote.py`, `core/lote_tecnicas.py` e `core/resultados.py`: processamento em lote por amostra canônica e registro central de métricas.
@@ -23,7 +23,8 @@ Aplicação modular em Streamlit para análise, visualização e exportação de
   - `addons/addon_06_eis_quantitativo.py`: **EIS Quantitativo (EEC & KK)** — análise espectral, validação Kramers-Kronig, ajuste nas topologias `R_s + (R_1 || C_1)`, `R_s + (R_1 || CPE_1)` e `R_s + (R_1 || CPE_1) + (R_2 || CPE_2)`, presets visuais e exportação completa em `.zip`.
   - `addons/addon_98_lote_amostras.py`: **Processamento em Lote** — integra todas as técnicas (incluindo `EIS Quantitativo (EEC & KK)`) com geração de gráficos por amostra/grupo e download consolidado em `.zip` com `MANIFEST.json`.
   - `addons/addon_99_relatorio_consolidado.py`: consolidação das métricas entre técnicas e extensões de pesquisa (`report_extensions/`).
-- `addons/_template_addon.py`: contrato base com metadados (`TITLE`, `ICON`, `ORDER`) e a função obrigatória `render(cfg_plot)`.
+- `addons/_template_addon.py`: contrato base copiável com metadados (`TITLE`, `ICON`, `ORDER`), funções puras separadas da UI e exportação `.zip`.
+- `docs/CRIANDO_ADDONS.md`: guia rápido para pesquisadores criarem novos add-ons a partir do template.
 - `requirements.txt`: dependências Python de execução (`streamlit`, `numpy`, `pandas`, `matplotlib`, `scipy`).
 - `requirements-dev.txt`: dependências adicionais para execução dos testes automatizados (`pytest`).
 - `Instalar_Suite.bat`: script de instalação para Windows (verifica/prepara o ambiente `.venv` e instala os pacotes de `requirements.txt` — requer Python já instalado).
@@ -78,7 +79,7 @@ O `atualizar.bat` **não funciona** em cópias baixadas como `.zip`, pois a past
 
 ## Como Criar ou Instalar um Add-on
 
-1. Use `addons/_template_addon.py` como base para o novo módulo.
+1. Leia o guia rápido em [docs/CRIANDO_ADDONS.md](docs/CRIANDO_ADDONS.md) e use `addons/_template_addon.py` como ponto de partida (arquivos iniciados por `_` são ignorados automaticamente pelo carregador).
 2. Defina `TITLE`, `ICON`, `ORDER` e implemente `render(cfg_plot)`.
 3. Coloque o arquivo `.py` em `addons/` ou envie-o diretamente pela opção **Instalar / Gerenciar Add-ons** na barra lateral da aplicação.
 
