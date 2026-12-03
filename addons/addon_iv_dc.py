@@ -72,6 +72,7 @@ from core.ui import (
 TITLE = "1. Curvas I × V DC (Universal / Keithley)"
 ICON = "⚡"
 ORDER = 10
+TIPOS_UPLOAD = None  # Aceita arquivos com ou sem extensão (ex.: saídas diretas da Keithley)
 
 # Registro central de resultados + símbolos reutilizados por `core/lote_tecnicas.py`
 _ORIGEM_REGISTRO = "addon_iv_dc"
@@ -709,15 +710,15 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     cabecalho_secao(
         "Caracterização Elétrica DC (I × V / J × V) — Universal & Keithley",
-        "Compatível com Keithley, Keysight, Autolab, Ivium e planilhas genéricas (.dat, .csv, .txt, .tsv, .xlsx): "
+        "Compatível com arquivos com ou sem extensão da Keithley, Keysight, Autolab, Ivium e planilhas (.dat, .csv, .txt, .tsv, .xlsx): "
         "análise Ôhmica, Semilog/Retificação, Histerese cíclica, presets visuais e exportação em `.zip`.",
         icone=ICON,
     )
 
     entrada = painel_entrada(
         "iv",
-        "Arraste um ou mais arquivos I × V (.dat, .csv, .txt, .tsv, .xlsx)",
-        tipos=("dat", "csv", "txt", "tsv", "xlsx", "xls"),
+        "Carregar arquivo(s) I × V (com ou sem extensão — .dat, .csv, .txt, .tsv, .xlsx)",
+        tipos=TIPOS_UPLOAD,
         multiplos=True,
         key_uploader=estado.key("uploader"),
     )

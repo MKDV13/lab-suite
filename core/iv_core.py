@@ -25,6 +25,7 @@ from matplotlib.figure import Figure
 from core.addon_utils import (
     MetadadosArquivo,
     TabelaCarregada,
+    _extrair_stem_e_extensao,
     _normalizar_colunas_numericas,
     _tentar_leitura_mista,
     aplicar_estilo_figura,
@@ -351,10 +352,11 @@ def ler_arquivo_iv_universal(
     converter_unidades_cabecalho: bool = True,
 ) -> CurvaIVCarregada:
     """
-    Lê curvas I×V de qualquer equipamento/planilha (`.csv`, `.txt`, `.tsv`, `.dat`, `.xlsx`)
-    com fallback integral para `extrair_keithley_iv` em arquivos legados.
+    Lê curvas I×V de qualquer equipamento/planilha (arquivos com ou sem extensão:
+    `.csv`, `.txt`, `.tsv`, `.dat`, `.xlsx`) com fallback integral para
+    `extrair_keithley_iv` em arquivos legados.
     """
-    ext = nome_arquivo.rsplit(".", 1)[-1].casefold() if "." in str(nome_arquivo) else ""
+    _, ext = _extrair_stem_e_extensao(nome_arquivo)
     avisos: List[str] = []
     meta_nome = extrair_metadados_nome(nome_arquivo)
 

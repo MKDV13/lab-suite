@@ -5,6 +5,7 @@ Testes unitários do núcleo universal I×V (`core/iv_core.py`) e da compatibili
 integral de `addons/addon_iv_dc.py` com arquivos Keithley e o fluxo em lote.
 """
 
+import ast
 import io
 import sys
 import zipfile
@@ -249,6 +250,86 @@ class TestLeituraUniversalECompatibilidade:
         subs_hist = lote_tecnicas._iv_calcular(grupo, {**lote_tecnicas.IV_PARAMETROS, "modo": "histerese"})
         assert subs_hist[0].metricas["ciclo_fechado"] is True
         assert subs_hist[0].metricas["area_histerese"] >= 0.0
+
+    def test_uploader_iv_aceita_arquivos_sem_extensao_como_it_transiente(self):
+        assert addon_iv.TIPOS_UPLOAD is None
+
+        def _tipos_painel_entrada(caminho: Path):
+            arvore = ast.parse(caminho.read_text(encoding="utf-8"), filename=str(caminho))
+            chamadas = []
+            for node in ast.walk(arvore):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "painel_entrada":
+                    kw = {k.arg: k.value for k in node.keywords if k.arg is not None}
+                    chamadas.append(kw.get("tipos"))
+            return chamadas
+
+        tipos_it = _tipos_painel_entrada(RAIZ_PROJETO / "addons" / "addon_it_transiente.py")
+        tipos_iv = _tipos_painel_entrada(RAIZ_PROJETO / "addons" / "addon_iv_dc.py")
+        assert len(tipos_it) == 1 and isinstance(tipos_it[0], ast.Constant) and tipos_it[0].value is None
+        assert len(tipos_iv) == 1
+        assert isinstance(tipos_iv[0], ast.Name) and tipos_iv[0].id == "TIPOS_UPLOAD"
+
+    @pytest.mark.parametrize(
+        "nome_arquivo,conteudo",
+        [
+            (
+                "I-V P3HT - S1 - Ar - 16-07",
+                (
+                    "Keithley 238 High Current Source Measure Unit\r\n"
+                    "Sample: P3HT - S1 - Ar\r\n"
+                    "Date: 16/07/2025\r\n"
+                    "\r\n"
+                    "Voltage (V)\tCurrent (A)\r\n"
+                    "-10.0\t-2.0e-6\r\n"
+                    "-5.0\t-1.0e-6\r\n"
+                    "0.0\t0.0\r\n"
+                    "5.0\t1.0e-6\r\n"
+                    "10.0\t2.0e-6\r\n"
+                    "5.0\t1.1e-6\r\n"
+                    "0.0\t1.0e-7\r\n"
+                    "-5.0\t-9.0e-7\r\n"
+                    "-10.0\t-2.0e-6\r\n"
+                ).encode("utf-8"),
+            ),
+            (
+                "I-V P3HT - S1 - Ar - 16-07",
+                (
+                    "Keithley 238\n"
+                    "Operador: Lab\n\n"
+                    "Voltage (V)   Current (A)\n"
+                    "-10.0   -2.0e-6\n"
+                    "0.0     0.0\n"
+                    "10.0    2.0e-6\n"
+                ).encode("utf-8"),
+            ),
+        ],
+        ids=["keithley238_tab_crlf", "keithley238_espacos"],
+    )
+    def test_leitura_arquivos_sem_extensao_keithley_238(self, nome_arquivo, conteudo):
+        curva = ler_arquivo_iv_universal(conteudo, nome_arquivo=nome_arquivo)
+        assert curva.nome_arquivo == nome_arquivo
+        assert curva.col_v_origem == "Voltage (V)"
+        assert curva.col_i_origem == "Current (A)"
+        assert curva.df["Voltage"].iloc[0] == pytest.approx(-10.0)
+        assert curva.df["Current"].iloc[0] == pytest.approx(-2.0e-6)
+        assert curva.metadados.condicao == "Ar"
+
+        fit = ajustar_regime_ohmico(
+            curva.df["Voltage"].to_numpy(dtype=float),
+            curva.df["Current"].to_numpy(dtype=float),
+            fator_geom=5.1,
+        )
+        assert fit["r_ohms"] == pytest.approx(5.0e6, rel=0.05)
+
+    def test_arquivo_sem_extensao_com_ponto_decimal_preserva_metadados_e_rejeita_binario(self):
+        conteudo = b"Voltage (V)\tCurrent (A)\n-2.0\t-4.0e-6\n0.0\t0.0\n2.0\t4.0e-6\n"
+        curva = ler_arquivo_iv_universal(conteudo, nome_arquivo="I-V P3HT - 0.5V - S1")
+        assert len(curva.df) == 3
+        assert "0.5V" in curva.metadados.parametros_nome
+        assert "P3HT" in curva.metadados.amostra
+
+        with pytest.raises(ValueError):
+            ler_arquivo_iv_universal(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff\xfe", nome_arquivo="binario_sem_ext")
 
 
 # ==============================================================================

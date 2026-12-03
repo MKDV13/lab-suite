@@ -428,6 +428,20 @@ def _tentar_leitura_mista(
     return df_final, meta
 
 
+def _extrair_stem_e_extensao(nome_arquivo: str) -> Tuple[str, str]:
+    """
+    Separa `(stem, extensao_minuscula)` sem confundir pontos decimais ou versões
+    em nomes de arquivos sem extensão (ex.: `'I-V P3HT - 0.5V - S1'` -> `ext == ''`).
+    """
+    nome_limpo = str(nome_arquivo or "").replace("\\", "/").split("/")[-1].strip()
+    if not nome_limpo:
+        return "Amostra", ""
+    base, ponto, ext_cand = nome_limpo.rpartition(".")
+    if ponto and base and 1 <= len(ext_cand) <= 5 and ext_cand.isalnum() and not ext_cand.isdigit():
+        return base, ext_cand.casefold()
+    return nome_limpo, ""
+
+
 def ler_tabela_flexivel(
     conteudo_bytes: bytes,
     nome_arquivo: str = "dados.csv",
@@ -441,14 +455,14 @@ def ler_tabela_flexivel(
     sheet_name: Any = 0,
 ) -> TabelaCarregada:
     """
-    Lê em memória arquivos tabulares (`.csv`, `.txt`, `.tsv`, `.dat`, e `.xlsx`/`.xls`
-    quando `openpyxl` estiver instalado), normaliza colunas numéricas respeitando
-    separador/decimal/encoding e valida os requisitos mínimos da tabela.
+    Lê em memória arquivos tabulares (`.csv`, `.txt`, `.tsv`, `.dat`, arquivos sem
+    extensão e `.xlsx`/`.xls` quando `openpyxl` estiver instalado), normaliza colunas
+    numéricas respeitando separador/decimal/encoding e valida requisitos mínimos.
     """
     if not conteudo_bytes or not conteudo_bytes.strip():
         raise ValueError(f"O arquivo '{nome_arquivo}' está vazio.")
 
-    ext = nome_arquivo.rsplit(".", 1)[-1].casefold() if "." in str(nome_arquivo) else ""
+    _, ext = _extrair_stem_e_extensao(nome_arquivo)
     avisos: List[str] = []
 
     if ext in ("xlsx", "xls"):
@@ -640,7 +654,7 @@ def extrair_metadados_nome(
     do arquivo, permitindo extensão por área (`tokens_condicao`, `padroes_extras`).
     """
     nome_limpo = str(nome_arquivo or "").replace("\\", "/").split("/")[-1]
-    stem = nome_limpo.rsplit(".", 1)[0] if "." in nome_limpo else nome_limpo
+    stem, _ = _extrair_stem_e_extensao(nome_limpo)
     stem = stem.strip() or "Amostra"
 
     extras: Dict[str, str] = {}
