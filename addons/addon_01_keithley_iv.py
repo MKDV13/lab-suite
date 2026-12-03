@@ -1,60 +1,83 @@
 # -*- coding: utf-8 -*-
 """
 addons/addon_01_keithley_iv.py
-Módulo 1: Caracterização Elétrica DC (I × V — Keithley LabWorks)
-  - Integrado ao parser blindado extrair_keithley_iv e ao painel de override manual
-  - Extração de Resistência (Lei de Ohm), Condutividade (σ = k · ΔI/ΔV) e filtro de Outliers
-  - Modo de análise consolidada (Média ± Desvio Padrão) OU separação explícita dos ramos de
-    Ida (ΔV > 0) e Volta (ΔV < 0) para quantificação de Histerese elétrica (área do laço e ΔI_hist)
+Módulo 1: Caracterização Elétrica DC (I × V Universal / 2 Terminais)
+  - Compatível integralmente com arquivos Keithley (`.dat`, `.csv`, `.txt`) e com o fluxo em lote
+  - Leitura universal via `core/addon_utils.py` (Keithley, Keysight, Autolab, Ivium, planilhas `.tsv`/`.xlsx`)
+  - Modos de análise opcionais (funções puras em `core/iv_core.py`):
+      1. Regime Ôhmico / Linear (R, G, R², σ, ρ e densidade de corrente J × V)
+      2. Semilog / Retificação (log|I| × V e razão |I(+V0) / I(-V0)|)
+      3. Histerese / Varredura Cíclica (Ida ΔV > 0 vs. Volta ΔV < 0, área e abertura)
+  - Presets visuais (`core/presets_export.py`) e exportação consolidada em `.zip` em memória
 """
 
+from __future__ import annotations
+
+import hashlib
 from typing import Any, Dict, List, Optional, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import streamlit as st
+from matplotlib.figure import Figure
 
 from core import resultados as registro_central
-from core.parsers import extrair_keithley_iv
+from core.addon_utils import (
+    executar_com_aviso_ui,
+    namespace_estado,
+    render_botao_exportacao_zip,
+    seletor_preset_ui,
+)
+from core.iv_core import (
+    FATOR_ENTRADA_CORRENTE,
+    FATOR_ENTRADA_TENSAO,
+    UNIDADES_CORRENTE,
+    UNIDADES_IV_REGISTRO,
+    UNIDADES_TENSAO,
+    CurvaIVCarregada,
+    ajustar_regime_ohmico,
+    analisar_histerese_iv,
+    calcular_razao_retificacao,
+    construir_pacote_zip_iv,
+    converter_eixo_y,
+    formatar_condutividade_iv,
+    formatar_resistencia_iv,
+    integrar_trapezio,
+    interpolar_ramo_iv,
+    ler_arquivo_iv_universal,
+    plotar_iv_histerese,
+    plotar_iv_linear,
+    plotar_iv_semilog,
+)
+from core.parsers import exibir_diagnostico_leitura
 from core.plotting import (
     botao_download_csv,
     botao_download_figura,
     fmt_cientifico,
     fmt_num,
 )
+from core.presets_export import nome_seguro_arquivo
 from core.ui import (
     ColetorResultados,
     cabecalho_secao,
-    legenda_origin,
-    ler_arquivos,
+    linha_metricas,
     msg_aviso,
     msg_erro_leitura,
     msg_sem_dados,
-    nova_figura_origin,
     painel_entrada,
     sessao_resultados,
 )
 
-TITLE = "1. Curvas I × V (Keithley)"
+TITLE = "1. Curvas I × V DC (Universal / Keithley)"
 ICON = "⚡"
 ORDER = 10
 
-# Registro central de resultados (core/resultados.py): a amostra é o nome da legenda; valores em unidades SI.
+# Registro central de resultados + símbolos reutilizados por `core/lote_tecnicas.py`
 _ORIGEM_REGISTRO = "addon_01_keithley_iv"
-_UNIDADES_IV = {
-    "R": "Ω",
-    "sigma": "S/m",
-    "slope": "A/V",
-    "R_ida": "Ω",
-    "sigma_ida": "S/m",
-    "slope_ida": "A/V",
-    "R_volta": "Ω",
-    "sigma_volta": "S/m",
-    "slope_volta": "A/V",
-    "area_histerese": "W",
-    "desvio_max_histerese": "%",
-}
+_UNIDADES_IV: Dict[str, str] = dict(UNIDADES_IV_REGISTRO)
+_integrar_trapezio = integrar_trapezio
+_interpolar_ramo = interpolar_ramo_iv
 
 
 def _meta_registro_iv(
@@ -75,191 +98,781 @@ def _meta_registro_iv(
     }
 
 
-def _integrar_trapezio(y: np.ndarray, x: np.ndarray) -> float:
-    """Compatível tanto com NumPy 2.x (np.trapezoid) quanto com NumPy 1.x (np.trapz)."""
-    func = getattr(np, "trapezoid", None)
-    if func is not None:
-        return float(func(y, x))
-    return float(np.trapz(y, x))
-
-
-def _formatar_resistencia(r_ohms: float, fmt_sel: str, usar_virgula: bool) -> str:
-    if not np.isfinite(r_ohms):
-        return "R = —"
-    if fmt_sel == "Notação Científica (Ω)":
-        return f"R = {fmt_cientifico(r_ohms, 2, None, usar_virgula)} Ω"
-    if fmt_sel == "kΩ":
-        return f"R = {fmt_num(r_ohms / 1e3, 2, usar_virgula)} kΩ"
-    if fmt_sel == "MΩ":
-        return f"R = {fmt_num(r_ohms / 1e6, 2, usar_virgula)} MΩ"
-    if fmt_sel == "GΩ":
-        return f"R = {fmt_num(r_ohms / 1e9, 3, usar_virgula)} GΩ"
-    return f"R = {fmt_num(r_ohms, 1, usar_virgula)} Ω"
-
-
-def _formatar_condutividade(sigma_sm: float, fmt_sel: str, usar_virgula: bool) -> str:
-    if not np.isfinite(sigma_sm):
-        return "σ = —"
-    if fmt_sel == "Notação Científica × 10⁻⁶ S/m":
-        return f"σ = {fmt_cientifico(sigma_sm, 2, -6, usar_virgula)} S/m"
-    if fmt_sel == "Notação Científica Automática (S/m)":
-        return f"σ = {fmt_cientifico(sigma_sm, 2, None, usar_virgula)} S/m"
-    if fmt_sel == "S/cm":
-        return f"σ = {fmt_cientifico(sigma_sm / 100.0, 2, None, usar_virgula)} S/cm"
-    if fmt_sel == "µS/m":
-        return f"σ = {fmt_num(sigma_sm * 1e6, 2, usar_virgula)} µS/m"
-    if fmt_sel == "mS/m":
-        return f"σ = {fmt_num(sigma_sm * 1e3, 3, usar_virgula)} mS/m"
-    return f"σ = {sigma_sm:.3e} S/m"
-
-
-def _interpolar_ramo(
-    amostras: List[dict],
-    v_grid: np.ndarray,
-    v_min: float,
-    v_max: float,
-    sinal_ramo: Optional[int] = None,
-) -> Optional[np.ndarray]:
-    """
-    Interpola as amostras ativas sobre v_grid.
-    sinal_ramo:
-      None -> agrupa todos os pontos (média Ida + Volta por tensão)
-      +1   -> filtra apenas Ida (Sweep_Sign > 0)
-      -1   -> filtra apenas Volta (Sweep_Sign < 0)
-    """
-    curvas = []
-    for item in amostras:
-        df_a = item["df"]
-        mask = (df_a["Voltage"] >= v_min) & (df_a["Voltage"] <= v_max)
-        if sinal_ramo is not None:
-            mask = mask & (df_a["Sweep_Sign"] == sinal_ramo)
-        df_sub = df_a.loc[mask, ["Voltage", "Current"]].copy()
-        if len(df_sub) < 2:
-            continue
-
-        # Arredondar ruído numérico de máquina (ex: 8.60000000000001 V na Keithley) para agrupar degraus exatos
-        df_sub["V_round"] = df_sub["Voltage"].round(6)
-        df_grp = df_sub.groupby("V_round", as_index=False)["Current"].mean().sort_values("V_round")
-        if len(df_grp) >= 2:
-            v_vals = df_grp["V_round"].values
-            i_vals = df_grp["Current"].values
-            # Garantir cobertura razoável da grade antes de extrapolar bordas
-            curvas.append(np.interp(v_grid, v_vals, i_vals))
-
-    if not curvas:
-        return None
-    return np.array(curvas, dtype=float)
-
-
 def _ajustar_reta_ohm(v_grid: np.ndarray, i_mean: np.ndarray, fator_geom: float) -> Dict[str, float]:
-    slope, intercept = np.polyfit(v_grid, i_mean, 1)
-    i_fit = intercept + slope * v_grid
-    ss_res = float(np.sum((i_mean - i_fit) ** 2))
-    ss_tot = float(np.sum((i_mean - np.mean(i_mean)) ** 2))
-    r2 = 1.0 - (ss_res / ss_tot) if ss_tot > 0 else 1.0
-    r_ohms = (1.0 / slope) if slope != 0 else np.nan
-    sigma_sm = fator_geom * slope
+    """Wrapper de compatibilidade com `core/lote_tecnicas.py` delegando a `ajustar_regime_ohmico`."""
+    return ajustar_regime_ohmico(v_grid, i_mean, fator_geom=fator_geom)
+
+
+def _assinatura_colunas_arquivo(curvas: List[CurvaIVCarregada]) -> str:
+    partes = [f"{c.nome_arquivo}:{','.join(c.colunas_numericas)}" for c in curvas]
+    return hashlib.sha1("|".join(partes).encode("utf-8")).hexdigest()[:10]
+
+
+def _resolver_label_auto(estado: Any, chave_val: str, chave_auto: str, novo_padrao: str) -> None:
+    atual = estado.get(chave_val)
+    auto_ant = estado.get(chave_auto)
+    if atual is None or atual == auto_ant:
+        estado.set(chave_val, novo_padrao)
+    estado.set(chave_auto, novo_padrao)
+
+
+def _render_aba_linear(
+    *,
+    estado: Any,
+    cfg_efetivo: Dict[str, Any],
+    coletor: ColetorResultados,
+    ativas: List[Dict[str, Any]],
+    v_grid: np.ndarray,
+    v_min_sel: float,
+    v_max_sel: float,
+    n_pts_iv: int,
+    legenda_iv: str,
+    unid_v: str,
+    unid_i: str,
+    area_cm2: Optional[float],
+    rotulo_unid_y: str,
+    modo_varredura: str,
+    kw_geom: Dict[str, Any],
+    fator_geom_meta: float,
+    fmt_res_sel: str,
+    fmt_cond_sel: str,
+    estilo_erro_iv: str,
+    xlabel_iv: str,
+    ylabel_iv: str,
+    cor_pts_iv: str,
+    cor_volta_or_fit: str,
+    eixos_zero_iv: bool,
+    mostrar_indiv_iv: bool,
+    mostrar_r2_iv: bool,
+    limites_manuais_iv: bool,
+    usar_virgula: bool,
+) -> Optional[Dict[str, Any]]:
+    mult_v = UNIDADES_TENSAO[unid_v]
+    x_plot = v_grid * mult_v
+    separar_histerese = modo_varredura.startswith("Separar Ida")
+
+    colunas_export: Dict[str, np.ndarray] = {f"Tensao ({unid_v})": x_plot}
+    resumo_linhas: List[Dict[str, Any]] = []
+    series_plot: List[Dict[str, Any]] = []
+    anotacoes: List[str] = []
+    metricas_reg: Dict[str, Any] = {}
+    y_extremos: List[np.ndarray] = []
+
+    if separar_histerese:
+        mat_ida = _interpolar_ramo(ativas, v_grid, v_min_sel, v_max_sel, sinal_ramo=1)
+        mat_volta = _interpolar_ramo(ativas, v_grid, v_min_sel, v_max_sel, sinal_ramo=-1)
+        if mat_ida is None and mat_volta is None:
+            msg_aviso("Não há pontos suficientes no intervalo de tensão selecionado.")
+            return None
+
+        if mat_ida is None or mat_volta is None:
+            st.info(
+                "ℹ️ Os arquivos selecionados possuem varredura em apenas uma direção neste intervalo "
+                "(sem ciclo fechado de Ida e Volta). Exibindo o ramo disponível."
+            )
+
+        i_mean_ida = np.mean(mat_ida, axis=0) if mat_ida is not None else None
+        i_mean_volta = np.mean(mat_volta, axis=0) if mat_volta is not None else None
+        fit_ida = None
+        fit_volta = None
+
+        if i_mean_ida is not None and mat_ida is not None:
+            i_std_ida = np.std(mat_ida, axis=0) if len(mat_ida) > 1 else np.zeros_like(i_mean_ida)
+            fit_ida = executar_com_aviso_ui(
+                ajustar_regime_ohmico,
+                v_grid,
+                i_mean_ida,
+                contexto="ajuste linear (Ida)",
+                fallback=None,
+                **kw_geom,
+            )
+            y_ida, _ = converter_eixo_y(i_mean_ida, unidade_corrente=unid_i, area_cm2=area_cm2)
+            y_err_ida, _ = converter_eixo_y(i_std_ida, unidade_corrente=unid_i, area_cm2=area_cm2)
+            y_extremos.extend([y_ida - y_err_ida, y_ida + y_err_ida])
+
+            series_plot.append(
+                {
+                    "rotulo": f"{legenda_iv} — Ida (ΔV > 0)",
+                    "i_mean": i_mean_ida,
+                    "i_std": i_std_ida,
+                    "n_amostras": len(mat_ida),
+                    "individuais": mat_ida,
+                    "fit": fit_ida,
+                    "label_fit": "Ajuste Linear (Ida)" if fit_ida else "",
+                    "cor": cor_pts_iv,
+                    "cor_fit": "#E60000",
+                    "marcador": "o",
+                    "linestyle_fit": "-",
+                }
+            )
+            colunas_export[f"Media_Ida ({rotulo_unid_y})"] = y_ida
+            colunas_export[f"Desvio_Ida ({rotulo_unid_y})"] = y_err_ida
+
+            if fit_ida is not None:
+                y_fit_ida, _ = converter_eixo_y(
+                    fit_ida["intercept"] + fit_ida["slope"] * v_grid,
+                    unidade_corrente=unid_i,
+                    area_cm2=area_cm2,
+                )
+                colunas_export[f"Ajuste_Ida ({rotulo_unid_y})"] = y_fit_ida
+                anotacoes.append(formatar_resistencia_iv(fit_ida["r_ohms"], fmt_res_sel, usar_virgula).replace("R =", "R$_{ida}$ ="))
+                if np.isfinite(fit_ida["sigma_sm"]):
+                    anotacoes.append(formatar_condutividade_iv(fit_ida["sigma_sm"], fmt_cond_sel, usar_virgula).replace("σ =", "σ$_{ida}$ ="))
+                if mostrar_r2_iv:
+                    anotacoes.append(f"R$^2_{{ida}}$ = {fmt_num(fit_ida['r2'], 4, usar_virgula)}")
+
+                metricas_reg.update(
+                    {
+                        "R_ida": fit_ida["r_ohms"],
+                        "G_ida": fit_ida["conductance_s"],
+                        "sigma_ida": fit_ida["sigma_sm"],
+                        "slope_ida": fit_ida["slope"],
+                        "R2_ida": fit_ida["r2"],
+                        "n_curvas_ida": int(len(mat_ida)),
+                    }
+                )
+                resumo_linhas.append(
+                    {
+                        "Série": f"{legenda_iv} (Ida)",
+                        "R (Ω)": fit_ida["r_ohms"],
+                        "G (S)": fit_ida["conductance_s"],
+                        "σ (S/m)": fit_ida["sigma_sm"],
+                        "ρ (Ω·m)": fit_ida["resistivity_ohm_m"],
+                        "R²": fit_ida["r2"],
+                    }
+                )
+
+        if i_mean_volta is not None and mat_volta is not None:
+            i_std_volta = np.std(mat_volta, axis=0) if len(mat_volta) > 1 else np.zeros_like(i_mean_volta)
+            fit_volta = executar_com_aviso_ui(
+                ajustar_regime_ohmico,
+                v_grid,
+                i_mean_volta,
+                contexto="ajuste linear (Volta)",
+                fallback=None,
+                **kw_geom,
+            )
+            y_volta, _ = converter_eixo_y(i_mean_volta, unidade_corrente=unid_i, area_cm2=area_cm2)
+            y_err_volta, _ = converter_eixo_y(i_std_volta, unidade_corrente=unid_i, area_cm2=area_cm2)
+            y_extremos.extend([y_volta - y_err_volta, y_volta + y_err_volta])
+
+            series_plot.append(
+                {
+                    "rotulo": f"{legenda_iv} — Volta (ΔV < 0)",
+                    "i_mean": i_mean_volta,
+                    "i_std": i_std_volta,
+                    "n_amostras": len(mat_volta),
+                    "individuais": mat_volta,
+                    "fit": fit_volta,
+                    "label_fit": "Ajuste Linear (Volta)" if fit_volta else "",
+                    "cor": cor_volta_or_fit,
+                    "cor_fit": cor_volta_or_fit,
+                    "marcador": "s",
+                    "linestyle_fit": "--",
+                }
+            )
+            colunas_export[f"Media_Volta ({rotulo_unid_y})"] = y_volta
+            colunas_export[f"Desvio_Volta ({rotulo_unid_y})"] = y_err_volta
+
+            if fit_volta is not None:
+                y_fit_volta, _ = converter_eixo_y(
+                    fit_volta["intercept"] + fit_volta["slope"] * v_grid,
+                    unidade_corrente=unid_i,
+                    area_cm2=area_cm2,
+                )
+                colunas_export[f"Ajuste_Volta ({rotulo_unid_y})"] = y_fit_volta
+                anotacoes.append(formatar_resistencia_iv(fit_volta["r_ohms"], fmt_res_sel, usar_virgula).replace("R =", "R$_{volta}$ ="))
+                if np.isfinite(fit_volta["sigma_sm"]):
+                    anotacoes.append(formatar_condutividade_iv(fit_volta["sigma_sm"], fmt_cond_sel, usar_virgula).replace("σ =", "σ$_{volta}$ ="))
+                if mostrar_r2_iv:
+                    anotacoes.append(f"R$^2_{{volta}}$ = {fmt_num(fit_volta['r2'], 4, usar_virgula)}")
+
+                metricas_reg.update(
+                    {
+                        "R_volta": fit_volta["r_ohms"],
+                        "G_volta": fit_volta["conductance_s"],
+                        "sigma_volta": fit_volta["sigma_sm"],
+                        "slope_volta": fit_volta["slope"],
+                        "R2_volta": fit_volta["r2"],
+                        "n_curvas_volta": int(len(mat_volta)),
+                    }
+                )
+                resumo_linhas.append(
+                    {
+                        "Série": f"{legenda_iv} (Volta)",
+                        "R (Ω)": fit_volta["r_ohms"],
+                        "G (S)": fit_volta["conductance_s"],
+                        "σ (S/m)": fit_volta["sigma_sm"],
+                        "ρ (Ω·m)": fit_volta["resistivity_ohm_m"],
+                        "R²": fit_volta["r2"],
+                    }
+                )
+
+        hist_res = None
+        if i_mean_ida is not None and i_mean_volta is not None:
+            hist_res = analisar_histerese_iv(v_grid, i_mean_ida, i_mean_volta, area_cm2=area_cm2)
+            delta_y, _ = converter_eixo_y(i_mean_ida - i_mean_volta, unidade_corrente=unid_i, area_cm2=area_cm2)
+            colunas_export[f"Delta_Histerese_Ida_Volta ({rotulo_unid_y})"] = delta_y
+            metricas_reg["area_histerese"] = hist_res["area_histerese_w"]
+            metricas_reg["abertura_histerese"] = hist_res["abertura_max_a"]
+            metricas_reg["desvio_max_histerese"] = hist_res["desvio_max_histerese_pct"]
+
+        metricas_reg["ciclo_fechado"] = bool(fit_ida is not None and fit_volta is not None)
+        coletor.adicionar(
+            legenda_iv,
+            metricas_reg,
+            unidades=_UNIDADES_IV,
+            meta=_meta_registro_iv(ativas, "Histerese (Ida e Volta)", fator_geom_meta, v_min_sel, v_max_sel, n_pts_iv),
+        )
+        sufixo_modo = "Histerese"
+    else:
+        if modo_varredura.startswith("Apenas Ramo de Ida"):
+            sinal_filtro = 1
+            sufixo_modo = "Ida"
+        elif modo_varredura.startswith("Apenas Ramo de Volta"):
+            sinal_filtro = -1
+            sufixo_modo = "Volta"
+        else:
+            sinal_filtro = None
+            sufixo_modo = "Consolidado"
+
+        matriz_i = _interpolar_ramo(ativas, v_grid, v_min_sel, v_max_sel, sinal_ramo=sinal_filtro)
+        if matriz_i is None:
+            msg_aviso("Nenhum ponto válido encontrado para o ramo/intervalo de tensão selecionado.")
+            return None
+
+        i_mean = np.mean(matriz_i, axis=0)
+        i_std = np.std(matriz_i, axis=0) if len(matriz_i) > 1 else np.zeros_like(i_mean)
+        fit_res = executar_com_aviso_ui(
+            ajustar_regime_ohmico,
+            v_grid,
+            i_mean,
+            contexto="ajuste linear I×V",
+            fallback=None,
+            **kw_geom,
+        )
+        if fit_res is None:
+            return None
+
+        y_plot, _ = converter_eixo_y(i_mean, unidade_corrente=unid_i, area_cm2=area_cm2)
+        y_err, _ = converter_eixo_y(i_std, unidade_corrente=unid_i, area_cm2=area_cm2)
+        y_fit_plot, _ = converter_eixo_y(
+            fit_res["intercept"] + fit_res["slope"] * v_grid,
+            unidade_corrente=unid_i,
+            area_cm2=area_cm2,
+        )
+        y_extremos.extend([y_plot - y_err, y_plot + y_err])
+
+        series_plot.append(
+            {
+                "rotulo": legenda_iv,
+                "i_mean": i_mean,
+                "i_std": i_std,
+                "n_amostras": len(matriz_i),
+                "individuais": matriz_i,
+                "fit": fit_res,
+                "label_fit": "Ajuste Linear",
+                "cor": cor_pts_iv,
+                "cor_fit": cor_volta_or_fit,
+                "marcador": "o",
+                "linestyle_fit": "-",
+            }
+        )
+        anotacoes.append(formatar_resistencia_iv(fit_res["r_ohms"], fmt_res_sel, usar_virgula))
+        if np.isfinite(fit_res["sigma_sm"]):
+            anotacoes.append(formatar_condutividade_iv(fit_res["sigma_sm"], fmt_cond_sel, usar_virgula))
+        if mostrar_r2_iv:
+            anotacoes.append(f"R$^2$ = {fmt_num(fit_res['r2'], 4, usar_virgula)}")
+
+        colunas_export[f"Media ({rotulo_unid_y})"] = y_plot
+        colunas_export[f"Desvio_Padrao ({rotulo_unid_y})"] = y_err
+        colunas_export[f"Ajuste_Linear ({rotulo_unid_y})"] = y_fit_plot
+
+        metricas_reg = {
+            "R": fit_res["r_ohms"],
+            "G": fit_res["conductance_s"],
+            "sigma": fit_res["sigma_sm"],
+            "rho": fit_res["resistivity_ohm_m"],
+            "slope": fit_res["slope"],
+            "R2": fit_res["r2"],
+            "n_curvas": int(len(matriz_i)),
+        }
+        if area_cm2 is not None:
+            j_vals, _ = converter_eixo_y(i_mean, unidade_corrente="A", area_cm2=area_cm2)
+            metricas_reg["J_max"] = float(np.max(np.abs(j_vals)))
+
+        coletor.adicionar(
+            legenda_iv,
+            metricas_reg,
+            unidades=_UNIDADES_IV,
+            meta=_meta_registro_iv(ativas, sufixo_modo, fator_geom_meta, v_min_sel, v_max_sel, n_pts_iv),
+        )
+        resumo_linhas.append(
+            {
+                "Série": f"{legenda_iv} ({sufixo_modo})",
+                "R (Ω)": fit_res["r_ohms"],
+                "G (S)": fit_res["conductance_s"],
+                "σ (S/m)": fit_res["sigma_sm"],
+                "ρ (Ω·m)": fit_res["resistivity_ohm_m"],
+                "R²": fit_res["r2"],
+            }
+        )
+        hist_res = None
+
+    limites = None
+    if limites_manuais_iv and y_extremos:
+        y_cat = np.concatenate(y_extremos)
+        lc1, lc2, lc3, lc4 = st.columns(4)
+        xmin_m = lc1.number_input("X mín", value=float((v_min_sel - 0.8) * mult_v), key=estado.key("lim_xmin", sufixo_modo))
+        xmax_m = lc2.number_input("X máx", value=float((v_max_sel + 0.8) * mult_v), key=estado.key("lim_xmax", sufixo_modo))
+        ymin_m = lc3.number_input("Y mín", value=float(np.min(y_cat) * 1.15), key=estado.key("lim_ymin", sufixo_modo))
+        ymax_m = lc4.number_input("Y máx", value=float(np.max(y_cat) * 1.15), key=estado.key("lim_ymax", sufixo_modo))
+        limites = (float(xmin_m), float(xmax_m), float(ymin_m), float(ymax_m))
+
+    def _gerar_fig_linear() -> Figure:
+        return plotar_iv_linear(
+            v_grid,
+            series_plot,
+            cfg_efetivo,
+            xlabel=xlabel_iv,
+            ylabel=ylabel_iv,
+            unid_v=unid_v,
+            unid_i=unid_i,
+            area_cm2=area_cm2,
+            estilo_erro=estilo_erro_iv,
+            eixos_zero=eixos_zero_iv,
+            mostrar_individuais=mostrar_indiv_iv,
+            anotacoes=anotacoes,
+            limites_manuais=limites,
+            legenda_loc="lower right" if separar_histerese else "upper right",
+        )
+
+    fig_iv = _gerar_fig_linear()
+    df_linear_csv = pd.DataFrame(colunas_export)
+    col_g, col_m = st.columns([2.25, 1.0])
+    with col_g:
+        st.pyplot(fig_iv)
+    with col_m:
+        st.markdown(f"#### Métricas ({sufixo_modo})")
+        for item_lin in resumo_linhas:
+            st.caption(f"**{item_lin['Série']}**")
+            st.metric("Resistência (R)", formatar_resistencia_iv(item_lin["R (Ω)"], fmt_res_sel, usar_virgula).replace("R = ", ""))
+            st.metric("Condutância (G)", f"{item_lin['G (S)']:.3e} S")
+            if np.isfinite(item_lin["σ (S/m)"]):
+                st.metric("Condutividade (σ)", formatar_condutividade_iv(item_lin["σ (S/m)"], fmt_cond_sel, usar_virgula).replace("σ = ", ""))
+            st.metric("Qualidade (R²)", fmt_num(item_lin["R²"], 5, usar_virgula))
+
+        if hist_res is not None:
+            st.metric("Área do Laço", f"{hist_res['area_histerese_w'] * 1e6:.3f} µW")
+            st.metric("Desvio Máx. Ida–Volta", f"{fmt_num(hist_res['desvio_max_histerese_pct'], 2, usar_virgula)} %")
+
+        botao_download_figura(fig_iv, f"IxV_{legenda_iv}_{sufixo_modo}", cfg_efetivo, estado.key("fig_lin", sufixo_modo))
+        botao_download_csv(df_linear_csv, f"Dados_IxV_{legenda_iv}_{sufixo_modo}", cfg_efetivo, estado.key("csv_lin", sufixo_modo))
+
+    plt.close(fig_iv)
     return {
-        "slope": float(slope),
-        "intercept": float(intercept),
-        "r2": float(r2),
-        "r_ohms": float(r_ohms),
-        "sigma_sm": float(sigma_sm),
+        "df_curvas": df_linear_csv,
+        "resumo_linhas": resumo_linhas,
+        "construtor_fig": _gerar_fig_linear,
+        "nome_fig": f"figuras/linear_{nome_seguro_arquivo(legenda_iv)}_{sufixo_modo.lower()}",
     }
 
 
-def _plotar_serie_iv(
-    ax: plt.Axes,
-    x_plot: np.ndarray,
-    y_mean: np.ndarray,
-    y_std: np.ndarray,
-    n_amostras: int,
-    estilo_erro: str,
-    cor: str,
-    marcador: str,
-    label: str,
-    zorder_base: int = 3,
-) -> None:
-    if estilo_erro == "Barras de Erro (Padrão Origin)":
-        ax.errorbar(
-            x_plot,
-            y_mean,
-            yerr=y_std if n_amostras > 1 else None,
-            fmt=marcador,
-            color=cor,
-            ecolor=cor,
-            elinewidth=0.8,
-            capsize=2.8,
-            markersize=4.8,
-            label=label,
-            zorder=zorder_base,
+def _render_aba_semilog(
+    *,
+    estado: Any,
+    cfg_efetivo: Dict[str, Any],
+    coletor: ColetorResultados,
+    ativas: List[Dict[str, Any]],
+    v_min_sel: float,
+    v_max_sel: float,
+    legenda_iv: str,
+    unid_v: str,
+    unid_i: str,
+    area_cm2: Optional[float],
+    rotulo_unid_y: str,
+    v0_retif: float,
+    usar_virgula: bool,
+) -> Optional[Dict[str, Any]]:
+    curvas_semilog: List[Dict[str, Any]] = []
+    v_comb: List[np.ndarray] = []
+    i_comb: List[np.ndarray] = []
+
+    for idx, item in enumerate(ativas):
+        df_a = item["df"]
+        mask = (df_a["Voltage"] >= v_min_sel) & (df_a["Voltage"] <= v_max_sel)
+        df_sub = df_a.loc[mask]
+        if len(df_sub) < 2:
+            continue
+        v_arr = df_sub["Voltage"].to_numpy(dtype=float)
+        i_arr = df_sub["Current"].to_numpy(dtype=float)
+        v_comb.append(v_arr)
+        i_comb.append(i_arr)
+
+        if len(ativas) == 1 and bool(df_sub["Sweep_Sign"].nunique() > 1):
+            for s_val, tag, ls in ((1, "Ida", "-"), (-1, "Volta", "--")):
+                m_s = df_sub["Sweep_Sign"].to_numpy() == s_val
+                if int(m_s.sum()) >= 2:
+                    curvas_semilog.append(
+                        {
+                            "rotulo": f"{legenda_iv} — {tag}",
+                            "voltage": v_arr[m_s],
+                            "current": i_arr[m_s],
+                            "linestyle": ls,
+                        }
+                    )
+        else:
+            rot = legenda_iv if len(ativas) == 1 else f"{legenda_iv} ({item['nome']})"
+            curvas_semilog.append({"rotulo": rot, "voltage": v_arr, "current": i_arr})
+
+    if not curvas_semilog:
+        msg_aviso("Não há pontos suficientes no intervalo selecionado para a análise semilog.")
+        return None
+
+    v_all = np.concatenate(v_comb)
+    i_all = np.concatenate(i_comb)
+    retif = executar_com_aviso_ui(
+        calcular_razao_retificacao,
+        v_all,
+        i_all,
+        v0_retif,
+        contexto="cálculo da razão de retificação",
+        fallback={"disponivel": False, "v0": v0_retif, "razao_retificacao": float("nan"), "log10_rr": float("nan"), "i_pos": float("nan"), "i_neg": float("nan"), "motivo": ""},
+    )
+
+    anotacoes_log: List[str] = []
+    if retif["disponivel"]:
+        rr = retif["razao_retificacao"]
+        if np.isfinite(rr):
+            anotacoes_log.append(f"|I(+{fmt_num(v0_retif, 2, usar_virgula)} V) / I(-{fmt_num(v0_retif, 2, usar_virgula)} V)| = {fmt_cientifico(rr, 2, None, usar_virgula)}")
+            coletor.adicionar(legenda_iv, {"razao_retificacao": float(rr)}, unidades=_UNIDADES_IV)
+        elif np.isinf(rr):
+            anotacoes_log.append(f"|I(+{v0_retif:g} V) / I(-{v0_retif:g} V)| = ∞ (corrente reversa ≈ 0)")
+
+    ylabel_log = f"|J| ({rotulo_unid_y})" if area_cm2 is not None else f"|I| ({rotulo_unid_y})"
+    xlabel_log = f"Tensão, V ({unid_v})"
+
+    def _gerar_fig_semilog() -> Figure:
+        return plotar_iv_semilog(
+            curvas_semilog,
+            cfg_efetivo,
+            xlabel=xlabel_log,
+            ylabel=ylabel_log,
+            unid_v=unid_v,
+            unid_i=unid_i,
+            area_cm2=area_cm2,
+            v0_ref=v0_retif,
+            anotacoes=anotacoes_log,
         )
-    elif estilo_erro == "Banda Sombreada":
-        ax.plot(
-            x_plot,
-            y_mean,
-            f"{marcador}-",
-            color=cor,
-            markersize=4.0,
-            linewidth=1.4,
-            label=label,
-            zorder=zorder_base,
-        )
-        if n_amostras > 1:
-            ax.fill_between(
-                x_plot,
-                y_mean - y_std,
-                y_mean + y_std,
-                color=cor,
-                alpha=0.18,
-                zorder=zorder_base - 1,
+
+    fig_log = executar_com_aviso_ui(_gerar_fig_semilog, contexto="plotagem semilog", fallback=None)
+    if fig_log is None:
+        return None
+
+    y_all_conv, _ = converter_eixo_y(i_all, unidade_corrente=unid_i, area_cm2=area_cm2)
+    df_log_csv = pd.DataFrame(
+        {
+            f"Tensao ({unid_v})": v_all * UNIDADES_TENSAO[unid_v],
+            f"Modulo_Corrente ({rotulo_unid_y})": np.abs(y_all_conv),
+        }
+    )
+
+    col_g, col_m = st.columns([2.25, 1.0])
+    with col_g:
+        st.pyplot(fig_log)
+    with col_m:
+        st.markdown("#### Retificação & Semilog")
+        if retif["disponivel"]:
+            rr_str = "∞" if np.isinf(retif["razao_retificacao"]) else (
+                fmt_cientifico(retif["razao_retificacao"], 2, None, usar_virgula)
+                if np.isfinite(retif["razao_retificacao"])
+                else "—"
             )
-    else:
-        ax.plot(
-            x_plot,
-            y_mean,
-            marcador,
-            color=cor,
-            markersize=4.8,
-            label=label,
-            zorder=zorder_base,
+            st.metric(f"Razão |I(+{v0_retif:g}V)/I(-{v0_retif:g}V)|", rr_str)
+            st.metric(f"I(+{v0_retif:g} V)", f"{retif['i_pos']:.3e} A")
+            st.metric(f"I(-{v0_retif:g} V)", f"{retif['i_neg']:.3e} A")
+            if np.isfinite(retif["log10_rr"]):
+                st.metric("log₁₀(RR)", fmt_num(retif["log10_rr"], 2, usar_virgula))
+        else:
+            msg_aviso(retif["motivo"] or "Intervalo não simétrico em ±V0 para calcular retificação.")
+
+        botao_download_figura(fig_log, f"Semilog_{legenda_iv}", cfg_efetivo, estado.key("fig_log"))
+        botao_download_csv(df_log_csv, f"Dados_Semilog_{legenda_iv}", cfg_efetivo, estado.key("csv_log"))
+
+    plt.close(fig_log)
+    return {
+        "df_curvas": df_log_csv,
+        "retificacao": retif,
+        "construtor_fig": _gerar_fig_semilog,
+        "nome_fig": f"figuras/semilog_{nome_seguro_arquivo(legenda_iv)}",
+    }
+
+
+def _render_aba_histerese(
+    *,
+    estado: Any,
+    cfg_efetivo: Dict[str, Any],
+    coletor: ColetorResultados,
+    ativas: List[Dict[str, Any]],
+    v_grid: np.ndarray,
+    v_min_sel: float,
+    v_max_sel: float,
+    legenda_iv: str,
+    unid_v: str,
+    unid_i: str,
+    area_cm2: Optional[float],
+    rotulo_unid_y: str,
+    xlabel_iv: str,
+    ylabel_iv: str,
+    usar_virgula: bool,
+) -> Optional[Dict[str, Any]]:
+    mat_ida = _interpolar_ramo(ativas, v_grid, v_min_sel, v_max_sel, sinal_ramo=1)
+    mat_volta = _interpolar_ramo(ativas, v_grid, v_min_sel, v_max_sel, sinal_ramo=-1)
+    if mat_ida is None or mat_volta is None:
+        msg_aviso(
+            "Os arquivos selecionados não formam um ciclo completo de Ida (ΔV > 0) e Volta (ΔV < 0) "
+            "no intervalo selecionado para quantificar a histerese."
         )
+        return None
+
+    i_ida = np.mean(mat_ida, axis=0)
+    i_volta = np.mean(mat_volta, axis=0)
+    hist = analisar_histerese_iv(v_grid, i_ida, i_volta, area_cm2=area_cm2)
+    coletor.adicionar(
+        legenda_iv,
+        {
+            "area_histerese": hist["area_histerese_w"],
+            "abertura_histerese": hist["abertura_max_a"],
+            "desvio_max_histerese": hist["desvio_max_histerese_pct"],
+        },
+        unidades=_UNIDADES_IV,
+    )
+
+    anot_hist = [
+        f"Área = {hist['area_histerese_w'] * 1e6:.3f} µW",
+        f"ΔI máx = {fmt_num(hist['desvio_max_histerese_pct'], 2, usar_virgula)} % em {fmt_num(hist['v_abertura_max_v'], 2, usar_virgula)} V",
+    ]
+
+    def _gerar_fig_hist() -> Figure:
+        return plotar_iv_histerese(
+            v_grid,
+            i_ida,
+            i_volta,
+            cfg_efetivo,
+            rotulo_base=legenda_iv,
+            xlabel=xlabel_iv,
+            ylabel=ylabel_iv,
+            unid_v=unid_v,
+            unid_i=unid_i,
+            area_cm2=area_cm2,
+            anotacoes=anot_hist,
+        )
+
+    fig_h = _gerar_fig_hist()
+    y_ida_u, _ = converter_eixo_y(i_ida, unidade_corrente=unid_i, area_cm2=area_cm2)
+    y_vol_u, _ = converter_eixo_y(i_volta, unidade_corrente=unid_i, area_cm2=area_cm2)
+    df_hist_csv = pd.DataFrame(
+        {
+            f"Tensao ({unid_v})": v_grid * UNIDADES_TENSAO[unid_v],
+            f"Ida ({rotulo_unid_y})": y_ida_u,
+            f"Volta ({rotulo_unid_y})": y_vol_u,
+            f"Abertura_Ida_Volta ({rotulo_unid_y})": y_ida_u - y_vol_u,
+        }
+    )
+
+    col_g, col_m = st.columns([2.25, 1.0])
+    with col_g:
+        st.pyplot(fig_h)
+    with col_m:
+        st.markdown("#### Métricas de Histerese")
+        st.metric("Área do Laço (∫|ΔI|dV)", f"{hist['area_histerese_w'] * 1e6:.3f} µW")
+        abert_conv, _ = converter_eixo_y(np.array([hist["abertura_max_a"]]), unidade_corrente=unid_i, area_cm2=area_cm2)
+        st.metric(f"Abertura Máx. ({rotulo_unid_y})", fmt_num(float(abert_conv[0]), 3, usar_virgula))
+        st.metric("V da Abertura Máx.", f"{fmt_num(hist['v_abertura_max_v'], 2, usar_virgula)} V")
+        st.metric("Desvio Máx. (%)", f"{fmt_num(hist['desvio_max_histerese_pct'], 2, usar_virgula)} %")
+        st.metric("Histerese Normalizada", f"{fmt_num(hist['histerese_normalizada_pct'], 2, usar_virgula)} %")
+
+        botao_download_figura(fig_h, f"Histerese_{legenda_iv}", cfg_efetivo, estado.key("fig_hist"))
+        botao_download_csv(df_hist_csv, f"Dados_Histerese_{legenda_iv}", cfg_efetivo, estado.key("csv_hist"))
+
+    plt.close(fig_h)
+    return {
+        "df_curvas": df_hist_csv,
+        "metricas": hist,
+        "construtor_fig": _gerar_fig_hist,
+        "nome_fig": f"figuras/histerese_{nome_seguro_arquivo(legenda_iv)}",
+    }
 
 
 def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
-    usar_virgula = bool(cfg_plot.get("usar_virgula", True))
+    estado = namespace_estado("iv")
 
-    cabecalho_secao("Caracterização Elétrica DC (I × V) — Lei de Ohm, Condutividade e Histerese")
+    cabecalho_secao(
+        "Caracterização Elétrica DC (I × V / J × V) — Universal & Keithley",
+        "Compatível com Keithley, Keysight, Autolab, Ivium e planilhas genéricas (.dat, .csv, .txt, .tsv, .xlsx): "
+        "análise Ôhmica, Semilog/Retificação, Histerese cíclica, presets visuais e exportação em `.zip`.",
+        icone=ICON,
+    )
 
     entrada = painel_entrada(
         "iv",
-        "Arraste um ou mais arquivos .dat / .csv / .txt da Keithley (mesma condição atmosférica para média)",
-        tipos=("dat", "txt", "csv"),
+        "Arraste um ou mais arquivos I × V (.dat, .csv, .txt, .tsv, .xlsx)",
+        tipos=("dat", "csv", "txt", "tsv", "xlsx", "xls"),
         multiplos=True,
-        key_uploader="iv_uploader",
+        key_uploader=estado.key("uploader"),
     )
 
-    with st.expander("🎛️ Parâmetros Físicos, Histerese, Unidades e Estilo Visual (I × V)", expanded=True):
+    if entrada.vazia:
+        with st.expander("🎛️ Pré-visualização de Parâmetros e Modos de Análise", expanded=False):
+            st.caption(
+                "Carregue seus arquivos acima para habilitar mapeamento de colunas, ajuste Ôhmico, "
+                "Semilog/Retificação (log|I| × V), Histerese cíclica e densidade de corrente (J × V)."
+            )
+        msg_sem_dados("Carregue um ou mais arquivos I × V para iniciar a análise.")
+        return
+
+    # 1) Leitura inicial universal (com fallback automático para Keithley legado)
+    curvas_lidas: List[CurvaIVCarregada] = []
+    for arq in entrada.arquivos:
+        try:
+            curva = ler_arquivo_iv_universal(
+                arq.getvalue(),
+                nome_arquivo=str(arq.name),
+                opcoes=entrada.opcoes,
+            )
+            curvas_lidas.append(curva)
+        except Exception as exc:  # noqa: BLE001
+            msg_erro_leitura(str(arq.name), exc, contexto="arquivo I × V")
+
+    if not curvas_lidas:
+        return
+
+    if entrada.slot_diag is not None:
+        exibir_diagnostico_leitura(entrada.slot_diag, curvas_lidas[0].meta_leitura, curvas_lidas[0].nome_arquivo)
+
+    # 2) Override opcional de colunas e unidade de entrada (útil para planilhas atípicas)
+    assin_cols = _assinatura_colunas_arquivo(curvas_lidas)
+    cols_disp_ref = list(curvas_lidas[0].colunas_numericas)
+    with st.expander("🔧 Mapeamento de Colunas e Unidade de Entrada (Opcional)", expanded=False):
+        st.caption(
+            f"Detectado automaticamente no 1º arquivo: Tensão=`{curvas_lidas[0].col_v_origem}` "
+            f"(×{curvas_lidas[0].fator_v_origem:g} V), Corrente=`{curvas_lidas[0].col_i_origem}` "
+            f"(×{curvas_lidas[0].fator_i_origem:g} A) via `{curvas_lidas[0].origem_parser}`."
+        )
+        m1, m2, m3, m4 = st.columns(4)
+        op_v = ["Automático"] + cols_disp_ref
+        op_i = ["Automático"] + cols_disp_ref
+        col_v_ovr = m1.selectbox("Coluna de Tensão", op_v, index=0, key=estado.key("ovr_col_v", assin_cols))
+        col_i_ovr = m2.selectbox("Coluna de Corrente", op_i, index=0, key=estado.key("ovr_col_i", assin_cols))
+        unid_v_in = m3.selectbox("Unidade de entrada (V)", ["Automático"] + list(FATOR_ENTRADA_TENSAO.keys()), index=0, key=estado.key("ovr_uv"))
+        unid_i_in = m4.selectbox("Unidade de entrada (I)", ["Automático"] + list(FATOR_ENTRADA_CORRENTE.keys()), index=0, key=estado.key("ovr_ui"))
+
+    if col_v_ovr != "Automático" or col_i_ovr != "Automático" or unid_v_in != "Automático" or unid_i_in != "Automático":
+        fv_ovr = FATOR_ENTRADA_TENSAO.get(unid_v_in) if unid_v_in != "Automático" else None
+        fi_ovr = FATOR_ENTRADA_CORRENTE.get(unid_i_in) if unid_i_in != "Automático" else None
+        cv_arg = None if col_v_ovr == "Automático" else col_v_ovr
+        ci_arg = None if col_i_ovr == "Automático" else col_i_ovr
+        re_lidas: List[CurvaIVCarregada] = []
+        for arq in entrada.arquivos:
+            curva_re = executar_com_aviso_ui(
+                ler_arquivo_iv_universal,
+                arq.getvalue(),
+                nome_arquivo=str(arq.name),
+                opcoes=entrada.opcoes,
+                col_v=cv_arg,
+                col_i=ci_arg,
+                fator_v_override=fv_ovr,
+                fator_i_override=fi_ovr,
+                contexto=f"re-mapeamento de '{arq.name}'",
+                fallback=None,
+            )
+            if curva_re is not None:
+                re_lidas.append(curva_re)
+        if not re_lidas:
+            return
+        curvas_lidas = re_lidas
+
+    # 3) Parâmetros físicos, geometria, modos de análise e preset visual (sem st.sidebar)
+    with st.expander("🎛️ Parâmetros Físicos, Modos de Análise e Estilo Visual", expanded=True):
         c1, c2, c3, c4 = st.columns(4)
-        legenda_iv = c1.text_input("Nome na Legenda", value="P3HT", key="iv_leg")
-        unid_v = c2.selectbox("Unidade de Tensão", ["V", "mV"], index=0, key="iv_unid_v")
-        unid_i = c3.selectbox("Unidade de Corrente", ["µA", "mA", "nA", "A"], index=0, key="iv_unid_i")
-        fator_geom = float(
-            c4.number_input(
+        legenda_padrao = curvas_lidas[0].metadados.amostra if len(curvas_lidas) == 1 else "P3HT"
+        if estado.get("leg") is None:
+            estado.set("leg", legenda_padrao or "Amostra")
+        legenda_iv = c1.text_input("Nome na Legenda", key=estado.key("leg"))
+        unid_v = c2.selectbox("Unidade de Tensão", list(UNIDADES_TENSAO.keys()), index=0, key=estado.key("unid_v"))
+        unid_i = c3.selectbox("Unidade de Corrente", ["µA", "mA", "nA", "A"], index=0, key=estado.key("unid_i"))
+        usar_j = c4.checkbox("Plotar Densidade J × V", value=False, key=estado.key("usar_j"))
+
+        area_cm2: Optional[float] = None
+        if usar_j:
+            area_cm2 = float(
+                st.number_input(
+                    "Área ativa para J = I / A (cm²)",
+                    min_value=1e-9,
+                    max_value=1e5,
+                    value=0.10,
+                    step=0.01,
+                    format="%.5f",
+                    key=estado.key("area_j_cm2"),
+                )
+            )
+        rotulo_unid_y = f"{unid_i}/cm²" if area_cm2 is not None else unid_i
+
+        g1, g2, g3 = st.columns([1.2, 1.0, 1.0])
+        modo_geom = g1.selectbox(
+            "Geometria para σ e ρ (Opcional)",
+            [
                 "Fator Geométrico k (m⁻¹)",
-                min_value=0.0001,
-                max_value=1e7,
-                value=5.1000,
+                "Espessura L e Área A (cm / cm²)",
+                "Sem geometria (apenas R e G)",
+            ],
+            index=0,
+            key=estado.key("modo_geom"),
+        )
+        kw_geom: Dict[str, Any] = {"fator_geom": None, "espessura_cm": None, "area_cm2": None}
+        fator_geom_meta = 5.1
+        if modo_geom.startswith("Fator Geométrico"):
+            fator_geom = float(
+                g2.number_input(
+                    "Fator Geométrico k (m⁻¹)",
+                    min_value=0.0001,
+                    max_value=1e7,
+                    value=5.1000,
+                    step=0.1,
+                    format="%.4f",
+                    help="σ = k × G (ΔI/ΔV). Padrão IDE = 5,1 m⁻¹.",
+                    key=estado.key("k_geom"),
+                )
+            )
+            kw_geom["fator_geom"] = fator_geom
+            fator_geom_meta = fator_geom
+        elif modo_geom.startswith("Espessura L"):
+            esp_cm = float(g2.number_input("Espessura / Distância L (cm)", min_value=1e-7, max_value=100.0, value=0.01, format="%.5f", key=estado.key("esp_cm")))
+            area_geom_cm2 = float(g3.number_input("Área transversal A (cm²)", min_value=1e-7, max_value=1e4, value=0.10, format="%.5f", key=estado.key("area_geom_cm2")))
+            kw_geom["espessura_cm"] = esp_cm
+            kw_geom["area_cm2"] = area_geom_cm2
+            fator_geom_meta = (esp_cm / area_geom_cm2) * 100.0
+
+        st.markdown("**Modos de Análise Ativos:**")
+        ma1, ma2, ma3, ma4 = st.columns([1.0, 1.1, 1.1, 0.9])
+        ativar_linear = ma1.checkbox("Regime Ôhmico / Linear", value=True, key=estado.key("mod_lin"))
+        ativar_semilog = ma2.checkbox("Semilog / Retificação (log|I|×V)", value=False, key=estado.key("mod_log"))
+        ativar_histerese_aba = ma3.checkbox("Histerese / Varredura Cíclica", value=False, key=estado.key("mod_hist"))
+        v0_retif = float(
+            ma4.number_input(
+                "V₀ Retificação (V)",
+                min_value=1e-4,
+                max_value=1000.0,
+                value=1.0,
                 step=0.1,
-                format="%.4f",
-                help="σ = k × Slope (ΔI/ΔV). Padrão calibrado do IDE = 5,1 m⁻¹.",
-                key="iv_k_geom",
+                disabled=not ativar_semilog,
+                key=estado.key("v0_retif"),
             )
         )
 
         c5, c6, c7, c8 = st.columns(4)
         modo_varredura = c5.selectbox(
-            "Tratamento de Varredura / Histerese",
+            "Tratamento na Curva Linear",
             options=[
                 "Curva Média Consolidada (Ida + Volta)",
                 "Separar Ida (ΔV > 0) e Volta (ΔV < 0) — Histerese",
@@ -267,13 +880,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 "Apenas Ramo de Volta (ΔV < 0)",
             ],
             index=0,
-            key="iv_modo_hist",
+            key=estado.key("modo_hist"),
         )
         fmt_res_sel = c6.selectbox(
             "Formato da Resistência (R)",
             ["Notação Científica (Ω)", "kΩ", "MΩ", "Ω", "GΩ"],
             index=0,
-            key="iv_fmt_r",
+            key=estado.key("fmt_r"),
         )
         fmt_cond_sel = c7.selectbox(
             "Formato da Condutividade (σ)",
@@ -286,87 +899,106 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 "mS/m",
             ],
             index=0,
-            key="iv_fmt_sig",
+            key=estado.key("fmt_sig"),
         )
         estilo_erro_iv = c8.selectbox(
             "Representação de Média/Erro",
             ["Barras de Erro (Padrão Origin)", "Banda Sombreada", "Apenas Pontos Médios"],
             index=0,
-            key="iv_est_err",
+            key=estado.key("est_err"),
         )
 
+        default_xlab = f"Voltagem, V ({unid_v})"
+        default_ylab = (
+            f"Densidade de Corrente, J ({rotulo_unid_y})"
+            if area_cm2 is not None
+            else f"Corrente, I ({rotulo_unid_y})"
+        )
+        _resolver_label_auto(estado, "xlab", "xlab_auto", default_xlab)
+        _resolver_label_auto(estado, "ylab", "ylab_auto", default_ylab)
+
         c9, c10, c11, c12, c13 = st.columns([1.2, 1.2, 1.0, 0.8, 0.8])
-        xlabel_iv = c9.text_input("Rótulo Eixo X", value=f"Voltagem, V ({unid_v})", key="iv_xlab")
-        ylabel_iv = c10.text_input("Rótulo Eixo Y", value=f"Corrente, I ({unid_i})", key="iv_ylab")
-        n_pts_iv = int(c11.slider("Pontos interpolados", 25, 250, 100, key="iv_npts"))
-        cor_pts_iv = c12.color_picker("Cor Principal / Ida", value="#000000", key="iv_cor_ida")
+        xlabel_iv = c9.text_input("Rótulo Eixo X", key=estado.key("xlab"))
+        ylabel_iv = c10.text_input("Rótulo Eixo Y", key=estado.key("ylab"))
+        n_pts_iv = int(c11.slider("Pontos interpolados", 25, 250, 100, key=estado.key("npts")))
+        cor_pts_iv = c12.color_picker("Cor Principal / Ida", value="#000000", key=estado.key("cor_ida"))
         cor_volta_or_fit = c13.color_picker(
             "Cor Volta" if "Separar" in modo_varredura else "Cor Reta Fit",
             value="#1F618D" if "Separar" in modo_varredura else "#E60000",
-            key="iv_cor_sec",
+            key=estado.key("cor_sec"),
         )
 
         c14, c15, c16, c17 = st.columns(4)
-        eixos_zero_iv = c14.checkbox("Cruzar eixos em (0, 0)", value=True, key="iv_zero_ax")
-        mostrar_indiv_iv = c15.checkbox("Mostrar curvas individuais ao fundo", value=False, key="iv_show_ind")
-        mostrar_r2_iv = c16.checkbox("Exibir R² na anotação do gráfico", value=False, key="iv_show_r2")
-        limites_manuais_iv = c17.checkbox("Definir limites manuais dos eixos", value=False, key="iv_man_lim")
+        eixos_zero_iv = c14.checkbox("Cruzar eixos em (0, 0)", value=True, key=estado.key("zero_ax"))
+        mostrar_indiv_iv = c15.checkbox("Mostrar curvas individuais ao fundo", value=False, key=estado.key("show_ind"))
+        mostrar_r2_iv = c16.checkbox("Exibir R² na anotação", value=False, key=estado.key("show_r2"))
+        limites_manuais_iv = c17.checkbox("Definir limites manuais dos eixos", value=False, key=estado.key("man_lim"))
 
-    if entrada.vazia:
-        msg_sem_dados("Carregue um ou mais arquivos I × V da Keithley para iniciar a análise.")
+        cfg_efetivo = seletor_preset_ui(cfg_plot, estado, mostrar_paleta=True)
+
+    usar_virgula = bool(cfg_efetivo.get("usar_virgula", True))
+
+    if not (ativar_linear or ativar_semilog or ativar_histerese_aba):
+        msg_aviso("Ative pelo menos um modo de análise (Ôhmico, Semilog ou Histerese).")
         return
 
-    amostras_lidas = []
-
-    for lido in ler_arquivos(entrada, extrair_keithley_iv):
-        try:
-            df_k, _meta_k = lido.resultado
-
-            fit_ind = _ajustar_reta_ohm(df_k["Voltage"].values, df_k["Current"].values, fator_geom)
-            tem_hist_arq = bool(df_k.attrs.get("tem_histerese", False))
-
-            amostras_lidas.append(
-                {
-                    "nome": lido.nome,
-                    "df": df_k,
-                    "slope": fit_ind["slope"],
-                    "R_kOhm": fit_ind["r_ohms"] / 1e3,
-                    "sigma_Sm": fit_ind["sigma_sm"],
-                    "R2": fit_ind["r2"],
-                    "tem_histerese": tem_hist_arq,
-                }
-            )
-        except Exception as exc:
-            msg_erro_leitura(lido.nome, exc)
+    # 4) Diagnóstico individual por arquivo & filtro de outliers
+    amostras_lidas: List[Dict[str, Any]] = []
+    for c in curvas_lidas:
+        fit_ind = executar_com_aviso_ui(
+            ajustar_regime_ohmico,
+            c.df["Voltage"].to_numpy(dtype=float),
+            c.df["Current"].to_numpy(dtype=float),
+            contexto=f"diagnóstico de '{c.nome_arquivo}'",
+            fallback=None,
+            **kw_geom,
+        )
+        if fit_ind is None:
+            continue
+        amostras_lidas.append(
+            {
+                "nome": c.nome_arquivo,
+                "df": c.df,
+                "curva": c,
+                "slope": fit_ind["slope"],
+                "R_kOhm": fit_ind["r_ohms"] / 1e3,
+                "sigma_Sm": fit_ind["sigma_sm"],
+                "R2": fit_ind["r2"],
+                "tem_histerese": bool(c.df.attrs.get("tem_histerese", False)),
+            }
+        )
 
     if not amostras_lidas:
         return
+
+    df_diag_iv = pd.DataFrame(
+        [
+            {
+                "Arquivo": a["nome"],
+                "Parser": a["curva"].origem_parser,
+                "Colunas (V / I)": f"{a['curva'].col_v_origem} / {a['curva'].col_i_origem}",
+                "Ciclo Ida/Volta": "Sim" if a["tem_histerese"] else "Rampa Única",
+                "Condutância (S)": f"{a['slope']:.3e}",
+                "Resistência (kΩ)": round(a["R_kOhm"], 3) if np.isfinite(a["R_kOhm"]) else np.nan,
+                "Condutividade (S/m)": f"{a['sigma_Sm']:.3e}" if np.isfinite(a["sigma_Sm"]) else "—",
+                "R² Linear": round(a["R2"], 5),
+            }
+            for a in amostras_lidas
+        ]
+    )
 
     with st.expander(
         "🔍 Diagnóstico Individual por Arquivo & Filtro de Amostras Discrepantes",
         expanded=len(amostras_lidas) > 1,
     ):
-        df_diag_iv = pd.DataFrame(
-            [
-                {
-                    "Arquivo": a["nome"],
-                    "Ciclo Ida/Volta": "Sim" if a["tem_histerese"] else "Rampa Única",
-                    "Slope (A/V)": f"{a['slope']:.3e}",
-                    "Resistência (kΩ)": round(a["R_kOhm"], 2) if np.isfinite(a["R_kOhm"]) else np.nan,
-                    "Condutividade (S/m)": f"{a['sigma_Sm']:.3e}",
-                    "R² Linear": round(a["R2"], 5),
-                }
-                for a in amostras_lidas
-            ]
-        )
         st.dataframe(df_diag_iv, use_container_width=True, hide_index=True)
 
         nomes_disp = [a["nome"] for a in amostras_lidas]
         selecionados_iv = st.multiselect(
-            "Arquivos incluídos no cálculo da curva consolidada (desmarque eventuais outliers):",
+            "Arquivos incluídos na análise (desmarque eventuais outliers):",
             options=nomes_disp,
             default=nomes_disp,
-            key="iv_sel_files",
+            key=estado.key("sel_files"),
         )
 
         res_vals = [
@@ -376,9 +1008,9 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         ]
         if len(res_vals) >= 2 and (max(res_vals) / min(res_vals)) > 1.5:
             msg_aviso(
-                f"⚠️ Atenção: A maior resistência selecionada ({max(res_vals):.1f} kΩ) é "
-                f"**{max(res_vals) / min(res_vals):.2f}×** maior que a menor ({min(res_vals):.1f} kΩ). "
-                "Verifique o contato das ponteiras ou a espessura do filme caso a barra de erro fique muito aberta."
+                f"⚠️ Atenção: A maior resistência selecionada ({max(res_vals):.2f} kΩ) é "
+                f"**{max(res_vals) / min(res_vals):.2f}×** maior que a menor ({min(res_vals):.2f} kΩ). "
+                "Verifique o contato das ponteiras ou a homogeneidade do filme caso a barra de erro fique muito aberta."
             )
 
     ativas = [a for a in amostras_lidas if a["nome"] in selecionados_iv]
@@ -394,372 +1026,218 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     v_min_sel, v_max_sel = st.slider(
         "Intervalo de Tensão para Análise e Ajuste Linear (V)",
-        min_value=round(v_global_min, 3),
-        max_value=round(v_global_max, 3),
-        value=(round(v_global_min, 3), round(v_global_max, 3)),
-        key="iv_v_range",
+        min_value=float(round(v_global_min, 4)),
+        max_value=float(round(v_global_max, 4)),
+        value=(float(round(v_global_min, 4)), float(round(v_global_max, 4))),
+        key=estado.key("v_range"),
     )
     if v_max_sel <= v_min_sel:
         msg_aviso("Selecione um intervalo onde V_máx > V_mín.")
         return
 
     v_grid = np.linspace(v_min_sel, v_max_sel, n_pts_iv)
-    mult_v = {"V": 1.0, "mV": 1e3}[unid_v]
-    mult_i = {"µA": 1e6, "mA": 1e3, "nA": 1e9, "A": 1.0}[unid_i]
-    x_plot = v_grid * mult_v
+    correntes_ativas = np.concatenate([a["df"]["Current"].to_numpy(dtype=float) for a in ativas])
+    i_pico_a = float(np.max(np.abs(correntes_ativas)))
+    linha_metricas(
+        [
+            ("Arquivos ativos", len(ativas)),
+            ("Faixa V (V)", f"{fmt_num(v_min_sel, 2, usar_virgula)} a {fmt_num(v_max_sel, 2, usar_virgula)}"),
+            (f"Pico |{'J' if area_cm2 else 'I'}| ({rotulo_unid_y})", float(converter_eixo_y(np.array([i_pico_a]), unidade_corrente=unid_i, area_cm2=area_cm2)[0][0])),
+            ("Ciclo Ida/Volta", "Sim" if any(a["tem_histerese"] for a in ativas) else "Rampa"),
+        ],
+        usar_virgula=usar_virgula,
+        casas=3,
+    )
 
-    separar_histerese = modo_varredura.startswith("Separar Ida")
+    # 5) Renderização dos modos ativos em abas (ou direto se apenas 1 modo)
+    modos_ativos: List[str] = []
+    if ativar_linear:
+        modos_ativos.append("📈 Regime Ôhmico / Linear")
+    if ativar_semilog:
+        modos_ativos.append("🔬 Semilog / Retificação")
+    if ativar_histerese_aba:
+        modos_ativos.append("🔄 Histerese Cíclica")
 
-    # ==========================================================================
-    # MODO A: SEPARAÇÃO DE RAMOS DE IDA E VOLTA (ANÁLISE DE HISTERESE)
-    # ==========================================================================
-    if separar_histerese:
-        mat_ida = _interpolar_ramo(ativas, v_grid, v_min_sel, v_max_sel, sinal_ramo=1)
-        mat_volta = _interpolar_ramo(ativas, v_grid, v_min_sel, v_max_sel, sinal_ramo=-1)
+    res_linear: Optional[Dict[str, Any]] = None
+    res_semilog: Optional[Dict[str, Any]] = None
+    res_hist: Optional[Dict[str, Any]] = None
 
-        if mat_ida is None and mat_volta is None:
-            msg_aviso("Não há pontos suficientes no intervalo de tensão selecionado.")
-            return
+    if len(modos_ativos) == 1:
+        containers = {modos_ativos[0]: st.container()}
+    else:
+        abas = st.tabs(modos_ativos)
+        containers = dict(zip(modos_ativos, abas))
 
-        if mat_ida is None or mat_volta is None:
-            st.info(
-                "ℹ️ Os arquivos selecionados possuem varredura em apenas uma direção neste intervalo "
-                "(sem ciclo fechado de Ida e Volta). Exibindo o ramo disponível."
+    if ativar_linear:
+        with containers["📈 Regime Ôhmico / Linear"]:
+            res_linear = _render_aba_linear(
+                estado=estado,
+                cfg_efetivo=cfg_efetivo,
+                coletor=coletor,
+                ativas=ativas,
+                v_grid=v_grid,
+                v_min_sel=v_min_sel,
+                v_max_sel=v_max_sel,
+                n_pts_iv=n_pts_iv,
+                legenda_iv=legenda_iv,
+                unid_v=unid_v,
+                unid_i=unid_i,
+                area_cm2=area_cm2,
+                rotulo_unid_y=rotulo_unid_y,
+                modo_varredura=modo_varredura,
+                kw_geom=kw_geom,
+                fator_geom_meta=fator_geom_meta,
+                fmt_res_sel=fmt_res_sel,
+                fmt_cond_sel=fmt_cond_sel,
+                estilo_erro_iv=estilo_erro_iv,
+                xlabel_iv=xlabel_iv,
+                ylabel_iv=ylabel_iv,
+                cor_pts_iv=cor_pts_iv,
+                cor_volta_or_fit=cor_volta_or_fit,
+                eixos_zero_iv=eixos_zero_iv,
+                mostrar_indiv_iv=mostrar_indiv_iv,
+                mostrar_r2_iv=mostrar_r2_iv,
+                limites_manuais_iv=limites_manuais_iv,
+                usar_virgula=usar_virgula,
             )
 
-        cor_fit_hist = "#E60000"
-        fig_iv, ax_iv = nova_figura_origin(cfg_plot, xlabel_iv, ylabel_iv, labelpad=7)
-
-        if eixos_zero_iv:
-            ax_iv.axhline(0, color="black", linewidth=0.85, zorder=1)
-            ax_iv.axvline(0, color="black", linewidth=0.85, zorder=1)
-
-        linhas_texto_anotacao = []
-        colunas_export: Dict[str, np.ndarray] = {f"Tensao ({unid_v})": x_plot}
-
-        fit_ida = None
-        fit_volta = None
-        i_mean_ida = None
-        i_mean_volta = None
-        y_extremos = []
-
-        if mat_ida is not None:
-            i_mean_ida = np.mean(mat_ida, axis=0)
-            i_std_ida = np.std(mat_ida, axis=0) if len(mat_ida) > 1 else np.zeros_like(i_mean_ida)
-            fit_ida = _ajustar_reta_ohm(v_grid, i_mean_ida, fator_geom)
-
-            y_ida = i_mean_ida * mult_i
-            y_err_ida = i_std_ida * mult_i
-            y_fit_ida = (fit_ida["intercept"] + fit_ida["slope"] * v_grid) * mult_i
-            y_extremos.extend([y_ida - y_err_ida, y_ida + y_err_ida])
-
-            if mostrar_indiv_iv:
-                for idx_c, arr_i in enumerate(mat_ida):
-                    ax_iv.plot(
-                        x_plot,
-                        arr_i * mult_i,
-                        color=cor_pts_iv,
-                        alpha=0.22,
-                        lw=0.9,
-                        label="Individuais (Ida)" if idx_c == 0 else "",
-                        zorder=1,
-                    )
-
-            _plotar_serie_iv(
-                ax_iv,
-                x_plot,
-                y_ida,
-                y_err_ida,
-                len(mat_ida),
-                estilo_erro_iv,
-                cor_pts_iv,
-                "o",
-                f"{legenda_iv} — Ida (ΔV > 0)",
-                zorder_base=3,
-            )
-            ax_iv.plot(x_plot, y_fit_ida, "-", color=cor_fit_hist, linewidth=1.7, label="Ajuste Linear (Ida)", zorder=5)
-
-            txt_r_ida = _formatar_resistencia(fit_ida["r_ohms"], fmt_res_sel, usar_virgula).replace("R =", "R$_{ida}$ =")
-            txt_s_ida = _formatar_condutividade(fit_ida["sigma_sm"], fmt_cond_sel, usar_virgula).replace("σ =", "σ$_{ida}$ =")
-            linhas_texto_anotacao.extend([txt_r_ida, txt_s_ida])
-            if mostrar_r2_iv:
-                linhas_texto_anotacao.append(f"R$^2_{{ida}}$ = {fmt_num(fit_ida['r2'], 4, usar_virgula)}")
-
-            colunas_export[f"Corrente_Ida_Media ({unid_i})"] = y_ida
-            colunas_export[f"Corrente_Ida_Desvio ({unid_i})"] = y_err_ida
-            colunas_export[f"Ajuste_Ida ({unid_i})"] = y_fit_ida
-
-        if mat_volta is not None:
-            i_mean_volta = np.mean(mat_volta, axis=0)
-            i_std_volta = np.std(mat_volta, axis=0) if len(mat_volta) > 1 else np.zeros_like(i_mean_volta)
-            fit_volta = _ajustar_reta_ohm(v_grid, i_mean_volta, fator_geom)
-
-            y_volta = i_mean_volta * mult_i
-            y_err_volta = i_std_volta * mult_i
-            y_fit_volta = (fit_volta["intercept"] + fit_volta["slope"] * v_grid) * mult_i
-            y_extremos.extend([y_volta - y_err_volta, y_volta + y_err_volta])
-
-            if mostrar_indiv_iv:
-                for idx_c, arr_i in enumerate(mat_volta):
-                    ax_iv.plot(
-                        x_plot,
-                        arr_i * mult_i,
-                        color=cor_volta_or_fit,
-                        alpha=0.22,
-                        lw=0.9,
-                        ls="--",
-                        label="Individuais (Volta)" if idx_c == 0 else "",
-                        zorder=1,
-                    )
-
-            _plotar_serie_iv(
-                ax_iv,
-                x_plot,
-                y_volta,
-                y_err_volta,
-                len(mat_volta),
-                estilo_erro_iv,
-                cor_volta_or_fit,
-                "s",
-                f"{legenda_iv} — Volta (ΔV < 0)",
-                zorder_base=4,
-            )
-            ax_iv.plot(
-                x_plot,
-                y_fit_volta,
-                "--",
-                color=cor_volta_or_fit,
-                linewidth=1.6,
-                label="Ajuste Linear (Volta)",
-                zorder=5,
+    if ativar_semilog:
+        with containers["🔬 Semilog / Retificação"]:
+            res_semilog = _render_aba_semilog(
+                estado=estado,
+                cfg_efetivo=cfg_efetivo,
+                coletor=coletor,
+                ativas=ativas,
+                v_min_sel=v_min_sel,
+                v_max_sel=v_max_sel,
+                legenda_iv=legenda_iv,
+                unid_v=unid_v,
+                unid_i=unid_i,
+                area_cm2=area_cm2,
+                rotulo_unid_y=rotulo_unid_y,
+                v0_retif=v0_retif,
+                usar_virgula=usar_virgula,
             )
 
-            txt_r_vol = _formatar_resistencia(fit_volta["r_ohms"], fmt_res_sel, usar_virgula).replace("R =", "R$_{volta}$ =")
-            txt_s_vol = _formatar_condutividade(fit_volta["sigma_sm"], fmt_cond_sel, usar_virgula).replace("σ =", "σ$_{volta}$ =")
-            linhas_texto_anotacao.extend([txt_r_vol, txt_s_vol])
-            if mostrar_r2_iv:
-                linhas_texto_anotacao.append(f"R$^2_{{volta}}$ = {fmt_num(fit_volta['r2'], 4, usar_virgula)}")
+    if ativar_histerese_aba:
+        with containers["🔄 Histerese Cíclica"]:
+            res_hist = _render_aba_histerese(
+                estado=estado,
+                cfg_efetivo=cfg_efetivo,
+                coletor=coletor,
+                ativas=ativas,
+                v_grid=v_grid,
+                v_min_sel=v_min_sel,
+                v_max_sel=v_max_sel,
+                legenda_iv=legenda_iv,
+                unid_v=unid_v,
+                unid_i=unid_i,
+                area_cm2=area_cm2,
+                rotulo_unid_y=rotulo_unid_y,
+                xlabel_iv=xlabel_iv,
+                ylabel_iv=ylabel_iv,
+                usar_virgula=usar_virgula,
+            )
 
-            colunas_export[f"Corrente_Volta_Media ({unid_i})"] = y_volta
-            colunas_export[f"Corrente_Volta_Desvio ({unid_i})"] = y_err_volta
-            colunas_export[f"Ajuste_Volta ({unid_i})"] = y_fit_volta
+    # 6) Exportação consolidada em `.zip` em memória (tabelas + curvas + todas as figuras ativas)
+    st.divider()
+    assinatura_zip = hashlib.sha1(
+        "|".join(
+            [a["nome"] for a in ativas]
+            + [
+                legenda_iv,
+                unid_v,
+                unid_i,
+                str(area_cm2),
+                str(v_min_sel),
+                str(v_max_sel),
+                str(n_pts_iv),
+                modo_varredura,
+                modo_geom,
+                str(fator_geom_meta),
+                str(ativar_linear),
+                str(ativar_semilog),
+                str(ativar_histerese_aba),
+                str(v0_retif),
+                str(cfg_efetivo.get("preset_id")),
+                str(cfg_efetivo.get("palette_id")),
+                str(cfg_efetivo.get("export_fmt")),
+                str(cfg_efetivo.get("export_dpi")),
+                str(cfg_efetivo.get("csv_br")),
+            ]
+        ).encode("utf-8")
+    ).hexdigest()[:12]
 
-        # Cálculo quantitativo da histerese entre Ida e Volta
-        area_hist_av = np.nan
-        gap_hist_pct = np.nan
-        if i_mean_ida is not None and i_mean_volta is not None:
-            diff_abs = np.abs(i_mean_ida - i_mean_volta)
-            area_hist_av = _integrar_trapezio(diff_abs, v_grid)  # A·V (Watts)
-            pico_corrente = max(1e-15, float(np.max(np.abs(np.concatenate([i_mean_ida, i_mean_volta])))))
-            gap_hist_pct = float(np.max(diff_abs) / pico_corrente * 100.0)
-            colunas_export[f"Delta_Histerese_Ida_menos_Volta ({unid_i})"] = (i_mean_ida - i_mean_volta) * mult_i
+    def _construir_zip_iv() -> bytes:
+        figuras_zip: Dict[str, Figure] = {}
+        linhas_resumo: List[Dict[str, Any]] = []
+        blocos_curvas: List[pd.DataFrame] = []
 
-        metricas_reg: Dict[str, Any] = {"ciclo_fechado": bool(fit_ida is not None and fit_volta is not None)}
-        if fit_ida is not None:
-            metricas_reg.update(
+        if res_linear is not None:
+            figuras_zip[res_linear["nome_fig"]] = res_linear["construtor_fig"]()
+            linhas_resumo.extend(res_linear["resumo_linhas"])
+            blocos_curvas.append(res_linear["df_curvas"])
+
+        if res_semilog is not None:
+            figuras_zip[res_semilog["nome_fig"]] = res_semilog["construtor_fig"]()
+            ret = res_semilog["retificacao"]
+            linhas_resumo.append(
                 {
-                    "R_ida": fit_ida["r_ohms"],
-                    "sigma_ida": fit_ida["sigma_sm"],
-                    "slope_ida": fit_ida["slope"],
-                    "R2_ida": fit_ida["r2"],
-                    "n_curvas_ida": int(len(mat_ida)),
+                    "Série": f"{legenda_iv} (Retificação ±{v0_retif:g} V)",
+                    "Razão_Retificação": ret.get("razao_retificacao"),
+                    "log10_RR": ret.get("log10_rr"),
+                    "I_+V0 (A)": ret.get("i_pos"),
+                    "I_-V0 (A)": ret.get("i_neg"),
                 }
             )
-        if fit_volta is not None:
-            metricas_reg.update(
+            if not blocos_curvas:
+                blocos_curvas.append(res_semilog["df_curvas"])
+
+        if res_hist is not None:
+            figuras_zip[res_hist["nome_fig"]] = res_hist["construtor_fig"]()
+            mh = res_hist["metricas"]
+            linhas_resumo.append(
                 {
-                    "R_volta": fit_volta["r_ohms"],
-                    "sigma_volta": fit_volta["sigma_sm"],
-                    "slope_volta": fit_volta["slope"],
-                    "R2_volta": fit_volta["r2"],
-                    "n_curvas_volta": int(len(mat_volta)),
+                    "Série": f"{legenda_iv} (Histerese)",
+                    "Area_Histerese (W)": mh["area_histerese_w"],
+                    "Abertura_Max (A)": mh["abertura_max_a"],
+                    "V_Abertura_Max (V)": mh["v_abertura_max_v"],
+                    "Desvio_Max (%)": mh["desvio_max_histerese_pct"],
                 }
             )
-        if np.isfinite(area_hist_av):
-            metricas_reg["area_histerese"] = float(area_hist_av)
-            metricas_reg["desvio_max_histerese"] = float(gap_hist_pct)
-        coletor.adicionar(
-            legenda_iv,
-            metricas_reg,
-            unidades=_UNIDADES_IV,
-            meta=_meta_registro_iv(ativas, "Histerese (Ida e Volta)", fator_geom, v_min_sel, v_max_sel, n_pts_iv),
+            if not blocos_curvas:
+                blocos_curvas.append(res_hist["df_curvas"])
+
+        df_resumo_out = pd.DataFrame(linhas_resumo) if linhas_resumo else df_diag_iv
+        df_curvas_out = blocos_curvas[0] if blocos_curvas else pd.concat([a["df"] for a in ativas], ignore_index=True)
+
+        return construir_pacote_zip_iv(
+            cfg_efetivo,
+            df_resumo=df_resumo_out,
+            df_curvas=df_curvas_out,
+            df_diagnostico=df_diag_iv,
+            figuras=figuras_zip,
+            metadados={
+                "modulo": TITLE,
+                "amostra": legenda_iv,
+                "arquivos": [a["nome"] for a in ativas],
+                "unid_v": unid_v,
+                "unid_i": rotulo_unid_y,
+                "area_cm2": area_cm2,
+                "v_min_V": v_min_sel,
+                "v_max_V": v_max_sel,
+            },
         )
 
-        if limites_manuais_iv:
-            y_cat = np.concatenate(y_extremos)
-            lc1, lc2, lc3, lc4 = st.columns(4)
-            xmin_m = lc1.number_input("X mín", value=float((v_min_sel - 0.8) * mult_v), key="iv_h_xmin")
-            xmax_m = lc2.number_input("X máx", value=float((v_max_sel + 0.8) * mult_v), key="iv_h_xmax")
-            ymin_m = lc3.number_input("Y mín", value=float(np.min(y_cat) * 1.15), key="iv_h_ymin")
-            ymax_m = lc4.number_input("Y máx", value=float(np.max(y_cat) * 1.15), key="iv_h_ymax")
-            ax_iv.set_xlim(xmin_m, xmax_m)
-            ax_iv.set_ylim(ymin_m, ymax_m)
-        else:
-            margem_x = 0.04 * (x_plot[-1] - x_plot[0])
-            ax_iv.set_xlim(x_plot[0] - margem_x, x_plot[-1] + margem_x)
-
-        if linhas_texto_anotacao:
-            ax_iv.text(
-                0.04,
-                0.95,
-                "\n".join(linhas_texto_anotacao),
-                transform=ax_iv.transAxes,
-                fontsize=max(8, cfg_plot["font_labels"] - 1),
-                verticalalignment="top",
-            )
-
-        legenda_origin(ax_iv, cfg_plot, loc="lower right")
-        plt.tight_layout()
-
-        col_g_iv, col_m_iv = st.columns([2.3, 1.0])
-        with col_g_iv:
-            st.pyplot(fig_iv)
-        with col_m_iv:
-            st.markdown("#### Métricas de Ida, Volta e Histerese")
-            if fit_ida is not None:
-                st.metric("Resistência Ida (ΔV > 0)", f"{fit_ida['r_ohms'] / 1e3:.2f} kΩ")
-                st.metric("Condutividade σ (Ida)", f"{fit_ida['sigma_sm']:.3e} S/m")
-            if fit_volta is not None:
-                st.metric("Resistência Volta (ΔV < 0)", f"{fit_volta['r_ohms'] / 1e3:.2f} kΩ")
-                st.metric("Condutividade σ (Volta)", f"{fit_volta['sigma_sm']:.3e} S/m")
-            if np.isfinite(area_hist_av):
-                st.metric("Área do Laço de Histerese", f"{area_hist_av * 1e6:.3f} µW")
-                st.metric("Desvio Máx. Ida–Volta", f"{gap_hist_pct:.2f} %")
-
-            botao_download_figura(fig_iv, f"IxV_Histerese_{legenda_iv}", cfg_plot, "iv_hist")
-            botao_download_csv(pd.DataFrame(colunas_export), f"Dados_IxV_Histerese_{legenda_iv}", cfg_plot, "iv_hist")
-
-        plt.close(fig_iv)
-        return
-
-    # ==========================================================================
-    # MODO B: CURVA ÚNICA (CONSOLIDADA IDA+VOLTA, SÓ IDA OU SÓ VOLTA)
-    # ==========================================================================
-    if modo_varredura.startswith("Apenas Ramo de Ida"):
-        sinal_filtro = 1
-        sufixo_modo = "Ida"
-    elif modo_varredura.startswith("Apenas Ramo de Volta"):
-        sinal_filtro = -1
-        sufixo_modo = "Volta"
-    else:
-        sinal_filtro = None
-        sufixo_modo = "Consolidado"
-
-    matriz_i = _interpolar_ramo(ativas, v_grid, v_min_sel, v_max_sel, sinal_ramo=sinal_filtro)
-    if matriz_i is None:
-        msg_aviso("Nenhum ponto válido encontrado para o ramo/intervalo de tensão selecionado.")
-        return
-
-    i_mean = np.mean(matriz_i, axis=0)
-    i_std = np.std(matriz_i, axis=0) if len(matriz_i) > 1 else np.zeros_like(i_mean)
-    fit_res = _ajustar_reta_ohm(v_grid, i_mean, fator_geom)
-    i_fit = fit_res["intercept"] + fit_res["slope"] * v_grid
-
-    coletor.adicionar(
-        legenda_iv,
-        {
-            "R": fit_res["r_ohms"],
-            "sigma": fit_res["sigma_sm"],
-            "slope": fit_res["slope"],
-            "R2": fit_res["r2"],
-            "n_curvas": int(len(matriz_i)),
-        },
-        unidades=_UNIDADES_IV,
-        meta=_meta_registro_iv(ativas, sufixo_modo, fator_geom, v_min_sel, v_max_sel, n_pts_iv),
+    render_botao_exportacao_zip(
+        estado,
+        cfg_efetivo,
+        _construir_zip_iv,
+        assinatura=assinatura_zip,
+        nome_arquivo=f"Pacote_IxV_{nome_seguro_arquivo(legenda_iv)}.zip",
+        label_gerar="📦 Gerar Pacote Consolidado I×V (.ZIP)",
+        label_baixar="📥 Baixar Pacote I×V (.ZIP)",
     )
-
-    txt_r = _formatar_resistencia(fit_res["r_ohms"], fmt_res_sel, usar_virgula)
-    txt_sig = _formatar_condutividade(fit_res["sigma_sm"], fmt_cond_sel, usar_virgula)
-
-    y_plot = i_mean * mult_i
-    y_err = i_std * mult_i
-    y_fit_plot = i_fit * mult_i
-
-    if limites_manuais_iv:
-        lc1, lc2, lc3, lc4 = st.columns(4)
-        xmin_m = lc1.number_input("X mín", value=float((v_min_sel - 0.8) * mult_v), key="iv_s_xmin")
-        xmax_m = lc2.number_input("X máx", value=float((v_max_sel + 0.8) * mult_v), key="iv_s_xmax")
-        ymin_m = lc3.number_input("Y mín", value=float(np.min(y_plot - y_err) * 1.15), key="iv_s_ymin")
-        ymax_m = lc4.number_input("Y máx", value=float(np.max(y_plot + y_err) * 1.15), key="iv_s_ymax")
-
-    fig_iv, ax_iv = nova_figura_origin(cfg_plot, xlabel_iv, ylabel_iv, labelpad=7)
-
-    if eixos_zero_iv:
-        ax_iv.axhline(0, color="black", linewidth=0.85, zorder=1)
-        ax_iv.axvline(0, color="black", linewidth=0.85, zorder=1)
-
-    if mostrar_indiv_iv:
-        for idx_c, arr_i in enumerate(matriz_i):
-            ax_iv.plot(
-                x_plot,
-                arr_i * mult_i,
-                color="#888888",
-                alpha=0.35,
-                linewidth=1.0,
-                label="Curvas Individuais" if idx_c == 0 else "",
-                zorder=1,
-            )
-
-    _plotar_serie_iv(
-        ax_iv,
-        x_plot,
-        y_plot,
-        y_err,
-        len(matriz_i),
-        estilo_erro_iv,
-        cor_pts_iv,
-        "o",
-        legenda_iv,
-        zorder_base=3,
-    )
-    ax_iv.plot(x_plot, y_fit_plot, color=cor_volta_or_fit, linewidth=1.9, zorder=4)
-
-    bloco_texto = f"{txt_r}\n{txt_sig}"
-    if mostrar_r2_iv:
-        bloco_texto += f"\nR$^2$ = {fmt_num(fit_res['r2'], 4, usar_virgula)}"
-
-    ax_iv.text(
-        0.05,
-        0.93,
-        bloco_texto,
-        transform=ax_iv.transAxes,
-        fontsize=cfg_plot["font_labels"] - 1,
-        verticalalignment="top",
-    )
-
-    if limites_manuais_iv:
-        ax_iv.set_xlim(xmin_m, xmax_m)
-        ax_iv.set_ylim(ymin_m, ymax_m)
-    else:
-        margem_x = 0.04 * (x_plot[-1] - x_plot[0])
-        ax_iv.set_xlim(x_plot[0] - margem_x, x_plot[-1] + margem_x)
-
-    legenda_origin(ax_iv, cfg_plot, loc="upper right")
-    plt.tight_layout()
-
-    col_g_iv, col_m_iv = st.columns([2.3, 1.0])
-    with col_g_iv:
-        st.pyplot(fig_iv)
-    with col_m_iv:
-        st.markdown(f"#### Resultados ({sufixo_modo})")
-        st.metric("Resistência Média (R)", f"{fit_res['r_ohms'] / 1e3:.2f} kΩ")
-        st.metric("Condutividade (σ)", f"{fit_res['sigma_sm']:.3e} S/m")
-        st.metric("Slope Linear (ΔI/ΔV)", f"{fit_res['slope']:.4e} A/V")
-        st.metric("Qualidade do Ajuste (R²)", f"{fit_res['r2']:.5f}")
-
-        botao_download_figura(fig_iv, f"IxV_{legenda_iv}_{sufixo_modo}", cfg_plot, "iv_std")
-
-        df_export_iv = pd.DataFrame(
-            {
-                f"Tensao ({unid_v})": x_plot,
-                f"Corrente_Media ({unid_i})": y_plot,
-                f"Desvio_Padrao ({unid_i})": y_err,
-                f"Ajuste_Linear ({unid_i})": y_fit_plot,
-            }
-        )
-        botao_download_csv(df_export_iv, f"Dados_IxV_{legenda_iv}_{sufixo_modo}", cfg_plot, "iv_std")
-
-    plt.close(fig_iv)
 
 
 def render(cfg_plot: dict) -> None:

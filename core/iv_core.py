@@ -1,0 +1,1176 @@
+# -*- coding: utf-8 -*-
+"""
+core/iv_core.py
+Núcleo científico puro (sem chamadas `st.*`) para análise elétrica DC (2 terminais):
+  - Leitura universal (Keithley, Keysight, Autolab, Ivium, planilhas CSV/TXT/TSV/DAT/XLSX)
+  - Conversão de unidades e cálculo de densidade de corrente (J × V)
+  - Regime Ôhmico / Linear (R, G, R², resistividade ρ e condutividade σ)
+  - Análise Semilog (log|I| × V) e razão de retificação |I(+V0) / I(-V0)|
+  - Análise de Histerese / Varredura Cíclica (Ida/Volta, área do laço e abertura ΔI)
+  - Geração de figuras OriginPro/presets e empacotamento consolidado em `.zip`
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from matplotlib.figure import Figure
+
+from core.addon_utils import (
+    MetadadosArquivo,
+    TabelaCarregada,
+    _normalizar_colunas_numericas,
+    _tentar_leitura_mista,
+    aplicar_estilo_figura,
+    exportar_resultados_zip,
+    extrair_metadados_nome,
+    ler_tabela_flexivel,
+    mapear_colunas_por_alias,
+)
+from core.parsers import OpcoesParser, ResultadoLeituraTabela, extrair_keithley_iv
+from core.plotting import fmt_cientifico, fmt_num
+from core.presets_export import cor_da_paleta, estilo_serie_cfg
+
+UNIDADES_TENSAO: Dict[str, float] = {"V": 1.0, "mV": 1e3}
+UNIDADES_CORRENTE: Dict[str, float] = {"A": 1.0, "mA": 1e3, "µA": 1e6, "nA": 1e9}
+
+FATOR_ENTRADA_TENSAO: Dict[str, float] = {
+    "V": 1.0,
+    "mV": 1e-3,
+    "µV": 1e-6,
+    "uV": 1e-6,
+    "μV": 1e-6,
+}
+
+FATOR_ENTRADA_CORRENTE: Dict[str, float] = {
+    "A": 1.0,
+    "mA": 1e-3,
+    "µA": 1e-6,
+    "uA": 1e-6,
+    "μA": 1e-6,
+    "nA": 1e-9,
+    "pA": 1e-12,
+}
+
+UNIDADES_IV_REGISTRO: Dict[str, str] = {
+    "R": "Ω",
+    "G": "S",
+    "sigma": "S/m",
+    "rho": "Ω·m",
+    "slope": "A/V",
+    "R_ida": "Ω",
+    "G_ida": "S",
+    "sigma_ida": "S/m",
+    "slope_ida": "A/V",
+    "R_volta": "Ω",
+    "G_volta": "S",
+    "sigma_volta": "S/m",
+    "slope_volta": "A/V",
+    "area_histerese": "W",
+    "abertura_histerese": "A",
+    "desvio_max_histerese": "%",
+    "razao_retificacao": "adim",
+    "J_max": "A/cm²",
+}
+
+_ALIASES_IV_LONGOS: Dict[str, Tuple[str, ...]] = {
+    "time": ("Time", "Tempo", "Timestamp", "Elapsed", "Time (s)", "Tempo (s)"),
+    "voltage": (
+        "Source Voltage",
+        "Voltage",
+        "Potential",
+        "Potencial",
+        "Tensão",
+        "Tensao",
+        "WE(1).Potential",
+        "Ewe",
+        "Volt",
+        "Bias",
+        "V (V)",
+        "V (mV)",
+        "E (V)",
+        "E (mV)",
+    ),
+    "current": (
+        "Measure Current",
+        "Current",
+        "Corrente",
+        "WE(1).Current",
+        "Curr",
+        "Corr",
+        "I (A)",
+        "I (mA)",
+        "I (µA)",
+        "I (uA)",
+        "I (nA)",
+        "I (pA)",
+    ),
+}
+
+_TOKENS_EXATOS_TENSAO = {
+    "v",
+    "e",
+    "ewe",
+    "vdc",
+    "vbias",
+    "vd",
+    "vds",
+    "vg",
+    "u",
+    "tensao",
+    "potential",
+    "potencial",
+    "voltage",
+    "volt",
+    "bias",
+}
+_TOKENS_EXATOS_CORRENTE = {
+    "i",
+    "im",
+    "id",
+    "ids",
+    "idc",
+    "imeas",
+    "curr",
+    "corr",
+    "current",
+    "corrente",
+}
+_TOKENS_EXATOS_TEMPO = {"t", "time", "tempo", "sec"}
+
+_RE_SECAO_UNIDADE = re.compile(r"(?:\(([^)]+)\)|\[([^\]]+)\]|/\s*([a-zA-Zµμ]+)\s*$)")
+_MARCADORES_SERIE = ("o", "s", "^", "D", "v", "P", "X", "<", ">")
+
+
+@dataclass
+class CurvaIVCarregada:
+    """Representação normalizada em SI (V, A) de uma curva elétrica I×V DC."""
+
+    nome_arquivo: str
+    df: pd.DataFrame
+    df_bruto: pd.DataFrame
+    colunas_numericas: List[str]
+    col_v_origem: str
+    col_i_origem: str
+    col_t_origem: Optional[str]
+    fator_v_origem: float
+    fator_i_origem: float
+    origem_parser: str
+    meta_leitura: ResultadoLeituraTabela
+    metadados: MetadadosArquivo
+    avisos: List[str] = field(default_factory=list)
+
+
+def integrar_trapezio(y: np.ndarray, x: np.ndarray) -> float:
+    """Compatível tanto com NumPy 2.x (`np.trapezoid`) quanto com NumPy 1.x (`np.trapz`)."""
+    func = getattr(np, "trapezoid", None)
+    if func is not None:
+        return float(func(y, x))
+    return float(np.trapz(y, x))
+
+
+def _remover_acentos(texto: str) -> str:
+    norm = unicodedata.normalize("NFKD", str(texto))
+    return "".join(ch for ch in norm if not unicodedata.combining(ch))
+
+
+def _token_base_coluna(nome: str) -> str:
+    sem_unidade = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", str(nome))
+    sem_unidade = sem_unidade.split("/", 1)[0]
+    sem_acento = _remover_acentos(sem_unidade).casefold()
+    return re.sub(r"[^a-z0-9]+", "", sem_acento)
+
+
+def mapear_colunas_iv(colunas: Sequence[str]) -> Dict[str, Optional[str]]:
+    """
+    Mapeia colunas reais para `time`, `voltage` e `current` evitando falsos
+    positivos com aliases curtos (ex.: `'Im'` nunca casa por substring em `'Time'`).
+    """
+    cols_str = [str(c) for c in colunas]
+    mapa = mapear_colunas_por_alias(cols_str, _ALIASES_IV_LONGOS)
+    usadas = {v for v in mapa.values() if v is not None}
+
+    pares_tokens = (
+        ("voltage", _TOKENS_EXATOS_TENSAO),
+        ("current", _TOKENS_EXATOS_CORRENTE),
+        ("time", _TOKENS_EXATOS_TEMPO),
+    )
+    for papel, conjunto in pares_tokens:
+        if mapa.get(papel) is not None:
+            continue
+        for col in cols_str:
+            if col in usadas:
+                continue
+            tok = _token_base_coluna(col)
+            if tok in conjunto:
+                mapa[papel] = col
+                usadas.add(col)
+                break
+
+    return mapa
+
+
+def detectar_fator_unidade_cabecalho(nome_coluna: str, grandeza: str) -> Tuple[float, str]:
+    """
+    Detecta unidade explícita no cabeçalho (`(...)`, `[...]` ou `/unid`) e devolve
+    `(fator_para_SI, rotulo_unidade)`. Não dispara falsos positivos em nomes sem unidade.
+    """
+    candidatos: List[str] = []
+    for m in _RE_SECAO_UNIDADE.finditer(str(nome_coluna or "")):
+        trecho = next((g for g in m.groups() if g), "")
+        if trecho.strip():
+            candidatos.append(trecho.strip())
+
+    if grandeza == "voltage":
+        regras = (
+            (r"(?<![a-zA-Z])[µuμ]v(?![a-zA-Z])", 1e-6, "µV"),
+            (r"(?<![a-zA-Z])mv(?![a-zA-Z])", 1e-3, "mV"),
+            (r"(?<![a-zA-Z])v(?![a-zA-Z])", 1.0, "V"),
+        )
+        padrao = (1.0, "V")
+    elif grandeza == "current":
+        regras = (
+            (r"(?<![a-zA-Z])pa(?![a-zA-Z])", 1e-12, "pA"),
+            (r"(?<![a-zA-Z])na(?![a-zA-Z])", 1e-9, "nA"),
+            (r"(?<![a-zA-Z])[µuμ]a(?![a-zA-Z])", 1e-6, "µA"),
+            (r"(?<![a-zA-Z])ma(?![a-zA-Z])", 1e-3, "mA"),
+            (r"(?<![a-zA-Z])a(?![a-zA-Z])", 1.0, "A"),
+        )
+        padrao = (1.0, "A")
+    else:
+        return 1.0, ""
+
+    for trecho in candidatos:
+        for regex, fator, rotulo in regras:
+            if re.search(regex, trecho, flags=re.IGNORECASE):
+                return fator, rotulo
+    return padrao
+
+
+def classificar_varredura_iv(v: np.ndarray, *, tol_dv: float = 1e-12) -> Dict[str, Any]:
+    """
+    Classifica cada ponto da varredura em Ida (`+1`, ΔV > 0) ou Volta (`-1`, ΔV < 0),
+    herdando a direção em platôs de tensão repetida (e o 1º ponto herdando do 2º).
+    """
+    v_arr = np.asarray(v, dtype=float)
+    if v_arr.ndim != 1 or len(v_arr) < 2:
+        raise ValueError("São necessários ao menos 2 pontos de tensão para classificar a varredura.")
+
+    dv = np.diff(v_arr, prepend=v_arr[0])
+    if len(dv) > 1 and abs(dv[0]) <= tol_dv:
+        dv[0] = dv[1]
+
+    dirs = np.where(dv > tol_dv, 1, np.where(dv < -tol_dv, -1, 0))
+    ultimo_sinal = 1
+    for idx in range(len(dirs)):
+        if dirs[idx] == 0:
+            dirs[idx] = ultimo_sinal
+        else:
+            ultimo_sinal = int(dirs[idx])
+
+    inversoes = np.where(dirs[1:] != dirs[:-1])[0] + 1
+    tem_ida = bool(np.any(dirs > 0))
+    tem_volta = bool(np.any(dirs < 0))
+    return {
+        "sweep_sign": dirs.astype(int),
+        "sweep_branch": np.where(dirs >= 0, "Ida (ΔV > 0)", "Volta (ΔV < 0)"),
+        "tem_ida": tem_ida,
+        "tem_volta": tem_volta,
+        "tem_histerese": bool(tem_ida and tem_volta),
+        "indices_inversao": [int(i) for i in inversoes],
+        "n_inversoes": int(len(inversoes)),
+    }
+
+
+def construir_dataframe_iv(
+    df_bruto: pd.DataFrame,
+    col_v: str,
+    col_i: str,
+    *,
+    col_t: Optional[str] = None,
+    fator_v: float = 1.0,
+    fator_i: float = 1.0,
+) -> pd.DataFrame:
+    """Normaliza um DataFrame tabular para o esquema canônico I×V em unidades SI (V, A)."""
+    if col_v not in df_bruto.columns or col_i not in df_bruto.columns:
+        cols = ", ".join(map(str, df_bruto.columns))
+        raise ValueError(f"Colunas selecionadas ({col_v}, {col_i}) ausentes. Disponíveis: {cols}.")
+    if col_v == col_i:
+        raise ValueError("As colunas de Tensão e Corrente não podem ser a mesma.")
+
+    v_num = pd.to_numeric(df_bruto[col_v], errors="coerce").to_numpy(dtype=float) * float(fator_v)
+    i_num = pd.to_numeric(df_bruto[col_i], errors="coerce").to_numpy(dtype=float) * float(fator_i)
+    if col_t and col_t in df_bruto.columns:
+        t_num = pd.to_numeric(df_bruto[col_t], errors="coerce").to_numpy(dtype=float)
+        mask_t = np.isfinite(t_num)
+        t_limpo = np.where(mask_t, t_num, np.arange(len(df_bruto), dtype=float))
+    else:
+        t_limpo = np.arange(len(df_bruto), dtype=float)
+
+    mask_valido = np.isfinite(v_num) & np.isfinite(i_num)
+    if int(mask_valido.sum()) < 2:
+        raise ValueError("Menos de 2 pares válidos (Tensão, Corrente) encontrados após limpeza.")
+
+    ordem = np.arange(len(df_bruto), dtype=int)[mask_valido]
+    v_ok = v_num[mask_valido]
+    i_ok = i_num[mask_valido]
+    t_ok = t_limpo[mask_valido]
+
+    varredura = classificar_varredura_iv(v_ok)
+    out = pd.DataFrame(
+        {
+            "Order": ordem,
+            "Time": t_ok,
+            "Voltage": v_ok,
+            "Current": i_ok,
+            "Sweep_Sign": varredura["sweep_sign"],
+            "Sweep_Branch": varredura["sweep_branch"],
+        }
+    )
+    out.attrs["tem_histerese"] = varredura["tem_histerese"]
+    out.attrs["n_inversoes"] = varredura["n_inversoes"]
+    return out
+
+
+def ler_arquivo_iv_universal(
+    conteudo_bytes: bytes,
+    nome_arquivo: str = "dados.csv",
+    *,
+    opcoes: Optional[OpcoesParser] = None,
+    col_v: Optional[str] = None,
+    col_i: Optional[str] = None,
+    col_t: Optional[str] = None,
+    fator_v_override: Optional[float] = None,
+    fator_i_override: Optional[float] = None,
+    converter_unidades_cabecalho: bool = True,
+) -> CurvaIVCarregada:
+    """
+    Lê curvas I×V de qualquer equipamento/planilha (`.csv`, `.txt`, `.tsv`, `.dat`, `.xlsx`)
+    com fallback integral para `extrair_keithley_iv` em arquivos legados.
+    """
+    ext = nome_arquivo.rsplit(".", 1)[-1].casefold() if "." in str(nome_arquivo) else ""
+    avisos: List[str] = []
+    meta_nome = extrair_metadados_nome(nome_arquivo)
+
+    tab: Optional[TabelaCarregada] = None
+    erro_flex: Optional[Exception] = None
+    try:
+        tab = ler_tabela_flexivel(
+            conteudo_bytes,
+            nome_arquivo=nome_arquivo,
+            opcoes=opcoes,
+            converter_numericas=True,
+            min_linhas=2,
+            min_colunas_numericas=2,
+        )
+    except Exception as exc:  # noqa: BLE001
+        erro_flex = exc
+        if ext in ("xlsx", "xls"):
+            raise
+        misto = _tentar_leitura_mista(conteudo_bytes, opcoes)
+        if misto is not None:
+            df_m, meta_m = misto
+            df_n, cols_n = _normalizar_colunas_numericas(df_m, meta_m.decimal_usado)
+            df_n = df_n.dropna(how="all").reset_index(drop=True)
+            if len(df_n) >= 2 and len(cols_n) >= 2:
+                tab = TabelaCarregada(
+                    nome_arquivo=str(nome_arquivo),
+                    df=df_n,
+                    df_bruto=df_m,
+                    colunas_numericas=cols_n,
+                    meta_leitura=meta_m,
+                )
+
+    if tab is not None:
+        cols_num = list(tab.colunas_numericas)
+        mapa = mapear_colunas_iv(cols_num)
+
+        col_v_esc = col_v if (col_v and col_v in tab.df.columns) else mapa.get("voltage")
+        col_i_esc = col_i if (col_i and col_i in tab.df.columns) else mapa.get("current")
+        col_t_esc = col_t if (col_t and col_t in tab.df.columns) else mapa.get("time")
+
+        if col_v_esc is None or col_i_esc is None:
+            if len(cols_num) >= 3:
+                col_t_esc = col_t_esc or cols_num[0]
+                col_v_esc = col_v_esc or cols_num[1]
+                col_i_esc = col_i_esc or cols_num[2]
+            elif len(cols_num) == 2:
+                col_v_esc = col_v_esc or cols_num[0]
+                col_i_esc = col_i_esc or cols_num[1]
+
+        if col_v_esc is not None and col_i_esc is not None and col_v_esc != col_i_esc:
+            if fator_v_override is not None:
+                fv = float(fator_v_override)
+            elif converter_unidades_cabecalho:
+                fv, _ = detectar_fator_unidade_cabecalho(col_v_esc, "voltage")
+            else:
+                fv = 1.0
+
+            if fator_i_override is not None:
+                fi = float(fator_i_override)
+            elif converter_unidades_cabecalho:
+                fi, _ = detectar_fator_unidade_cabecalho(col_i_esc, "current")
+            else:
+                fi = 1.0
+
+            try:
+                df_iv = construir_dataframe_iv(
+                    tab.df,
+                    col_v_esc,
+                    col_i_esc,
+                    col_t=col_t_esc,
+                    fator_v=fv,
+                    fator_i=fi,
+                )
+                return CurvaIVCarregada(
+                    nome_arquivo=str(nome_arquivo),
+                    df=df_iv,
+                    df_bruto=tab.df,
+                    colunas_numericas=cols_num,
+                    col_v_origem=str(col_v_esc),
+                    col_i_origem=str(col_i_esc),
+                    col_t_origem=str(col_t_esc) if col_t_esc else None,
+                    fator_v_origem=fv,
+                    fator_i_origem=fi,
+                    origem_parser="universal" if ext not in ("xlsx", "xls") else "excel",
+                    meta_leitura=tab.meta_leitura,
+                    metadados=meta_nome,
+                    avisos=avisos,
+                )
+            except ValueError as exc_iv:
+                erro_flex = exc_iv
+                if ext in ("xlsx", "xls"):
+                    raise
+
+    # Fallback integral para o extrator histórico Keithley em arquivos texto/.dat/.csv
+    try:
+        df_k, meta_k = extrair_keithley_iv(conteudo_bytes, opcoes=opcoes)
+    except Exception as exc_k:
+        if erro_flex is not None:
+            raise ValueError(f"{erro_flex} (fallback Keithley: {exc_k})") from exc_k
+        raise
+
+    fv_fb = float(fator_v_override) if fator_v_override is not None else 1.0
+    fi_fb = float(fator_i_override) if fator_i_override is not None else 1.0
+    if fv_fb != 1.0 or fi_fb != 1.0:
+        df_k = df_k.copy()
+        df_k["Voltage"] = df_k["Voltage"].to_numpy(dtype=float) * fv_fb
+        df_k["Current"] = df_k["Current"].to_numpy(dtype=float) * fi_fb
+        varr = classificar_varredura_iv(df_k["Voltage"].to_numpy(dtype=float))
+        df_k["Sweep_Sign"] = varr["sweep_sign"]
+        df_k["Sweep_Branch"] = varr["sweep_branch"]
+        df_k.attrs["tem_histerese"] = varr["tem_histerese"]
+
+    return CurvaIVCarregada(
+        nome_arquivo=str(nome_arquivo),
+        df=df_k,
+        df_bruto=df_k[["Time", "Voltage", "Current"]].copy(),
+        colunas_numericas=["Time", "Voltage", "Current"],
+        col_v_origem="Voltage",
+        col_i_origem="Current",
+        col_t_origem="Time",
+        fator_v_origem=fv_fb,
+        fator_i_origem=fi_fb,
+        origem_parser="keithley_fallback",
+        meta_leitura=meta_k,
+        metadados=meta_nome,
+        avisos=avisos,
+    )
+
+
+def calcular_densidade_corrente(
+    corrente_a: np.ndarray,
+    area_cm2: float,
+    *,
+    unidade_corrente: str = "mA",
+) -> np.ndarray:
+    """Converte corrente `I` (A) em densidade de corrente `J` na unidade `<unid>/cm²`."""
+    area = float(area_cm2)
+    if not np.isfinite(area) or area <= 0.0:
+        raise ValueError("A área ativa deve ser um número positivo e finito (em cm²).")
+    if unidade_corrente not in UNIDADES_CORRENTE:
+        raise ValueError(f"Unidade de corrente desconhecida: '{unidade_corrente}'.")
+    fator = UNIDADES_CORRENTE[unidade_corrente]
+    return (np.asarray(corrente_a, dtype=float) / area) * fator
+
+
+def converter_eixo_y(
+    corrente_a: np.ndarray,
+    *,
+    unidade_corrente: str = "µA",
+    area_cm2: Optional[float] = None,
+) -> Tuple[np.ndarray, str]:
+    """Devolve `(y_plot, unidade_y)` em corrente (`I`) ou densidade (`J`, se `area_cm2` informada)."""
+    if unidade_corrente not in UNIDADES_CORRENTE:
+        raise ValueError(f"Unidade de corrente desconhecida: '{unidade_corrente}'.")
+    if area_cm2 is not None:
+        y = calcular_densidade_corrente(corrente_a, area_cm2, unidade_corrente=unidade_corrente)
+        return y, f"{unidade_corrente}/cm²"
+    return np.asarray(corrente_a, dtype=float) * UNIDADES_CORRENTE[unidade_corrente], unidade_corrente
+
+
+def interpolar_ramo_iv(
+    amostras: Sequence[Mapping[str, Any]],
+    v_grid: np.ndarray,
+    v_min: float,
+    v_max: float,
+    sinal_ramo: Optional[int] = None,
+) -> Optional[np.ndarray]:
+    """
+    Interpola as amostras ativas sobre `v_grid`.
+      - `sinal_ramo=None`: agrupa todos os pontos (média Ida + Volta por tensão)
+      - `sinal_ramo=+1`: apenas Ida (`Sweep_Sign > 0`)
+      - `sinal_ramo=-1`: apenas Volta (`Sweep_Sign < 0`)
+    """
+    curvas: List[np.ndarray] = []
+    for item in amostras:
+        df_a = item["df"]
+        mask = (df_a["Voltage"] >= v_min) & (df_a["Voltage"] <= v_max)
+        if sinal_ramo is not None:
+            mask = mask & (df_a["Sweep_Sign"] == sinal_ramo)
+        df_sub = df_a.loc[mask, ["Voltage", "Current"]].copy()
+        if len(df_sub) < 2:
+            continue
+
+        df_sub["V_round"] = df_sub["Voltage"].round(6)
+        df_grp = df_sub.groupby("V_round", as_index=False)["Current"].mean().sort_values("V_round")
+        if len(df_grp) >= 2:
+            v_vals = df_grp["V_round"].to_numpy(dtype=float)
+            i_vals = df_grp["Current"].to_numpy(dtype=float)
+            curvas.append(np.interp(v_grid, v_vals, i_vals))
+
+    if not curvas:
+        return None
+    return np.array(curvas, dtype=float)
+
+
+def ajustar_regime_ohmico(
+    v: np.ndarray,
+    i: np.ndarray,
+    *,
+    fator_geom: Optional[float] = 5.1,
+    espessura_cm: Optional[float] = None,
+    area_cm2: Optional[float] = None,
+    v_min: Optional[float] = None,
+    v_max: Optional[float] = None,
+) -> Dict[str, float]:
+    """
+    Ajuste linear `I = G·V + b` no regime ôhmico com extração de `R`, `G`, `R²`,
+    `RMSE` e (quando geometria é fornecida) condutividade `σ` e resistividade `ρ`.
+    """
+    v_arr = np.asarray(v, dtype=float)
+    i_arr = np.asarray(i, dtype=float)
+    mask = np.isfinite(v_arr) & np.isfinite(i_arr)
+    if v_min is not None:
+        mask = mask & (v_arr >= float(v_min))
+    if v_max is not None:
+        mask = mask & (v_arr <= float(v_max))
+
+    v_ok = v_arr[mask]
+    i_ok = i_arr[mask]
+    if len(v_ok) < 2 or float(np.ptp(v_ok)) <= 1e-15:
+        raise ValueError("São necessários pelo menos 2 pontos com ΔV > 0 para o ajuste ôhmico.")
+
+    slope, intercept = np.polyfit(v_ok, i_ok, 1)
+    i_fit = intercept + slope * v_ok
+    residuo = i_ok - i_fit
+    ss_res = float(np.sum(residuo ** 2))
+    ss_tot = float(np.sum((i_ok - np.mean(i_ok)) ** 2))
+    r2 = 1.0 - (ss_res / ss_tot) if ss_tot > 0 else 1.0
+    rmse_a = float(np.sqrt(np.mean(residuo ** 2)))
+
+    r_ohms = (1.0 / float(slope)) if abs(float(slope)) > 1e-30 else float("nan")
+
+    k_eff = float("nan")
+    sigma_sm = float("nan")
+    sigma_s_cm = float("nan")
+    rho_ohm_m = float("nan")
+    rho_ohm_cm = float("nan")
+
+    if espessura_cm is not None and area_cm2 is not None:
+        if espessura_cm > 0 and area_cm2 > 0:
+            k_eff = (float(espessura_cm) / float(area_cm2)) * 100.0
+            sigma_sm = k_eff * float(slope)
+    elif fator_geom is not None and float(fator_geom) > 0:
+        k_eff = float(fator_geom)
+        sigma_sm = k_eff * float(slope)
+
+    if np.isfinite(sigma_sm):
+        sigma_s_cm = sigma_sm / 100.0
+        if abs(sigma_sm) > 1e-30:
+            rho_ohm_m = 1.0 / sigma_sm
+            rho_ohm_cm = rho_ohm_m * 100.0
+
+    return {
+        "slope": float(slope),
+        "conductance_s": float(slope),
+        "intercept": float(intercept),
+        "r2": float(r2),
+        "rmse_a": rmse_a,
+        "r_ohms": float(r_ohms),
+        "sigma_sm": float(sigma_sm),
+        "sigma_s_cm": float(sigma_s_cm),
+        "resistivity_ohm_m": float(rho_ohm_m),
+        "resistivity_ohm_cm": float(rho_ohm_cm),
+        "fator_geom_efetivo_m_inv": float(k_eff),
+        "n_pontos": float(len(v_ok)),
+    }
+
+
+def preparar_dados_semilog(
+    v: np.ndarray,
+    y: np.ndarray,
+    *,
+    piso_abs: float = 1e-18,
+) -> Tuple[np.ndarray, np.ndarray, int]:
+    """
+    Prepara `(V, |Y|)` seguro para plotagem em escala logarítmica, descartando zeros
+    exatos, valores não finitos e amplitudes `<= piso_abs`.
+    """
+    v_arr = np.asarray(v, dtype=float)
+    y_arr = np.asarray(y, dtype=float)
+    finitos = np.isfinite(v_arr) & np.isfinite(y_arr)
+    abs_y = np.abs(y_arr)
+    validos = finitos & (abs_y > float(piso_abs))
+    n_descartados = int(len(v_arr) - int(validos.sum()))
+    return v_arr[validos], abs_y[validos], n_descartados
+
+
+def calcular_razao_retificacao(
+    v: np.ndarray,
+    i: np.ndarray,
+    v0: float,
+    *,
+    piso_corrente: float = 1e-18,
+) -> Dict[str, Any]:
+    """
+    Calcula a razão de retificação `RR = |I(+V0)| / |I(-V0)|` por interpolação
+    sobre os dados ordenados em `V`.
+    """
+    v0_val = float(v0)
+    if not np.isfinite(v0_val) or v0_val <= 0.0:
+        raise ValueError("A tensão de referência V0 deve ser positiva (> 0 V).")
+
+    v_arr = np.asarray(v, dtype=float)
+    i_arr = np.asarray(i, dtype=float)
+    mask = np.isfinite(v_arr) & np.isfinite(i_arr)
+    if int(mask.sum()) < 2:
+        raise ValueError("São necessários pelo menos 2 pontos válidos para calcular a retificação.")
+
+    df_ord = (
+        pd.DataFrame({"V": np.round(v_arr[mask], 6), "I": i_arr[mask]})
+        .groupby("V", as_index=False)["I"]
+        .mean()
+        .sort_values("V")
+    )
+    v_u = df_ord["V"].to_numpy(dtype=float)
+    i_u = df_ord["I"].to_numpy(dtype=float)
+
+    v_min = float(v_u[0])
+    v_max = float(v_u[-1])
+    if v_min > -v0_val or v_max < v0_val:
+        return {
+            "disponivel": False,
+            "v0": v0_val,
+            "i_pos": float("nan"),
+            "i_neg": float("nan"),
+            "razao_retificacao": float("nan"),
+            "log10_rr": float("nan"),
+            "motivo": f"A faixa medida ({v_min:.3g} a {v_max:.3g} V) não cobre ±{v0_val:.3g} V.",
+        }
+
+    i_pos = float(np.interp(v0_val, v_u, i_u))
+    i_neg = float(np.interp(-v0_val, v_u, i_u))
+    abs_pos = abs(i_pos)
+    abs_neg = abs(i_neg)
+
+    if abs_neg <= float(piso_corrente):
+        rr = float("inf") if abs_pos > float(piso_corrente) else float("nan")
+        log10_rr = float("inf") if np.isinf(rr) else float("nan")
+    else:
+        rr = abs_pos / abs_neg
+        log10_rr = float(np.log10(rr)) if rr > 0 else float("nan")
+
+    return {
+        "disponivel": True,
+        "v0": v0_val,
+        "i_pos": i_pos,
+        "i_neg": i_neg,
+        "razao_retificacao": float(rr),
+        "log10_rr": log10_rr,
+        "motivo": "",
+    }
+
+
+def analisar_histerese_iv(
+    v_grid: np.ndarray,
+    i_ida: np.ndarray,
+    i_volta: np.ndarray,
+    *,
+    area_cm2: Optional[float] = None,
+) -> Dict[str, float]:
+    """
+    Quantifica a histerese elétrica entre os ramos de Ida (`ΔV > 0`) e Volta (`ΔV < 0`)
+    sobre uma grade crescente comum `v_grid`.
+    """
+    v_arr = np.asarray(v_grid, dtype=float)
+    ida = np.asarray(i_ida, dtype=float)
+    volta = np.asarray(i_volta, dtype=float)
+    if len(v_arr) < 2 or len(ida) != len(v_arr) or len(volta) != len(v_arr):
+        raise ValueError("Grade de tensão e curvas Ida/Volta devem ter o mesmo tamanho (>= 2 pontos).")
+
+    ordem = np.argsort(v_arr)
+    v_ord = v_arr[ordem]
+    diff = ida[ordem] - volta[ordem]
+    diff_abs = np.abs(diff)
+
+    area_abs_w = integrar_trapezio(diff_abs, v_ord)
+    area_signed_w = integrar_trapezio(diff, v_ord)
+    idx_max = int(np.argmax(diff_abs))
+    abertura_max_a = float(diff_abs[idx_max])
+    v_abertura = float(v_ord[idx_max])
+
+    pico_i = max(1e-15, float(np.max(np.abs(np.concatenate([ida, volta])))))
+    desvio_pct = float(abertura_max_a / pico_i * 100.0)
+
+    span_v = float(v_ord[-1] - v_ord[0])
+    area_envelope = max(1e-15, pico_i * span_v) if span_v > 0 else 1e-15
+    hist_norm_pct = float(area_abs_w / area_envelope * 100.0)
+
+    res: Dict[str, float] = {
+        "area_histerese_w": float(area_abs_w),
+        "area_histerese_signed_w": float(area_signed_w),
+        "abertura_max_a": abertura_max_a,
+        "v_abertura_max_v": v_abertura,
+        "desvio_max_histerese_pct": desvio_pct,
+        "histerese_normalizada_pct": hist_norm_pct,
+        "area_histerese_w_cm2": float("nan"),
+        "abertura_max_a_cm2": float("nan"),
+    }
+    if area_cm2 is not None and np.isfinite(float(area_cm2)) and float(area_cm2) > 0:
+        a = float(area_cm2)
+        res["area_histerese_w_cm2"] = float(area_abs_w / a)
+        res["abertura_max_a_cm2"] = float(abertura_max_a / a)
+    return res
+
+
+def formatar_resistencia_iv(r_ohms: float, fmt_sel: str, usar_virgula: bool) -> str:
+    if not np.isfinite(r_ohms):
+        return "R = —"
+    if fmt_sel == "Notação Científica (Ω)":
+        return f"R = {fmt_cientifico(r_ohms, 2, None, usar_virgula)} Ω"
+    if fmt_sel == "kΩ":
+        return f"R = {fmt_num(r_ohms / 1e3, 2, usar_virgula)} kΩ"
+    if fmt_sel == "MΩ":
+        return f"R = {fmt_num(r_ohms / 1e6, 2, usar_virgula)} MΩ"
+    if fmt_sel == "GΩ":
+        return f"R = {fmt_num(r_ohms / 1e9, 3, usar_virgula)} GΩ"
+    return f"R = {fmt_num(r_ohms, 1, usar_virgula)} Ω"
+
+
+def formatar_condutividade_iv(sigma_sm: float, fmt_sel: str, usar_virgula: bool) -> str:
+    if not np.isfinite(sigma_sm):
+        return "σ = —"
+    if fmt_sel == "Notação Científica × 10⁻⁶ S/m":
+        return f"σ = {fmt_cientifico(sigma_sm, 2, -6, usar_virgula)} S/m"
+    if fmt_sel == "Notação Científica Automática (S/m)":
+        return f"σ = {fmt_cientifico(sigma_sm, 2, None, usar_virgula)} S/m"
+    if fmt_sel == "S/cm":
+        return f"σ = {fmt_cientifico(sigma_sm / 100.0, 2, None, usar_virgula)} S/cm"
+    if fmt_sel == "µS/m":
+        return f"σ = {fmt_num(sigma_sm * 1e6, 2, usar_virgula)} µS/m"
+    if fmt_sel == "mS/m":
+        return f"σ = {fmt_num(sigma_sm * 1e3, 3, usar_virgula)} mS/m"
+    return f"σ = {sigma_sm:.3e} S/m"
+
+
+def _plotar_serie(
+    ax: plt.Axes,
+    x_plot: np.ndarray,
+    y_mean: np.ndarray,
+    y_std: np.ndarray,
+    n_amostras: int,
+    estilo_erro: str,
+    cor: str,
+    marcador: str,
+    label: str,
+    lw: float,
+    ms: float,
+    zorder_base: int = 3,
+) -> None:
+    if estilo_erro == "Barras de Erro (Padrão Origin)":
+        ax.errorbar(
+            x_plot,
+            y_mean,
+            yerr=y_std if n_amostras > 1 else None,
+            fmt=marcador,
+            color=cor,
+            ecolor=cor,
+            elinewidth=0.85,
+            capsize=2.8,
+            markersize=max(3.6, ms),
+            label=label,
+            zorder=zorder_base,
+        )
+    elif estilo_erro == "Banda Sombreada":
+        ax.plot(
+            x_plot,
+            y_mean,
+            f"{marcador}-",
+            color=cor,
+            markersize=max(3.4, ms * 0.9),
+            linewidth=lw,
+            label=label,
+            zorder=zorder_base,
+        )
+        if n_amostras > 1:
+            ax.fill_between(
+                x_plot,
+                y_mean - y_std,
+                y_mean + y_std,
+                color=cor,
+                alpha=0.18,
+                zorder=zorder_base - 1,
+            )
+    else:
+        ax.plot(
+            x_plot,
+            y_mean,
+            marcador,
+            color=cor,
+            markersize=max(3.6, ms),
+            label=label,
+            zorder=zorder_base,
+        )
+
+
+def plotar_iv_linear(
+    v_grid: np.ndarray,
+    series: Sequence[Mapping[str, Any]],
+    cfg_plot: Mapping[str, Any],
+    *,
+    xlabel: str,
+    ylabel: str,
+    titulo: Optional[str] = None,
+    unid_v: str = "V",
+    unid_i: str = "µA",
+    area_cm2: Optional[float] = None,
+    estilo_erro: str = "Barras de Erro (Padrão Origin)",
+    eixos_zero: bool = True,
+    mostrar_individuais: bool = False,
+    anotacoes: Sequence[str] = (),
+    limites_manuais: Optional[Tuple[float, float, float, float]] = None,
+    legenda_loc: str = "best",
+) -> Figure:
+    """
+    Gera figura linear `I × V` ou `J × V` respeitando `cfg_plot` e presets visuais.
+    Cada item em `series` é um dict com `rotulo`, `i_mean`, `i_std`, `n_amostras`,
+    e opcionalmente `fit`, `individuais`, `cor`, `cor_fit`, `marcador`, `linestyle_fit`.
+    """
+    if not series:
+        raise ValueError("Nenhuma série disponível para plotagem I×V.")
+
+    mult_v = UNIDADES_TENSAO[unid_v]
+    x_plot = np.asarray(v_grid, dtype=float) * mult_v
+    fig, ax = plt.subplots(
+        figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.5))),
+        dpi=150,
+    )
+    lw, ms = estilo_serie_cfg(cfg_plot)
+
+    if eixos_zero:
+        ax.axhline(0, color="black", linewidth=0.85, zorder=1)
+        ax.axvline(0, color="black", linewidth=0.85, zorder=1)
+
+    for idx, serie in enumerate(series):
+        cor = str(serie.get("cor") or cor_da_paleta(idx, cfg_plot))
+        cor_fit = str(serie.get("cor_fit") or cor_da_paleta(idx + 2, cfg_plot))
+        marcador = str(serie.get("marcador") or _MARCADORES_SERIE[idx % len(_MARCADORES_SERIE)])
+        rotulo = str(serie.get("rotulo") or f"Série {idx + 1}")
+        n_am = int(serie.get("n_amostras", 1))
+
+        y_mean, _ = converter_eixo_y(serie["i_mean"], unidade_corrente=unid_i, area_cm2=area_cm2)
+        y_std, _ = converter_eixo_y(serie["i_std"], unidade_corrente=unid_i, area_cm2=area_cm2)
+
+        if mostrar_individuais and serie.get("individuais") is not None:
+            mat = np.asarray(serie["individuais"], dtype=float)
+            for j, arr_i in enumerate(mat):
+                y_ind, _ = converter_eixo_y(arr_i, unidade_corrente=unid_i, area_cm2=area_cm2)
+                ax.plot(
+                    x_plot,
+                    y_ind,
+                    color=cor,
+                    alpha=0.22,
+                    linewidth=max(0.8, lw * 0.6),
+                    label=f"Individuais ({rotulo})" if j == 0 else "",
+                    zorder=1,
+                )
+
+        _plotar_serie(
+            ax,
+            x_plot,
+            y_mean,
+            y_std,
+            n_am,
+            estilo_erro,
+            cor,
+            marcador,
+            rotulo,
+            lw,
+            ms,
+            zorder_base=3 + idx,
+        )
+
+        fit = serie.get("fit")
+        if fit is not None:
+            i_fit = float(fit["intercept"]) + float(fit["slope"]) * np.asarray(v_grid, dtype=float)
+            y_fit, _ = converter_eixo_y(i_fit, unidade_corrente=unid_i, area_cm2=area_cm2)
+            label_fit = serie.get("label_fit") or ""
+            ax.plot(
+                x_plot,
+                y_fit,
+                linestyle=str(serie.get("linestyle_fit", "-")),
+                color=cor_fit,
+                linewidth=max(1.4, lw * 1.1),
+                label=label_fit,
+                zorder=6 + idx,
+            )
+
+    if limites_manuais is not None:
+        ax.set_xlim(limites_manuais[0], limites_manuais[1])
+        ax.set_ylim(limites_manuais[2], limites_manuais[3])
+    elif len(x_plot) >= 2 and abs(x_plot[-1] - x_plot[0]) > 0:
+        margem = 0.04 * abs(x_plot[-1] - x_plot[0])
+        ax.set_xlim(min(x_plot) - margem, max(x_plot) + margem)
+
+    if anotacoes:
+        ax.text(
+            0.04,
+            0.94,
+            "\n".join(anotacoes),
+            transform=ax.transAxes,
+            fontsize=max(8, int(cfg_plot.get("font_labels", 12)) - 1),
+            verticalalignment="top",
+        )
+
+    aplicar_estilo_figura(
+        fig,
+        ax,
+        cfg_plot,
+        xlabel=xlabel,
+        ylabel=ylabel,
+        titulo=titulo,
+        legenda_loc=legenda_loc,
+        labelpad=7,
+    )
+    return fig
+
+
+def plotar_iv_semilog(
+    curvas_semilog: Sequence[Mapping[str, Any]],
+    cfg_plot: Mapping[str, Any],
+    *,
+    xlabel: str,
+    ylabel: str,
+    titulo: Optional[str] = None,
+    unid_v: str = "V",
+    unid_i: str = "A",
+    area_cm2: Optional[float] = None,
+    v0_ref: Optional[float] = None,
+    anotacoes: Sequence[str] = (),
+) -> Figure:
+    """Plota `log|I| × V` ou `log|J| × V` com marcação opcional da tensão de retificação `±V0`."""
+    if not curvas_semilog:
+        raise ValueError("Nenhuma curva disponível para o gráfico semilog.")
+
+    mult_v = UNIDADES_TENSAO[unid_v]
+    fig, ax = plt.subplots(
+        figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.5))),
+        dpi=150,
+    )
+    lw, ms = estilo_serie_cfg(cfg_plot)
+    plotou_algo = False
+
+    for idx, item in enumerate(curvas_semilog):
+        y_conv, _ = converter_eixo_y(item["current"], unidade_corrente=unid_i, area_cm2=area_cm2)
+        v_ok, y_abs, _ = preparar_dados_semilog(item["voltage"], y_conv)
+        if len(v_ok) == 0:
+            continue
+        cor = str(item.get("cor") or cor_da_paleta(idx, cfg_plot))
+        marcador = str(item.get("marcador") or _MARCADORES_SERIE[idx % len(_MARCADORES_SERIE)])
+        ax.plot(
+            v_ok * mult_v,
+            y_abs,
+            linestyle=str(item.get("linestyle", "-")),
+            marker=marcador,
+            color=cor,
+            linewidth=lw,
+            markersize=max(3.2, ms * 0.85),
+            label=str(item.get("rotulo", f"Curva {idx + 1}")),
+            zorder=3 + idx,
+        )
+        plotou_algo = True
+
+    if not plotou_algo:
+        plt.close(fig)
+        raise ValueError("Todos os pontos possuem corrente nula/inválida para escala logarítmica.")
+
+    if v0_ref is not None and np.isfinite(float(v0_ref)) and float(v0_ref) > 0:
+        x_ref = float(v0_ref) * mult_v
+        x_min, x_max = ax.get_xlim()
+        if x_min <= x_ref <= x_max:
+            ax.axvline(x_ref, color="#555555", linestyle=":", linewidth=1.0, zorder=1)
+        if x_min <= -x_ref <= x_max:
+            ax.axvline(-x_ref, color="#555555", linestyle=":", linewidth=1.0, zorder=1)
+
+    if anotacoes:
+        ax.text(
+            0.04,
+            0.94,
+            "\n".join(anotacoes),
+            transform=ax.transAxes,
+            fontsize=max(8, int(cfg_plot.get("font_labels", 12)) - 1),
+            verticalalignment="top",
+        )
+
+    aplicar_estilo_figura(
+        fig,
+        ax,
+        cfg_plot,
+        xlabel=xlabel,
+        ylabel=ylabel,
+        titulo=titulo,
+        log_y=True,
+        legenda_loc="best",
+        labelpad=7,
+    )
+    return fig
+
+
+def plotar_iv_histerese(
+    v_grid: np.ndarray,
+    i_ida: Optional[np.ndarray],
+    i_volta: Optional[np.ndarray],
+    cfg_plot: Mapping[str, Any],
+    *,
+    rotulo_base: str,
+    xlabel: str,
+    ylabel: str,
+    titulo: Optional[str] = None,
+    unid_v: str = "V",
+    unid_i: str = "µA",
+    area_cm2: Optional[float] = None,
+    anotacoes: Sequence[str] = (),
+) -> Figure:
+    """Plota o laço de histerese Ida vs. Volta com sombreado da abertura entre ramos."""
+    if i_ida is None and i_volta is None:
+        raise ValueError("Nenhum ramo (Ida ou Volta) disponível para o gráfico de histerese.")
+
+    mult_v = UNIDADES_TENSAO[unid_v]
+    x_plot = np.asarray(v_grid, dtype=float) * mult_v
+    fig, ax = plt.subplots(
+        figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.5))),
+        dpi=150,
+    )
+    lw, ms = estilo_serie_cfg(cfg_plot)
+    ax.axhline(0, color="black", linewidth=0.85, zorder=1)
+    ax.axvline(0, color="black", linewidth=0.85, zorder=1)
+
+    cor_ida = cor_da_paleta(0, cfg_plot)
+    cor_volta = cor_da_paleta(1, cfg_plot)
+
+    y_ida = None
+    y_volta = None
+    if i_ida is not None:
+        y_ida, _ = converter_eixo_y(i_ida, unidade_corrente=unid_i, area_cm2=area_cm2)
+        ax.plot(
+            x_plot,
+            y_ida,
+            linestyle="-",
+            marker="o",
+            color=cor_ida,
+            linewidth=lw,
+            markersize=max(3.2, ms * 0.85),
+            label=f"{rotulo_base} — Ida (ΔV > 0)",
+            zorder=4,
+        )
+    if i_volta is not None:
+        y_volta, _ = converter_eixo_y(i_volta, unidade_corrente=unid_i, area_cm2=area_cm2)
+        ax.plot(
+            x_plot,
+            y_volta,
+            linestyle="--",
+            marker="s",
+            color=cor_volta,
+            linewidth=lw,
+            markersize=max(3.2, ms * 0.85),
+            label=f"{rotulo_base} — Volta (ΔV < 0)",
+            zorder=5,
+        )
+
+    if y_ida is not None and y_volta is not None:
+        ax.fill_between(
+            x_plot,
+            y_ida,
+            y_volta,
+            color=cor_da_paleta(2, cfg_plot),
+            alpha=0.16,
+            label="Área de Histerese",
+            zorder=2,
+        )
+
+    if anotacoes:
+        ax.text(
+            0.04,
+            0.94,
+            "\n".join(anotacoes),
+            transform=ax.transAxes,
+            fontsize=max(8, int(cfg_plot.get("font_labels", 12)) - 1),
+            verticalalignment="top",
+        )
+
+    aplicar_estilo_figura(
+        fig,
+        ax,
+        cfg_plot,
+        xlabel=xlabel,
+        ylabel=ylabel,
+        titulo=titulo,
+        legenda_loc="best",
+        labelpad=7,
+    )
+    return fig
+
+
+def construir_pacote_zip_iv(
+    cfg_plot: Mapping[str, Any],
+    *,
+    df_resumo: pd.DataFrame,
+    df_curvas: pd.DataFrame,
+    df_diagnostico: Optional[pd.DataFrame] = None,
+    figuras: Optional[Mapping[str, Figure]] = None,
+    metadados: Optional[Mapping[str, Any]] = None,
+    avisos: Optional[Sequence[str]] = None,
+) -> bytes:
+    """Empacota tabelas de métricas, curvas processadas, figuras e manifesto em `.zip`."""
+    tabelas: Dict[str, pd.DataFrame] = {
+        "tabelas/resumo_parametros_iv.csv": df_resumo,
+        "dados/curvas_iv_processadas.csv": df_curvas,
+    }
+    if df_diagnostico is not None and not df_diagnostico.empty:
+        tabelas["tabelas/diagnostico_arquivos.csv"] = df_diagnostico
+
+    return exportar_resultados_zip(
+        cfg_plot,
+        tabelas=tabelas,
+        figuras=figuras,
+        metadados=metadados,
+        avisos=avisos,
+        fechar_figuras=True,
+    )
