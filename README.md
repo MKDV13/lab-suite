@@ -13,13 +13,31 @@ Aplicação modular em Streamlit para análise, visualização e exportação de
 ## Estrutura do Projeto
 
 - `app.py`: aplicação principal em Streamlit, carregamento dinâmico de *add-ons* com cache por `mtime`, ordenação por `ORDER`, isolamento de abas via `@st.fragment`, barra lateral global de padronização gráfica e instalador de módulos `.py`.
-- `core/`: motor compartilhado da aplicação (leitura/parsing, plotagem e utilitários comuns).
-- `addons/`: módulos de análise e visualização carregados dinamicamente como abas.
+- `core/`: motor compartilhado da aplicação:
+  - `core/parsers.py`: leitor tabular multi-dialeto (`,`, `;`, `\t`, espaços), decimais `.`/`,` e múltiplos encodings.
+  - `core/plotting.py` e `core/ui.py`: padrão visual OriginPro e helpers compartilhados.
+  - `core/eis_core.py`: leitura/normalização de EIS (`.csv`), inferência de metadados, validação Kramers-Kronig (Voigt linearizado), ajuste de circuito equivalente (`scipy.optimize.least_squares`) e gráficos Nyquist por amostra / Bode comparativo / Resíduos.
+  - `core/presets_export.py`: presets de estilo (incluindo paletas adequadas a daltonismo como Okabe-Ito e Paul Tol) e empacotamento consolidado em `.zip` em memória (`io.BytesIO`).
+  - `core/lote.py`, `core/lote_tecnicas.py` e `core/resultados.py`: processamento em lote por amostra canônica e registro central de métricas.
+- `addons/`: módulos de análise e visualização carregados dinamicamente como abas, incluindo:
+  - `addons/addon_06_eis_quantitativo.py`: **EIS Quantitativo (EEC & KK)** — análise espectral, validação Kramers-Kronig, ajuste nas topologias `R_s + (R_1 || C_1)`, `R_s + (R_1 || CPE_1)` e `R_s + (R_1 || CPE_1) + (R_2 || CPE_2)`, presets visuais e exportação completa em `.zip`.
+  - `addons/addon_98_lote_amostras.py`: **Processamento em Lote** — integra todas as técnicas (incluindo `EIS Quantitativo (EEC & KK)`) com geração de gráficos por amostra/grupo e download consolidado em `.zip` com `MANIFEST.json`.
+  - `addons/addon_99_relatorio_consolidado.py`: consolidação das métricas entre técnicas e extensões de pesquisa (`report_extensions/`).
 - `addons/_template_addon.py`: contrato base com metadados (`TITLE`, `ICON`, `ORDER`) e a função obrigatória `render(cfg_plot)`.
-- `requirements.txt`: dependências Python do ambiente.
+- `requirements.txt`: dependências Python de execução (`streamlit`, `numpy`, `pandas`, `matplotlib`, `scipy`).
+- `requirements-dev.txt`: dependências adicionais para execução dos testes automatizados (`pytest`).
 - `Instalar_Suite.bat`: script de instalação para Windows (verifica/prepara o ambiente `.venv` e instala os pacotes de `requirements.txt` — requer Python já instalado).
 - `Iniciar_Suite.bat` e `Parar_Suite.bat`: scripts auxiliares para iniciar e encerrar a suíte no Windows.
 - `atualizar.bat`: script de atualização rápida via Git para quem clonou o repositório.
+
+## Exportação Consolidada em `.zip` e Presets de Visualização
+
+Tanto o módulo **6. EIS Quantitativo (`addons/addon_06_eis_quantitativo.py`)** quanto o **98. Processamento em Lote (`addons/addon_98_lote_amostras.py`)** oferecem presets de estilo (`core/presets_export.py`) e geração de pacote `.zip` em memória (compatível com `st.download_button`, sem caminhos locais hardcoded), contendo:
+
+- Tabelas consolidadas de parâmetros ajustados, incertezas (Jacobiana) e métricas espectrais/lote (`.csv`, respeitando o padrão Internacional ou Excel Brasil da barra lateral).
+- Dados experimentais normalizados e curvas ajustadas contínuas (`.csv`).
+- Figuras em alta resolução (Nyquist separado por amostra, Bode comparativo, resíduos KK/ajuste e gráficos conjuntos do lote) no formato e DPI do preset/barra lateral.
+- `MANIFEST.json` (e `LEIAME.txt` caso haja avisos isolados de processamento).
 
 ## Como Instalar e Rodar
 
@@ -63,3 +81,12 @@ O `atualizar.bat` **não funciona** em cópias baixadas como `.zip`, pois a past
 1. Use `addons/_template_addon.py` como base para o novo módulo.
 2. Defina `TITLE`, `ICON`, `ORDER` e implemente `render(cfg_plot)`.
 3. Coloque o arquivo `.py` em `addons/` ou envie-o diretamente pela opção **Instalar / Gerenciar Add-ons** na barra lateral da aplicação.
+
+## Testes Automatizados (`pytest`)
+
+Para executar a suíte de testes unitários e de integração (parsers, núcleo EIS/KK/EEC, presets e exportação `.zip`):
+
+```bash
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.venv\Scripts\python.exe -m pytest tests -v
+```

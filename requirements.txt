@@ -7,4 +7,4 @@ streamlit>=1.37    # app.py usa st.fragment; addon_03 usa st.rerun(scope="app")
 numpy>=1.24
 pandas>=2.0
 matplotlib>=3.7
-scipy>=1.10        # addon_04: least_squares, find_peaks, savgol_filter (ajuste CNLS)
+scipy>=1.10        # addon_04, core/eis_core e addon_06: least_squares, find_peaks, savgol_filter (CNLS / EEC)

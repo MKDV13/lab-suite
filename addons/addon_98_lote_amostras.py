@@ -19,8 +19,7 @@ Estado de sessão (todos tipos simples, sobrevivem ao hot reload de core/):
 Não usa st.sidebar nem st.rerun(); roda dentro do @st.fragment criado pelo app.py.
 """
 
-import io
-import zipfile
+import hashlib
 from dataclasses import asdict
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
@@ -29,10 +28,18 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
 
+from core import eis_core
 from core import lote as nucleo
 from core import lote_tecnicas as tec_mod
 from core import resultados as registro_central
 from core.plotting import botao_download_csv
+from core.presets_export import (
+    PALETAS_CORES,
+    PRESETS_VISUALIZACAO,
+    PacoteExportacaoZip,
+    ROTULOS_PALETAS,
+    aplicar_preset_cfg,
+)
 from core.ui import (
     cabecalho_secao,
     linha_metricas,
@@ -180,6 +187,63 @@ def _widgets_eis(tid: str) -> Dict[str, Any]:
     return p
 
 
+def _widgets_eis_eec(tid: str) -> Dict[str, Any]:
+    rotulos_zim = {None: "Automático (mantém -Z'' > 0)", True: "Inverter o sinal de Z''", False: "Manter o sinal bruto"}
+    p: Dict[str, Any] = {}
+    c1, c2 = st.columns(2)
+    with c1:
+        p["modelo"] = _opcao(
+            tid,
+            "modelo",
+            "Topologia do circuito equivalente (EEC)",
+            list(eis_core.MODELOS_EEC.keys()),
+            "randles_cpe",
+            lambda k: eis_core.MODELOS_EEC[k]["rotulo"],
+        )
+    with c2:
+        p["modo_peso"] = _opcao(
+            tid,
+            "modo_peso",
+            "Ponderação do ajuste (CNLS)",
+            list(eis_core.MODOS_PESO_EEC),
+            "modulus",
+            lambda k: eis_core.ROTULOS_PESO_EEC[k],
+        )
+    c3, c4 = st.columns(2)
+    p["tolerancia_kk_pct"] = float(
+        c3.number_input(
+            "Tolerância Kramers-Kronig (%)",
+            min_value=0.1,
+            max_value=25.0,
+            value=float(_val(tid, "tolerancia_kk_pct", 2.0)),
+            step=0.5,
+            format="%.1f",
+            key=_chave_p(tid, "tolerancia_kk_pct"),
+        )
+    )
+    with c4:
+        p["inverter_sinal_zim"] = _opcao(
+            tid,
+            "inverter_sinal_zim",
+            "Convenção do sinal de Z''",
+            [None, True, False],
+            None,
+            lambda x: rotulos_zim[x],
+        )
+    c5, c6, c7 = st.columns(3)
+    p["aspecto_1_1"] = bool(
+        c5.checkbox("Nyquist aspect ratio 1:1", value=bool(_val(tid, "aspecto_1_1", True)), key=_chave_p(tid, "aspecto_1_1"))
+    )
+    p["incluir_indutancia_kk"] = bool(
+        c6.checkbox("Termo L no KK", value=bool(_val(tid, "incluir_indutancia_kk", True)), key=_chave_p(tid, "incluir_indutancia_kk"))
+    )
+    p["incluir_capacitancia_kk"] = bool(
+        c7.checkbox("Termo 1/(jωC) no KK", value=bool(_val(tid, "incluir_capacitancia_kk", True)), key=_chave_p(tid, "incluir_capacitancia_kk"))
+    )
+    p["faixa_log_f"] = _faixa(tid, "faixa de frequência (log₁₀ f)", -2.0, 6.0, "faixa_log_f", _val(tid, "faixa_log_f", None))
+    return p
+
+
 def _widgets_zview(tid: str) -> Dict[str, Any]:
     p: Dict[str, Any] = {}
     p["modo_peso"] = _opcao(tid, "modo_peso", "Ponderação do CNLS", list(tec_mod.ZV_PESOS), tec_mod.ZV_PESOS[0])
@@ -210,7 +274,14 @@ def _widgets_uvvis(tid: str) -> Dict[str, Any]:
     return p
 
 
-WIDGETS_TECNICA = {"iv": _widgets_iv, "it": _widgets_it, "eis": _widgets_eis, "zview": _widgets_zview, "uvvis": _widgets_uvvis}
+WIDGETS_TECNICA = {
+    "iv": _widgets_iv,
+    "it": _widgets_it,
+    "eis": _widgets_eis,
+    "eis_eec": _widgets_eis_eec,
+    "zview": _widgets_zview,
+    "uvvis": _widgets_uvvis,
+}
 
 
 # ==============================================================================
@@ -673,7 +744,25 @@ def _secao_resultados(
     candidatos = [i for i in itens if i.status == nucleo.OK]
     if not candidatos:
         return
-    with st.expander("👁️ Gráficos sob demanda", expanded=False):
+    with st.expander("👁️ Gráficos sob demanda e Pacote Consolidado (.zip)", expanded=False):
+        p_col1, p_col2 = st.columns([1.4, 1.0])
+        preset_id = p_col1.selectbox(
+            "Preset de Visualização e Exportação",
+            options=list(PRESETS_VISUALIZACAO.keys()),
+            index=0,
+            format_func=lambda k: PRESETS_VISUALIZACAO[k].nome,
+            key="lote_preset_vis",
+        )
+        pal_sel = p_col2.selectbox(
+            "Paleta de Cores",
+            options=["_preset_"] + list(PALETAS_CORES.keys()),
+            index=0,
+            format_func=lambda k: "Automática do Preset" if k == "_preset_" else ROTULOS_PALETAS[k],
+            key="lote_preset_pal",
+        )
+        pal_override = None if pal_sel == "_preset_" else pal_sel
+        cfg_efetivo = aplicar_preset_cfg(cfg_plot, preset_id, palette_override=pal_override)
+
         rotulos_item = {n: f"{i.amostra} · {rot.get(i.tecnica, i.tecnica)}" for n, i in enumerate(candidatos)}
         escolhido = st.selectbox("Item (amostra × técnica)", list(rotulos_item), format_func=lambda n: rotulos_item[n], key="lote_prev_item")
         item = candidatos[escolhido]
@@ -685,11 +774,21 @@ def _secao_resultados(
         elif st.button("Gerar gráficos deste item", key="lote_btn_prev", use_container_width=True):
             try:
                 subs = _calcular_subs_item(item, linhas, tecnicas, arquivos_por_chave, parametros, opcoes_parser)
-                for sub in subs:
+                if item.tecnica == "eis_eec":
+                    analises_amostra = [
+                        tec_mod._clonar_analise_com_rotulo(s.dados["analise"], item.amostra)
+                        for s in subs
+                    ]
+                    for s in subs:
+                        s.dados["analise"] = tec_mod._clonar_analise_com_rotulo(s.dados["analise"], item.amostra)
+                        s.dados["analises_amostra"] = analises_amostra
+                for idx_s, sub in enumerate(subs):
                     if len(subs) > 1:
                         st.markdown(f"**{sub.sufixo or item.amostra}**")
                     for sid in ids_saida:
-                        fig = tec.gerar_saida(sub, sid, cfg_plot)
+                        if item.tecnica == "eis_eec" and sid == "nyquist_eec" and idx_s > 0:
+                            continue
+                        fig = tec.gerar_saida(sub, sid, cfg_efetivo)
                         st.pyplot(fig)
                         plt.close(fig)
             except Exception as exc:  # noqa: BLE001 - pré-visualização nunca derruba a aba
@@ -725,7 +824,7 @@ def _secao_resultados(
                             tid_g,
                             series_g,
                             sid,
-                            cfg_plot,
+                            cfg_efetivo,
                             tecnicas,
                             rotulos_custom=rotulos_custom,
                             titulo_custom=titulo_custom,
@@ -738,15 +837,46 @@ def _secao_resultados(
         st.markdown("---")
         limite = int(opcoes["max_itens_zip"])
         com_saida = [i for i in candidatos if _saidas_do_item(i, linhas, tecnicas, saidas)]
+        eis_eec_itens = [i for i in candidatos if i.tecnica == "eis_eec"]
+        assin_zip = hashlib.sha1(
+            "|".join(
+                [
+                    str(preset_id),
+                    str(pal_sel),
+                    str(cfg_efetivo.get("export_fmt")),
+                    str(cfg_efetivo.get("export_dpi")),
+                    str(cfg_efetivo.get("csv_br")),
+                    str(cfg_efetivo.get("usar_virgula")),
+                    str(resultado.concluido_em),
+                ]
+            ).encode("utf-8")
+        ).hexdigest()[:10]
+        if st.session_state.get("lote_zip_assin") != assin_zip:
+            st.session_state.pop("lote_zip", None)
+            st.session_state["lote_zip_assin"] = assin_zip
+
         st.caption(
-            f"Pacote de gráficos: {len(com_saida)} item(ns) individuais e {len(conjuntos)} grupo(s) conjunto(s) "
-            f"com saídas configuradas; no máximo {limite} itens individuais serão incluídos."
+            f"Pacote consolidado: {len(com_saida)} item(ns) individuais, {len(conjuntos)} grupo(s) conjunto(s) "
+            f"e relatórios CSV do lote (máx. {limite} itens individuais)."
+            + (f" ({len(eis_eec_itens)} item(ns) EIS Quantitativo com parâmetros, curvas e figuras por amostra.)" if eis_eec_itens else "")
         )
-        if (com_saida or conjuntos) and st.button("📦 Gerar pacote de gráficos (.zip)", key="lote_btn_zip", use_container_width=True):
-            _gerar_zip(com_saida[:limite], conjuntos, linhas, tecnicas, arquivos_por_chave, parametros, saidas, opcoes_parser, cfg_plot)
+        if (com_saida or conjuntos or eis_eec_itens) and st.button("📦 Gerar pacote consolidado (.zip)", key="lote_btn_zip", use_container_width=True):
+            _gerar_zip(
+                com_saida[:limite],
+                conjuntos,
+                linhas,
+                tecnicas,
+                arquivos_por_chave,
+                parametros,
+                saidas,
+                opcoes_parser,
+                cfg_efetivo,
+                eis_eec_itens=eis_eec_itens,
+                df_relatorio=df_rel,
+            )
         pacote = st.session_state.get("lote_zip")
         if pacote:
-            st.download_button("📥 Baixar pacote de gráficos", data=pacote[0], file_name=pacote[1], mime="application/zip", key="lote_dl_zip", use_container_width=True)
+            st.download_button("📥 Baixar pacote consolidado (.zip)", data=pacote[0], file_name=pacote[1], mime="application/zip", key="lote_dl_zip", use_container_width=True)
 
 
 def _saidas_do_item(item: nucleo.ItemProcessado, linhas: List[nucleo.LinhaPlano], tecnicas: Dict[str, nucleo.TecnicaLote], saidas: Dict[str, List[str]]) -> List[str]:
@@ -766,72 +896,109 @@ def _gerar_zip(
     saidas: Dict[str, List[str]],
     opcoes_parser: Any,
     cfg_plot: dict,
+    *,
+    eis_eec_itens: Optional[List[nucleo.ItemProcessado]] = None,
+    df_relatorio: Optional[pd.DataFrame] = None,
 ) -> None:
-    """PNGs em memória (individuais e conjuntos por número de gráfico). Falhas são anotadas em LEIAME.txt."""
-    buffer = io.BytesIO()
-    falhas: List[str] = []
-    passos = len(itens) + len(conjuntos)
-    barra = st.progress(0.0, text="Gerando gráficos…")
-    dpi = int(cfg_plot.get("export_dpi", 300))
+    """Empacota tabelas CSV do lote, figuras e resultados EIS-EEC em memória via PacoteExportacaoZip."""
+    itens_gerais = [i for i in itens if i.tecnica != "eis_eec"]
+    eis_lista = list(eis_eec_itens or [])
+    passos = len(itens_gerais) + len(conjuntos) + (1 if eis_lista else 0)
+    barra = st.progress(0.0, text="Gerando pacote consolidado…")
+
+    pacote = PacoteExportacaoZip(
+        cfg_plot,
+        metadados={
+            "origem": "addon_98_lote_amostras",
+            "n_itens_individuais": len(itens_gerais),
+            "n_grupos_conjuntos": len(conjuntos),
+            "n_itens_eis_eec": len(eis_lista),
+        },
+    )
+    if df_relatorio is not None and not df_relatorio.empty:
+        pacote.adicionar_csv("tabelas/relatorio_processamento_lote.csv", df_relatorio)
+
+    df_cons = registro_central.para_dataframe("consolidado", origem=nucleo.ORIGEM_LOTE)
+    if df_cons is not None and not df_cons.empty:
+        pacote.adicionar_csv("tabelas/metricas_consolidadas_lote.csv", df_cons)
+
     atual = 0
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-        for item in itens:
-            atual += 1
-            barra.progress(min(1.0, (atual - 1) / max(1, passos)), text=f"{item.amostra} · {tecnicas[item.tecnica].rotulo}")
-            tec = tecnicas[item.tecnica]
-            linhas_item = [l for l in linhas if l.arquivo in item.arquivos and nucleo.nome_amostra_limpo(l.amostra) == item.amostra and l.tecnica == item.tecnica]
-            try:
-                subs = _calcular_subs_item(item, linhas, tecnicas, arquivos_por_chave, parametros, opcoes_parser)
-                for sub in subs:
-                    for sid in nucleo.saidas_efetivas(linhas_item[0], tec, saidas):
-                        fig = tec.gerar_saida(sub, sid, cfg_plot)
-                        png = io.BytesIO()
-                        fig.savefig(png, format="png", dpi=dpi, bbox_inches="tight")
-                        plt.close(fig)
-                        nome = nucleo.nome_registro(item.amostra, sub.sufixo)
-                        zf.writestr(f"{_nome_seguro(nome)}__{item.tecnica}__{sid}.png", png.getvalue())
-            except Exception as exc:  # noqa: BLE001
-                falhas.append(f"{item.amostra} · {tec.rotulo}: {type(exc).__name__}: {exc}")
+    for item in itens_gerais:
+        atual += 1
+        barra.progress(min(1.0, (atual - 1) / max(1, passos)), text=f"{item.amostra} · {tecnicas[item.tecnica].rotulo}")
+        tec = tecnicas[item.tecnica]
+        linhas_item = [l for l in linhas if l.arquivo in item.arquivos and nucleo.nome_amostra_limpo(l.amostra) == item.amostra and l.tecnica == item.tecnica]
+        sids_item = nucleo.saidas_efetivas(linhas_item[0], tec, saidas) if linhas_item else list(tec.saidas_padrao)
+        try:
+            subs = _calcular_subs_item(item, linhas, tecnicas, arquivos_por_chave, parametros, opcoes_parser)
+            for sub in subs:
+                for sid in sids_item:
+                    fig = tec.gerar_saida(sub, sid, cfg_plot)
+                    nome = nucleo.nome_registro(item.amostra, sub.sufixo)
+                    pacote.adicionar_figura(f"figuras/{_nome_seguro(nome)}__{item.tecnica}__{sid}", fig, fechar=True)
+        except Exception as exc:  # noqa: BLE001
+            pacote.registrar_aviso(f"{item.amostra} · {tec.rotulo}: {type(exc).__name__}: {exc}")
 
-        for num_graf, grupo_itens in conjuntos.items():
-            atual += 1
-            tid_g = grupo_itens[0].tecnica
-            tec_g = tecnicas[tid_g]
-            barra.progress(min(1.0, (atual - 1) / max(1, passos)), text=f"Gráfico #{num_graf} · {tec_g.rotulo}")
+    if eis_lista:
+        atual += 1
+        barra.progress(min(1.0, (atual - 1) / max(1, passos)), text="EIS Quantitativo (tabelas, curvas e figuras)")
+        analises_eis: List[eis_core.AnaliseEspectroEIS] = []
+        for item_eis in eis_lista:
             try:
-                titulo_custom, rotulos_custom = _config_custom_grupo(num_graf, grupo_itens)
-                series_g: List[Tuple[str, nucleo.SubResultado]] = []
-                for it_g in grupo_itens:
-                    for sub_g in _calcular_subs_item(it_g, linhas, tecnicas, arquivos_por_chave, parametros, opcoes_parser):
-                        series_g.append((it_g.amostra, sub_g))
-                linhas_prim = [
-                    l for l in linhas
-                    if l.arquivo in grupo_itens[0].arquivos and nucleo.nome_amostra_limpo(l.amostra) == grupo_itens[0].amostra and l.tecnica == tid_g
-                ]
-                sids_g = nucleo.saidas_efetivas(linhas_prim[0], tec_g, saidas) if linhas_prim else list(tec_g.saidas_padrao)
-                for sid in sids_g:
-                    fig = tec_mod.gerar_figura_grupo(
-                        tid_g,
-                        series_g,
-                        sid,
-                        cfg_plot,
-                        tecnicas,
-                        rotulos_custom=rotulos_custom,
-                        titulo_custom=titulo_custom,
-                    )
-                    png = io.BytesIO()
-                    fig.savefig(png, format="png", dpi=dpi, bbox_inches="tight")
-                    plt.close(fig)
-                    zf.writestr(f"grafico_{num_graf:02d}__{tid_g}__{sid}.png", png.getvalue())
+                subs_eis = _calcular_subs_item(item_eis, linhas, tecnicas, arquivos_por_chave, parametros, opcoes_parser)
+                for sub_eis in subs_eis:
+                    an_eis = sub_eis.dados["analise"]
+                    analises_eis.append(tec_mod._clonar_analise_com_rotulo(an_eis, item_eis.amostra))
             except Exception as exc:  # noqa: BLE001
-                falhas.append(f"Gráfico #{num_graf} · {tec_g.rotulo}: {type(exc).__name__}: {exc}")
+                pacote.registrar_aviso(f"{item_eis.amostra} · EIS Quantitativo: {type(exc).__name__}: {exc}")
+        if analises_eis:
+            aspecto_1_1 = bool(parametros.get("eis_eec", {}).get("aspecto_1_1", True))
+            falhas_eis = eis_core.escrever_pacote_eis_no_zip(
+                pacote.zipfile,
+                analises_eis,
+                cfg_plot,
+                prefixo_pasta="eis_eec/",
+                aspecto_1_1=aspecto_1_1,
+                pacote_rastreador=pacote,
+            )
+            for f_eis in falhas_eis:
+                pacote.registrar_aviso(f_eis)
 
-        if falhas:
-            zf.writestr("LEIAME.txt", "Itens que não geraram gráfico:\n" + "\n".join(falhas))
+    for num_graf, grupo_itens in conjuntos.items():
+        atual += 1
+        tid_g = grupo_itens[0].tecnica
+        tec_g = tecnicas[tid_g]
+        barra.progress(min(1.0, (atual - 1) / max(1, passos)), text=f"Gráfico #{num_graf} · {tec_g.rotulo}")
+        try:
+            titulo_custom, rotulos_custom = _config_custom_grupo(num_graf, grupo_itens)
+            series_g: List[Tuple[str, nucleo.SubResultado]] = []
+            for it_g in grupo_itens:
+                for sub_g in _calcular_subs_item(it_g, linhas, tecnicas, arquivos_por_chave, parametros, opcoes_parser):
+                    series_g.append((it_g.amostra, sub_g))
+            linhas_prim = [
+                l for l in linhas
+                if l.arquivo in grupo_itens[0].arquivos and nucleo.nome_amostra_limpo(l.amostra) == grupo_itens[0].amostra and l.tecnica == tid_g
+            ]
+            sids_g = nucleo.saidas_efetivas(linhas_prim[0], tec_g, saidas) if linhas_prim else list(tec_g.saidas_padrao)
+            for sid in sids_g:
+                fig = tec_mod.gerar_figura_grupo(
+                    tid_g,
+                    series_g,
+                    sid,
+                    cfg_plot,
+                    tecnicas,
+                    rotulos_custom=rotulos_custom,
+                    titulo_custom=titulo_custom,
+                )
+                pacote.adicionar_figura(f"figuras/grafico_{num_graf:02d}__{tid_g}__{sid}", fig, fechar=True)
+        except Exception as exc:  # noqa: BLE001
+            pacote.registrar_aviso(f"Gráfico #{num_graf} · {tec_g.rotulo}: {type(exc).__name__}: {exc}")
+
+    zip_bytes = pacote.finalizar(incluir_manifesto=True)
     barra.empty()
-    st.session_state["lote_zip"] = (buffer.getvalue(), "graficos_lote.zip")
-    if falhas:
-        msg_aviso(f"{len(falhas)} item(ns) não geraram gráfico (detalhes no LEIAME.txt do pacote).")
+    st.session_state["lote_zip"] = (zip_bytes, "pacote_lote.zip" if eis_lista else "graficos_lote.zip")
+    if pacote.avisos:
+        msg_aviso(f"{len(pacote.avisos)} item(ns) apresentaram aviso na exportação (detalhes no LEIAME.txt do pacote).")
 
 
 def _nome_seguro(nome: str) -> str:

@@ -51,6 +51,7 @@ SCHEMA = 1
 TEC_IV = "I×V"
 TEC_IT = "I×t"
 TEC_EIS = "EIS"
+TEC_EIS_EEC = "EIS-EEC"
 TEC_ZVIEW = "ZView"
 TEC_UVVIS = "UV-Vis"
 
@@ -69,6 +70,7 @@ __all__ = [
     "Resultado",
     "SCHEMA",
     "TEC_EIS",
+    "TEC_EIS_EEC",
     "TEC_IT",
     "TEC_IV",
     "TEC_UVVIS",

@@ -1,0 +1,680 @@
+# -*- coding: utf-8 -*-
+"""
+addons/addon_06_eis_quantitativo.py
+Módulo 6: Análise Quantitativa de EIS (CSV) — Validação Kramers-Kronig (Linear KK)
+e Ajuste de Circuito Equivalente (CNLS via scipy.optimize.least_squares).
+  - Leitura tolerante de múltiplos dialetos CSV/encodings com normalização automática de colunas
+  - Inferência de metadados pelo nome do arquivo com edição na interface
+  - Validação causal Kramers-Kronig (Voigt linearizado) com tolerância configurável (padrão 2%)
+  - Ajuste EEC nas topologias R_s+(R_1||C_1), R_s+(R_1||CPE_1) e R_s+(R_1||CPE_1)+(R_2||CPE_2)
+  - Nyquist separado por amostra (apenas condições daquela amostra), Bode comparativo e Resíduos
+  - Exportação única em .zip (parâmetros consolidados, dados/curvas e figuras em alta resolução)
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import asdict
+from typing import Any, Dict, List, Optional, Tuple
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import streamlit as st
+
+from core import resultados as registro_central
+from core.eis_core import (
+    MODELOS_EEC,
+    MODOS_PESO_EEC,
+    ROTULOS_PESO_EEC,
+    UNIDADES_EIS_EEC,
+    AnaliseEspectroEIS,
+    EspectroEIS,
+    MetadadosEIS,
+    ResultadoAjusteEEC,
+    ResultadoKK,
+    ajustar_circuito_equivalente,
+    exportar_pacote_zip_eis,
+    gerar_figuras_nyquist_por_amostra,
+    ler_csv_eis,
+    metricas_para_registro,
+    plotar_bode_comparativo,
+    plotar_residuos_kk_ajuste,
+    tabela_parametros_consolidados,
+    validar_kramers_kronig,
+)
+from core.parsers import exibir_diagnostico_leitura
+from core.plotting import botao_download_csv, botao_download_figura, fmt_num
+from core.presets_export import (
+    PALETAS_CORES,
+    PRESETS_VISUALIZACAO,
+    ROTULOS_PALETAS,
+    aplicar_preset_cfg,
+)
+from core.ui import (
+    ColetorResultados,
+    cabecalho_secao,
+    chave,
+    linha_metricas,
+    msg_aviso,
+    msg_erro_leitura,
+    msg_sem_dados,
+    painel_entrada,
+    sessao_resultados,
+)
+
+TITLE = "6. EIS Quantitativo (EEC & KK)"
+ICON = "🔬"
+ORDER = 60
+
+_KEY = "eisq"
+_ORIGEM_REGISTRO = "addon_06_eis_quantitativo"
+
+
+@st.cache_data(show_spinner=False, max_entries=128)
+def _executar_kk_e_eec_cached(
+    f_tup: Tuple[float, ...],
+    zr_tup: Tuple[float, ...],
+    zi_tup: Tuple[float, ...],
+    modelo: str,
+    tolerancia_kk_pct: float,
+    modo_peso: str,
+    incluir_indutancia_kk: bool,
+    incluir_capacitancia_kk: bool,
+) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], Optional[str]]:
+    """
+    Executa validação KK e ajuste EEC retornando apenas dicts/arrays nativos serializáveis,
+    evitando PicklingError durante recargas dinâmicas do app.py.
+    """
+    f = np.asarray(f_tup, dtype=float)
+    zr = np.asarray(zr_tup, dtype=float)
+    zi = np.asarray(zi_tup, dtype=float)
+
+    kk = validar_kramers_kronig(
+        f,
+        zr,
+        zi,
+        tolerancia_pct=float(tolerancia_kk_pct),
+        incluir_indutancia=bool(incluir_indutancia_kk),
+        incluir_capacitancia=bool(incluir_capacitancia_kk),
+    )
+    kk_dict = asdict(kk)
+
+    ajuste_dict: Optional[Dict[str, Any]] = None
+    erro_ajuste: Optional[str] = None
+    try:
+        aj = ajustar_circuito_equivalente(f, zr, zi, modelo=modelo, modo_peso=modo_peso)
+        ajuste_dict = asdict(aj)
+    except Exception as exc:  # noqa: BLE001
+        erro_ajuste = f"{type(exc).__name__}: {exc}"
+
+    return kk_dict, ajuste_dict, erro_ajuste
+
+
+def _analisar_com_cache(
+    espectro: EspectroEIS,
+    *,
+    modelo: str,
+    tolerancia_kk_pct: float,
+    modo_peso: str,
+    faixa_log_f: Optional[Tuple[float, float]],
+    incluir_indutancia_kk: bool,
+    incluir_capacitancia_kk: bool,
+) -> AnaliseEspectroEIS:
+    df = espectro.df
+    if faixa_log_f is not None:
+        lf = np.log10(df["Freq"].to_numpy(dtype=float))
+        lo, hi = float(min(faixa_log_f)), float(max(faixa_log_f))
+        df_uso = df[(lf >= lo - 1e-6) & (lf <= hi + 1e-6)].reset_index(drop=True)
+        if len(df_uso) < 4:
+            raise ValueError(
+                f"Faixa log10(f) [{lo:.2f}, {hi:.2f}] deixou apenas {len(df_uso)} ponto(s) (mínimo: 4)."
+            )
+        esp_uso = EspectroEIS(
+            df=df_uso,
+            metadados=espectro.metadados,
+            leitura_meta=espectro.leitura_meta,
+            colunas_mapeadas=dict(espectro.colunas_mapeadas),
+            sinal_zim_invertido=espectro.sinal_zim_invertido,
+            avisos=list(espectro.avisos),
+        )
+    else:
+        df_uso = df
+        esp_uso = espectro
+
+    idx_pk = int(df_uso["minus_Z_imag"].idxmax())
+    metricas_esp = {
+        "Z_real_alta_freq": float(df_uso["Z_real"].iloc[0]),
+        "Z_real_max": float(df_uso["Z_real"].max()),
+        "minus_Z_imag_pico": float(df_uso.loc[idx_pk, "minus_Z_imag"]),
+        "f_pico": float(df_uso.loc[idx_pk, "Freq"]),
+    }
+
+    kk_dict, aj_dict, err_aj = _executar_kk_e_eec_cached(
+        tuple(float(x) for x in df_uso["Freq"].to_numpy(dtype=float)),
+        tuple(float(x) for x in df_uso["Z_real"].to_numpy(dtype=float)),
+        tuple(float(x) for x in df_uso["Z_imag"].to_numpy(dtype=float)),
+        modelo=modelo,
+        tolerancia_kk_pct=float(tolerancia_kk_pct),
+        modo_peso=modo_peso,
+        incluir_indutancia_kk=incluir_indutancia_kk,
+        incluir_capacitancia_kk=incluir_capacitancia_kk,
+    )
+
+    kk = ResultadoKK(**kk_dict)
+    ajuste = ResultadoAjusteEEC(**aj_dict) if aj_dict is not None else None
+    avisos = list(esp_uso.avisos) + list(kk.avisos)
+    if ajuste is not None:
+        avisos.extend(ajuste.avisos)
+    elif err_aj:
+        avisos.append(f"Ajuste EEC ({modelo}) falhou: {err_aj}")
+
+    return AnaliseEspectroEIS(
+        espectro=esp_uso,
+        kk=kk,
+        ajuste=ajuste,
+        metricas_espectrais=metricas_esp,
+        avisos=avisos,
+    )
+
+
+def _fmt_sci_seguro(v: Any) -> str:
+    if v is None or pd.isna(v):
+        return "—"
+    try:
+        fv = float(v)
+    except (TypeError, ValueError):
+        return "—"
+    return f"{fv:.3e}" if np.isfinite(fv) else "—"
+
+
+def _fmt_num_seguro(v: Any, casas: int, usar_virgula: bool) -> str:
+    if v is None or pd.isna(v):
+        return "—"
+    try:
+        fv = float(v)
+    except (TypeError, ValueError):
+        return "—"
+    return fmt_num(fv, casas, usar_virgula)
+
+
+def _formatar_resumo_tabela(df_raw: pd.DataFrame, usar_virgula: bool) -> pd.DataFrame:
+    """Cria visão legível da tabela consolidada respeitando separador decimal de exibição."""
+    if df_raw.empty:
+        return df_raw
+
+    def _col(nome: str, padrao: Any = np.nan) -> pd.Series:
+        return df_raw[nome] if nome in df_raw.columns else pd.Series([padrao] * len(df_raw), index=df_raw.index)
+
+    out = pd.DataFrame()
+    out["Amostra"] = _col("Amostra", "")
+    out["Condição"] = _col("Condicao", "")
+    out["Tensão/Ampl."] = _col("Tensao_Amplitude", "")
+    out["KK Válido"] = _col("KK_valido", False).map(lambda v: "✅ Sim" if bool(v) else "⚠️ Não")
+    out["KK RMS (%)"] = _col("KK_RMS_total_pct").map(lambda v: _fmt_num_seguro(v, 2, usar_virgula))
+    out["Pts > Tol."] = _col("KK_n_fora", 0)
+    out["Modelo EEC"] = _col("Modelo_EEC", "—")
+    out["Convergiu"] = _col("Convergiu", False).map(lambda v: "✅" if bool(v) else "❌")
+    out["R_s (Ω)"] = _col("R_s_Ohm").map(lambda v: _fmt_num_seguro(v, 2, usar_virgula))
+    out["R_1 (Ω)"] = _col("R_1_Ohm").map(lambda v: _fmt_num_seguro(v, 2, usar_virgula))
+    if "Q_1_S_sn" in df_raw.columns and df_raw["Q_1_S_sn"].notna().any():
+        out["Q_1 (S·sⁿ)"] = _col("Q_1_S_sn").map(_fmt_sci_seguro)
+        out["n_1"] = _col("n_1").map(lambda v: _fmt_num_seguro(v, 3, usar_virgula))
+    if "C_1_F" in df_raw.columns and df_raw["C_1_F"].notna().any():
+        out["C_1 (F)"] = _col("C_1_F").map(_fmt_sci_seguro)
+    if "C_eff_HM_1_F" in df_raw.columns and df_raw["C_eff_HM_1_F"].notna().any():
+        out["C_eff HM 1 (F)"] = _col("C_eff_HM_1_F").map(_fmt_sci_seguro)
+    if "f_c_1_Hz" in df_raw.columns and df_raw["f_c_1_Hz"].notna().any():
+        out["f_c1 (Hz)"] = _col("f_c_1_Hz").map(_fmt_sci_seguro)
+    if "R_2_Ohm" in df_raw.columns and df_raw["R_2_Ohm"].notna().any():
+        out["R_2 (Ω)"] = _col("R_2_Ohm").map(lambda v: _fmt_num_seguro(v, 2, usar_virgula))
+        out["Q_2 (S·sⁿ)"] = _col("Q_2_S_sn").map(_fmt_sci_seguro)
+        out["n_2"] = _col("n_2").map(lambda v: _fmt_num_seguro(v, 3, usar_virgula))
+        out["f_c2 (Hz)"] = _col("f_c_2_Hz").map(_fmt_sci_seguro)
+    out["χ² red."] = _col("Chi2_red").map(_fmt_sci_seguro)
+    out["RMS Fit (%)"] = _col("Erro_RMS_fit_pct").map(lambda v: _fmt_num_seguro(v, 2, usar_virgula))
+    return out
+
+
+def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
+    usar_virgula = bool(cfg_plot.get("usar_virgula", True))
+
+    cabecalho_secao(
+        "Análise Quantitativa de EIS — Kramers-Kronig & Ajuste de Circuito Equivalente (EEC)",
+        "Carregue arquivos CSV/tabulares de impedância. O módulo normaliza colunas e sinal de -Z'', "
+        "valida consistência causal via circuito Voigt (Linear KK), ajusta circuitos equivalentes via CNLS "
+        "e gera gráficos separados por amostra no padrão OriginPro.",
+        icone="🔬",
+    )
+
+    entrada = painel_entrada(
+        _KEY,
+        "Carregar arquivos EIS (.csv, .txt, .dat, .z) — múltiplos arquivos",
+        tipos=("csv", "txt", "dat", "z"),
+        multiplos=True,
+        key_uploader=chave(_KEY, "uploader"),
+    )
+    if entrada.vazia:
+        msg_sem_dados("Carregue um ou mais espectros EIS (.csv) acima para iniciar a análise quantitativa.")
+        return
+
+    with st.expander("⚙️ Configuração da Leitura, Kramers-Kronig, Circuito Equivalente e Gráficos", expanded=True):
+        c1, c2, c3 = st.columns([1.6, 1.1, 1.1])
+        modelo_eec = c1.selectbox(
+            "Topologia de Circuito Equivalente (EEC)",
+            options=list(MODELOS_EEC.keys()),
+            index=1,
+            format_func=lambda k: MODELOS_EEC[k]["rotulo"],
+            key=chave(_KEY, "modelo_eec"),
+        )
+        modo_peso = c2.selectbox(
+            "Ponderação do ajuste (CNLS)",
+            options=list(MODOS_PESO_EEC),
+            index=0,
+            format_func=lambda k: ROTULOS_PESO_EEC[k],
+            key=chave(_KEY, "modo_peso"),
+        )
+        sinal_opcoes = {
+            "auto": "Automático (mantém -Z'' > 0)",
+            "inverter": "Inverter sinal de Z''",
+            "manter": "Manter sinal bruto de Z''",
+        }
+        sinal_sel = c3.selectbox(
+            "Convenção de Z''",
+            options=list(sinal_opcoes.keys()),
+            index=0,
+            format_func=lambda k: sinal_opcoes[k],
+            key=chave(_KEY, "sinal_zim"),
+        )
+        flag_zim = {"auto": None, "inverter": True, "manter": False}[sinal_sel]
+
+        k1, k2, k3, k4 = st.columns(4)
+        tolerancia_kk = float(
+            k1.number_input(
+                "Tolerância KK (%)",
+                min_value=0.1,
+                max_value=25.0,
+                value=2.0,
+                step=0.5,
+                format="%.1f",
+                key=chave(_KEY, "tol_kk"),
+            )
+        )
+        incluir_ind_kk = bool(
+            k2.checkbox("Termo L em série no KK", value=True, key=chave(_KEY, "kk_ind"))
+        )
+        incluir_cap_kk = bool(
+            k3.checkbox("Termo 1/(jωC) em série no KK", value=True, key=chave(_KEY, "kk_cap"))
+        )
+        restringir_freq = bool(
+            k4.checkbox("Restringir faixa log₁₀(f)", value=False, key=chave(_KEY, "usar_faixa_f"))
+        )
+
+        faixa_log_f: Optional[Tuple[float, float]] = None
+        if restringir_freq:
+            f_col1, f_col2 = st.columns(2)
+            f_lo = float(f_col1.number_input("log₁₀(f) mínimo", value=-2.0, step=0.2, key=chave(_KEY, "f_min")))
+            f_hi = float(f_col2.number_input("log₁₀(f) máximo", value=6.0, step=0.2, key=chave(_KEY, "f_max")))
+            if f_hi <= f_lo:
+                msg_aviso("Faixa log₁₀(f) inválida: o máximo deve ser maior que o mínimo.")
+                return
+            faixa_log_f = (f_lo, f_hi)
+
+        g1, g2, g3, g4 = st.columns(4)
+        aspecto_1_1 = bool(g1.checkbox("Nyquist aspect ratio 1:1", value=True, key=chave(_KEY, "aspect_1_1")))
+        unificar_limites = bool(
+            g2.checkbox("Unificar limites entre amostras (Nyquist)", value=False, key=chave(_KEY, "unif_lim"))
+        )
+        mostrar_ajuste_plots = bool(
+            g3.checkbox("Sobrepor curva ajustada", value=True, key=chave(_KEY, "show_fit"))
+        )
+        notacao_pot = bool(
+            g4.checkbox("Ticks de freq. como 10ⁿ (Bode)", value=True, key=chave(_KEY, "not_pot"))
+        )
+
+        p1, p2 = st.columns([1.4, 1.0])
+        preset_id = p1.selectbox(
+            "Preset de Visualização e Exportação",
+            options=list(PRESETS_VISUALIZACAO.keys()),
+            index=0,
+            format_func=lambda k: PRESETS_VISUALIZACAO[k].nome,
+            help=PRESETS_VISUALIZACAO[st.session_state.get(chave(_KEY, "preset_vis"), "sidebar_global")].descricao
+            if st.session_state.get(chave(_KEY, "preset_vis"), "sidebar_global") in PRESETS_VISUALIZACAO
+            else "",
+            key=chave(_KEY, "preset_vis"),
+        )
+        opcoes_paleta = ["_preset_"] + list(PALETAS_CORES.keys())
+        pal_sel = p2.selectbox(
+            "Paleta de Cores (Daltonismo / Contraste)",
+            options=opcoes_paleta,
+            index=0,
+            format_func=lambda k: "Automática do Preset" if k == "_preset_" else ROTULOS_PALETAS[k],
+            key=chave(_KEY, "preset_pal"),
+        )
+        pal_override = None if pal_sel == "_preset_" else pal_sel
+        cfg_efetivo = aplicar_preset_cfg(cfg_plot, preset_id, palette_override=pal_override)
+        usar_virgula = bool(cfg_efetivo.get("usar_virgula", True))
+
+    # Leitura isolada por arquivo
+    espectros: List[EspectroEIS] = []
+    diag_mostrado = False
+    for arq in entrada.arquivos:
+        try:
+            esp = ler_csv_eis(
+                arq.getvalue(),
+                nome_arquivo=arq.name,
+                opcoes=entrada.opcoes,
+                inverter_sinal_zim=flag_zim,
+            )
+            espectros.append(esp)
+            if not diag_mostrado and entrada.slot_diag is not None:
+                exibir_diagnostico_leitura(entrada.slot_diag, esp.leitura_meta, arq.name)
+                diag_mostrado = True
+        except Exception as exc:  # noqa: BLE001
+            msg_erro_leitura(arq.name, exc, contexto="espectro EIS")
+
+    if not espectros:
+        return
+
+    # Edição de metadados inferidos (amostra, condição/gás, tensão/amplitude)
+    with st.expander("🏷️ Metadados Inferidos (editáveis por arquivo)", expanded=True):
+        st.caption(
+            "Os gráficos de Nyquist agrupam automaticamente por **Amostra**, sobrepondo apenas as "
+            "**Condições** daquela amostra. Edite os campos abaixo se o nome do arquivo não seguir o padrão."
+        )
+        df_meta_in = pd.DataFrame(
+            [
+                {
+                    "Ativo": True,
+                    "Arquivo": e.metadados.arquivo,
+                    "Amostra": e.metadados.amostra,
+                    "Condição / Gás": e.metadados.condicao,
+                    "Tensão / Amplitude": e.metadados.tensao_amplitude,
+                    "Pontos": int(len(e.df)),
+                    "Colunas mapeadas": (
+                        f"f={e.colunas_mapeadas.get('Freq')}, "
+                        f"Z'={e.colunas_mapeadas.get('Z_real') or e.colunas_mapeadas.get('Z_mod')}, "
+                        f"Z''={e.colunas_mapeadas.get('Z_imag') or e.colunas_mapeadas.get('Phase')}"
+                    ),
+                }
+                for e in espectros
+            ]
+        )
+        assin_arqs = "|".join(f"{e.metadados.arquivo}:{len(e.df)}" for e in espectros)
+        chave_ed = hashlib.sha1(assin_arqs.encode("utf-8")).hexdigest()[:10]
+        df_meta_edit = st.data_editor(
+            df_meta_in,
+            key=chave(_KEY, "editor_meta", chave_ed),
+            hide_index=True,
+            use_container_width=True,
+            num_rows="fixed",
+            disabled=["Arquivo", "Pontos", "Colunas mapeadas"],
+            column_config={
+                "Ativo": st.column_config.CheckboxColumn("Ativo", default=True),
+                "Arquivo": st.column_config.TextColumn("Arquivo"),
+                "Amostra": st.column_config.TextColumn("Amostra"),
+                "Condição / Gás": st.column_config.TextColumn("Condição / Gás"),
+                "Tensão / Amplitude": st.column_config.TextColumn("Tensão / Amplitude"),
+                "Pontos": st.column_config.NumberColumn("Pontos", format="%d"),
+                "Colunas mapeadas": st.column_config.TextColumn("Colunas mapeadas"),
+            },
+        )
+
+    espectros_ativos: List[EspectroEIS] = []
+    for idx_e, esp in enumerate(espectros):
+        if idx_e < len(df_meta_edit):
+            row = df_meta_edit.iloc[idx_e]
+            if not bool(row["Ativo"]):
+                continue
+            amostra_ed = str(row["Amostra"] if pd.notna(row["Amostra"]) else "").strip() or esp.metadados.amostra
+            cond_ed = str(row["Condição / Gás"] if pd.notna(row["Condição / Gás"]) else "").strip() or "Padrão"
+            tensao_ed = str(row["Tensão / Amplitude"] if pd.notna(row["Tensão / Amplitude"]) else "").strip()
+            esp.metadados = MetadadosEIS(
+                arquivo=esp.metadados.arquivo,
+                amostra=amostra_ed,
+                condicao=cond_ed,
+                tensao_amplitude=tensao_ed,
+                data_iso=esp.metadados.data_iso,
+            )
+        espectros_ativos.append(esp)
+
+    if not espectros_ativos:
+        msg_aviso("Nenhum espectro marcado como ativo na tabela de metadados.")
+        return
+
+    # Execução KK + EEC com isolamento de falhas
+    analises: List[AnaliseEspectroEIS] = []
+    for esp in espectros_ativos:
+        try:
+            an = _analisar_com_cache(
+                esp,
+                modelo=modelo_eec,
+                tolerancia_kk_pct=tolerancia_kk,
+                modo_peso=modo_peso,
+                faixa_log_f=faixa_log_f,
+                incluir_indutancia_kk=incluir_ind_kk,
+                incluir_capacitancia_kk=incluir_cap_kk,
+            )
+            analises.append(an)
+        except Exception as exc:  # noqa: BLE001
+            msg_erro_leitura(esp.metadados.arquivo, exc, contexto="análise KK/EEC")
+
+    if not analises:
+        return
+
+    # Registro central de resultados (um registro por amostra·condição)
+    for an in analises:
+        meta = an.espectro.metadados
+        nome_reg = f"{meta.amostra} · {meta.condicao}" if meta.condicao and meta.condicao != "Padrão" else meta.amostra
+        coletor.adicionar(
+            nome_reg,
+            metricas_para_registro(an),
+            unidades=UNIDADES_EIS_EEC,
+            meta={
+                "arquivo": meta.arquivo,
+                "amostra": meta.amostra,
+                "condicao": meta.condicao,
+                "tensao_amplitude": meta.tensao_amplitude,
+                "modelo_eec": modelo_eec,
+            },
+            desambiguar=meta.arquivo,
+        )
+
+    # Avisos consolidados (KK fora da tolerância, convergência, Jacobiana singular)
+    avisos_unicos: List[str] = []
+    for an in analises:
+        ident = f"{an.espectro.metadados.amostra} ({an.espectro.metadados.condicao})"
+        for av in an.avisos:
+            avisos_unicos.append(f"**{ident}**: {av}")
+    if avisos_unicos:
+        with st.expander(f"⚠️ Avisos de Validação KK e Ajuste EEC ({len(avisos_unicos)})", expanded=True):
+            for av in avisos_unicos:
+                st.warning(av)
+
+    # Resumo quantitativo e tabela consolidada
+    n_ok_kk = sum(1 for a in analises if a.kk.valido)
+    n_conv = sum(1 for a in analises if a.ajuste is not None and a.ajuste.convergiu)
+    n_amostras = len({a.espectro.metadados.amostra for a in analises})
+    linha_metricas(
+        [
+            ("Espectros analisados", len(analises)),
+            ("Amostras distintas", n_amostras),
+            ("KK dentro da tolerância", f"{n_ok_kk}/{len(analises)}"),
+            ("EEC convergidos", f"{n_conv}/{len(analises)}"),
+        ],
+        usar_virgula=usar_virgula,
+    )
+
+    df_params_raw = tabela_parametros_consolidados(analises)
+    st.markdown("#### 📋 Parâmetros Ajustados (EEC) e Validação Kramers-Kronig")
+    st.dataframe(_formatar_resumo_tabela(df_params_raw, usar_virgula), use_container_width=True, hide_index=True)
+
+    c_dl1, c_dl2 = st.columns(2)
+    with c_dl1:
+        botao_download_csv(
+            df_params_raw,
+            "Parametros_EIS_EEC_KK_Consolidados",
+            cfg_efetivo,
+            chave(_KEY, "dl_params"),
+            label="📊 Baixar Tabela de Parâmetros (.CSV)",
+        )
+    with c_dl2:
+        assin_zip_raw = "|".join(
+            [
+                f"{a.espectro.metadados.arquivo}:{a.espectro.metadados.amostra}:{a.espectro.metadados.condicao}:{a.espectro.metadados.tensao_amplitude}:{len(a.espectro.df)}"
+                for a in analises
+            ]
+            + [
+                modelo_eec,
+                modo_peso,
+                str(tolerancia_kk),
+                str(faixa_log_f),
+                str(incluir_ind_kk),
+                str(incluir_cap_kk),
+                str(aspecto_1_1),
+                str(unificar_limites),
+                str(notacao_pot),
+                str(cfg_efetivo.get("preset_id")),
+                str(cfg_efetivo.get("palette_id")),
+                str(cfg_efetivo.get("export_fmt")),
+                str(cfg_efetivo.get("export_dpi")),
+                str(cfg_efetivo.get("csv_br")),
+                str(cfg_efetivo.get("usar_virgula")),
+                str(cfg_efetivo.get("transparent_bg")),
+            ]
+        )
+        assin_zip = hashlib.sha1(assin_zip_raw.encode("utf-8")).hexdigest()[:12]
+        cache_zip = st.session_state.get("eisq_zip_cache")
+        if cache_zip and cache_zip[0] != assin_zip:
+            st.session_state.pop("eisq_zip_cache", None)
+            cache_zip = None
+
+        if st.button("📦 Gerar Pacote Consolidado (.ZIP)", key=chave(_KEY, "btn_zip"), use_container_width=True):
+            try:
+                pacote_bytes = exportar_pacote_zip_eis(
+                    analises,
+                    cfg_efetivo,
+                    aspecto_1_1=aspecto_1_1,
+                    unificar_limites_nyquist=unificar_limites,
+                    notacao_potencia_freq=notacao_pot,
+                )
+                st.session_state["eisq_zip_cache"] = (
+                    assin_zip,
+                    pacote_bytes,
+                    "Pacote_EIS_Quantitativo.zip",
+                )
+                cache_zip = st.session_state["eisq_zip_cache"]
+            except Exception as exc:  # noqa: BLE001
+                msg_aviso(f"Não foi possível montar o pacote .zip: {type(exc).__name__}: {exc}")
+
+        if cache_zip:
+            st.download_button(
+                "📥 Baixar Pacote Completo EIS (.ZIP — CSVs + Figuras)",
+                data=cache_zip[1],
+                file_name=cache_zip[2],
+                mime="application/zip",
+                key=chave(_KEY, "dl_zip"),
+                use_container_width=True,
+            )
+
+    # Visualizações em abas dedicadas
+    tab_nyq, tab_bode, tab_res = st.tabs(
+        ["📈 Nyquist por Amostra", "📉 Bode Comparativo", "🧪 Resíduos KK & Ajuste"]
+    )
+
+    with tab_nyq:
+        figs_nyq = gerar_figuras_nyquist_por_amostra(
+            analises,
+            cfg_efetivo,
+            aspecto_1_1=aspecto_1_1,
+            unificar_limites=unificar_limites,
+            mostrar_ajuste=mostrar_ajuste_plots,
+        )
+        for idx_am, (amostra_nome, fig_nyq) in enumerate(figs_nyq.items()):
+            st.markdown(f"**Amostra: `{amostra_nome}`**")
+            st.pyplot(fig_nyq)
+            botao_download_figura(
+                fig_nyq,
+                f"Nyquist_{amostra_nome}",
+                cfg_efetivo,
+                chave(_KEY, "nyq", idx_am),
+            )
+            plt.close(fig_nyq)
+
+    with tab_bode:
+        rotulos_bode = [
+            f"{a.espectro.metadados.amostra} — {a.espectro.metadados.condicao} [{a.espectro.metadados.arquivo}]"
+            for a in analises
+        ]
+        sel_bode = st.multiselect(
+            "Selecionar amostras/condições para comparar no Bode",
+            options=list(range(len(analises))),
+            default=list(range(len(analises))),
+            format_func=lambda idx: rotulos_bode[idx],
+            key=chave(_KEY, "bode_sel"),
+        )
+        if not sel_bode:
+            msg_aviso("Selecione ao menos um espectro para gerar o diagrama de Bode.")
+        else:
+            fig_bode = plotar_bode_comparativo(
+                [analises[i] for i in sel_bode],
+                cfg_efetivo,
+                mostrar_ajuste=mostrar_ajuste_plots,
+                notacao_potencia_freq=notacao_pot,
+            )
+            st.pyplot(fig_bode)
+            botao_download_figura(fig_bode, "Bode_Comparativo_EIS", cfg_efetivo, chave(_KEY, "bode_fig"))
+            plt.close(fig_bode)
+
+    with tab_res:
+        rotulos_res = [
+            f"{a.espectro.metadados.amostra} — {a.espectro.metadados.condicao} [{a.espectro.metadados.arquivo}]"
+            for a in analises
+        ]
+        idx_res = st.selectbox(
+            "Selecionar espectro para diagnóstico de resíduos",
+            options=list(range(len(analises))),
+            format_func=lambda idx: rotulos_res[idx],
+            key=chave(_KEY, "res_sel"),
+        )
+        an_sel = analises[idx_res]
+        opcoes_modo = ["ambos", "kk", "ajuste"] if an_sel.ajuste is not None else ["kk"]
+        rot_modo = {"ambos": "KK + Ajuste EEC", "kk": "Somente Kramers-Kronig", "ajuste": "Somente Ajuste EEC"}
+        modo_res = st.radio(
+            "Resíduos exibidos",
+            options=opcoes_modo,
+            horizontal=True,
+            format_func=lambda m: rot_modo[m],
+            key=chave(_KEY, "res_modo"),
+        )
+        fig_res = plotar_residuos_kk_ajuste(
+            an_sel,
+            cfg_efetivo,
+            modo=modo_res,
+            notacao_potencia_freq=notacao_pot,
+        )
+        st.pyplot(fig_res)
+        botao_download_figura(
+            fig_res,
+            f"Residuos_{an_sel.espectro.metadados.amostra}_{an_sel.espectro.metadados.condicao}",
+            cfg_efetivo,
+            chave(_KEY, "res_fig", idx_res),
+        )
+        plt.close(fig_res)
+
+        if an_sel.kk.n_pontos_fora > 0:
+            st.markdown(f"**Pontos fora da tolerância KK (±{an_sel.kk.tolerancia_pct:g}%):**")
+            df_pts_fora = pd.DataFrame(
+                {
+                    "Freq (Hz)": an_sel.kk.freq[an_sel.kk.mascara_fora_tolerancia],
+                    "ΔRe (%)": an_sel.kk.residuo_re_pct[an_sel.kk.mascara_fora_tolerancia],
+                    "ΔIm (%)": an_sel.kk.residuo_im_pct[an_sel.kk.mascara_fora_tolerancia],
+                }
+            )
+            st.dataframe(df_pts_fora, use_container_width=True, hide_index=True)
+
+
+def render(cfg_plot: dict) -> None:
+    """Ponto de entrada do app.py: executa dentro da sessão do registro central de resultados."""
+    with sessao_resultados(registro_central.TEC_EIS_EEC, _ORIGEM_REGISTRO, cfg_plot, "eisq_reg") as coletor:
+        _render_corpo(cfg_plot, coletor)

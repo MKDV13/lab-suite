@@ -33,6 +33,20 @@ import numpy as np
 import pandas as pd
 
 from core import resultados as registro_central
+from core.eis_core import (
+    MODELOS_EEC,
+    MODOS_PESO_EEC,
+    UNIDADES_EIS_EEC,
+    AnaliseEspectroEIS,
+    EspectroEIS,
+    MetadadosEIS,
+    analisar_espectro_eis,
+    ler_csv_eis,
+    metricas_para_registro,
+    plotar_bode_comparativo,
+    plotar_nyquist_por_amostra,
+    plotar_residuos_kk_ajuste,
+)
 from core.lote import ArquivoParseado, SaidaLote, SubResultado, TecnicaLote
 from core.parsers import (
     OpcoesParser,
@@ -42,6 +56,7 @@ from core.parsers import (
     extrair_solartron_eis,
 )
 from core.plotting import aplicar_estilo_origin, formatar_eixo_freq_bode
+from core.presets_export import PALETAS_CORES, cor_da_paleta, estilo_serie_cfg
 from core.ui import legenda_origin, nova_figura_origin
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -53,17 +68,7 @@ ADDON_EIS = "addon_03_solartron_eis"
 ADDON_ZVIEW = "addon_04_zview_predictor"
 ADDON_UVVIS = "addon_05_cary_uvvis"
 
-PALETA_CONJUNTA = (
-    "#000000",
-    "#1F618D",
-    "#E60000",
-    "#1E8449",
-    "#8E44AD",
-    "#D68910",
-    "#117864",
-    "#C0392B",
-    "#2E86C1",
-)
+PALETA_CONJUNTA = PALETAS_CORES["origin_classico"]
 
 MARCADORES_CONJUNTA = ("o", "s", "^", "D", "v", "P", "X", "<", ">")
 
@@ -110,8 +115,8 @@ def _simbolo_addon(stem: str, nome: str) -> Any:
 # ==============================================================================
 # UTILITÁRIOS COMUNS
 # ==============================================================================
-def _cor(idx: int) -> str:
-    return PALETA_CONJUNTA[idx % len(PALETA_CONJUNTA)]
+def _cor(idx: int, cfg_plot: Optional[dict] = None) -> str:
+    return cor_da_paleta(idx, cfg_plot)
 
 
 def _marcador(idx: int) -> str:
@@ -296,19 +301,20 @@ def _iv_figura_grupo(
     fig, ax = nova_figura_origin(cfg_plot, "Voltagem, V (V)", "Corrente, I (µA)", labelpad=7)
     ax.axhline(0, color="black", linewidth=0.85, zorder=1)
     ax.axvline(0, color="black", linewidth=0.85, zorder=1)
+    lw, ms = estilo_serie_cfg(cfg_plot)
     for idx, (amostra, sub) in enumerate(series):
-        cor = _cor(idx)
+        cor = _cor(idx, cfg_plot)
         mk = _marcador(idx)
         rot = _rotulo_serie(amostra, sub, idx, rotulos_custom)
         v = sub.dados["v_grid"]
         if "media" in sub.dados:
             i_med, _ = sub.dados["media"]
-            ax.plot(v, i_med * 1e6, f"{mk}-", color=cor, markersize=3.5, linewidth=1.3, label=rot, zorder=3)
+            ax.plot(v, i_med * 1e6, f"{mk}-", color=cor, markersize=max(3.0, ms - 0.8), linewidth=max(1.0, lw * 0.9), label=rot, zorder=3)
         else:
             for ramo_chave, ramo_tag, estilo_mk in (("ida", "Ida", f"{mk}-"), ("volta", "Volta", f"{mk}--")):
                 if ramo_chave in sub.dados:
                     i_r, _ = sub.dados[ramo_chave]
-                    ax.plot(v, i_r * 1e6, estilo_mk, color=cor, markersize=3.3, linewidth=1.3, label=f"{rot} ({ramo_tag})", zorder=3)
+                    ax.plot(v, i_r * 1e6, estilo_mk, color=cor, markersize=max(3.0, ms - 1.0), linewidth=max(1.0, lw * 0.9), label=f"{rot} ({ramo_tag})", zorder=3)
     _aplicar_titulo_se_houver(ax, titulo_custom, cfg_plot)
     legenda_origin(ax, cfg_plot, loc="lower right")
     fig.tight_layout()
@@ -539,6 +545,7 @@ def _it_figura_grupo(
     todos_y = []
     t_mins = []
     t_maxs = []
+    lw, _ms = estilo_serie_cfg(cfg_plot)
     for idx, (amostra, sub) in enumerate(series):
         d = sub.dados
         y_ua = d["i"] * 1e6
@@ -549,8 +556,8 @@ def _it_figura_grupo(
             d["t"],
             y_ua,
             "-",
-            color=_cor(idx),
-            linewidth=1.4,
+            color=_cor(idx, cfg_plot),
+            linewidth=max(1.0, lw * 0.95),
             label=_rotulo_serie(amostra, sub, idx, rotulos_custom),
             zorder=3,
         )
@@ -670,6 +677,7 @@ def _eis_figura_grupo(
     titulo_custom: Optional[str] = None,
 ) -> Any:
     """Plota várias curvas EIS (Nyquist ou Bode) no mesmo gráfico com legenda e estética Origin do add-on 03."""
+    lw, ms = estilo_serie_cfg(cfg_plot)
     if id_saida == "nyquist":
         fig, ax = nova_figura_origin(cfg_plot, "Z' (Ω)", "-Z'' (Ω)", labelpad=7)
         for idx, (amostra, sub) in enumerate(series):
@@ -678,9 +686,9 @@ def _eis_figura_grupo(
                 df["Z_real"],
                 df["minus_Z_imag"],
                 f"{_marcador(idx)}-",
-                color=_cor(idx),
-                markersize=4.0,
-                linewidth=1.3,
+                color=_cor(idx, cfg_plot),
+                markersize=max(3.2, ms - 0.4),
+                linewidth=max(1.0, lw * 0.9),
                 label=_rotulo_serie(amostra, sub, idx, rotulos_custom),
                 zorder=3,
             )
@@ -699,11 +707,11 @@ def _eis_figura_grupo(
     )
     for idx, (amostra, sub) in enumerate(series):
         df = sub.dados["df"]
-        cor = _cor(idx)
+        cor = _cor(idx, cfg_plot)
         mk = _marcador(idx)
         rot = _rotulo_serie(amostra, sub, idx, rotulos_custom)
-        ax1.plot(df["Freq"], df["Z_mod"], f"{mk}-", color=cor, markersize=3.5, linewidth=1.2, label=rot)
-        ax2.plot(df["Freq"], -df["Phase_deg"], f"{mk}-", color=cor, markersize=3.5, linewidth=1.2, label=rot)
+        ax1.plot(df["Freq"], df["Z_mod"], f"{mk}-", color=cor, markersize=max(3.0, ms - 0.8), linewidth=max(1.0, lw * 0.85), label=rot)
+        ax2.plot(df["Freq"], -df["Phase_deg"], f"{mk}-", color=cor, markersize=max(3.0, ms - 0.8), linewidth=max(1.0, lw * 0.85), label=rot)
     ax1.set_yscale("log")
     ax1.set_ylabel("|Z| (Ω)", fontsize=int(cfg_plot.get("font_labels", 12)))
     ax2.set_ylabel("-Fase (°)", fontsize=int(cfg_plot.get("font_labels", 12)))
@@ -810,15 +818,16 @@ def _zv_figura_grupo(
 ) -> Any:
     if id_saida == "esquema":
         return _zv_figura(series[0][1], id_saida, cfg_plot)
+    lw, ms = estilo_serie_cfg(cfg_plot)
     fig, ax = nova_figura_origin(cfg_plot, "Z' (Ω)", "-Z'' (Ω)", labelpad=7)
     for idx, (amostra, sub) in enumerate(series):
         df = sub.dados["df"]
         melhor = sub.dados["melhor"]
-        cor = _cor(idx)
+        cor = _cor(idx, cfg_plot)
         mk = _marcador(idx)
         rot = _rotulo_serie(amostra, sub, idx, rotulos_custom)
-        ax.plot(df["Z_real"], df["minus_Z_imag"], mk, color=cor, markersize=4.0, label=f"{rot} ({melhor.codigo_zview})", zorder=3)
-        ax.plot(melhor.z_calc_real, -melhor.z_calc_imag, "-", color=cor, linewidth=1.6, zorder=4)
+        ax.plot(df["Z_real"], df["minus_Z_imag"], mk, color=cor, markersize=max(3.2, ms - 0.4), label=f"{rot} ({melhor.codigo_zview})", zorder=3)
+        ax.plot(melhor.z_calc_real, -melhor.z_calc_imag, "-", color=cor, linewidth=max(1.1, lw), zorder=4)
     ax.set_aspect("equal", adjustable="datalim")
     _aplicar_titulo_se_houver(ax, titulo_custom, cfg_plot)
     legenda_origin(ax, cfg_plot, loc="best")
@@ -1025,6 +1034,7 @@ def _uv_figura_grupo(
     rotulos_custom: Optional[Dict[str, str]] = None,
     titulo_custom: Optional[str] = None,
 ) -> Any:
+    lw, _ms = estilo_serie_cfg(cfg_plot)
     if id_saida == "tauc":
         fig, ax = nova_figura_origin(cfg_plot, r"Energia do Fóton, $h\nu$ (eV)", "Tauc (u.a.)")
         for idx, (amostra, sub) in enumerate(series):
@@ -1033,8 +1043,8 @@ def _uv_figura_grupo(
                 d["e_tauc"],
                 d["y_tauc"],
                 "-",
-                color=_cor(idx),
-                linewidth=1.8,
+                color=_cor(idx, cfg_plot),
+                linewidth=max(1.2, lw * 1.1),
                 label=_rotulo_serie(amostra, sub, idx, rotulos_custom),
             )
         ax.set_xlim(1.45, 3.2)
@@ -1050,8 +1060,8 @@ def _uv_figura_grupo(
             d["wl"],
             d["abs"],
             "-",
-            color=_cor(idx),
-            linewidth=1.8,
+            color=_cor(idx, cfg_plot),
+            linewidth=max(1.2, lw * 1.1),
             label=_rotulo_serie(amostra, sub, idx, rotulos_custom),
         )
     ax.axvline(prim_d["wl_00"], color="#E60000", linestyle=":", linewidth=1.0)
@@ -1063,12 +1073,219 @@ def _uv_figura_grupo(
 
 
 # ==============================================================================
+# EIS QUANTITATIVO (EEC & KRAMERS-KRONIG) — núcleo em core/eis_core.py
+# ==============================================================================
+EIS_EEC_PARAMETROS: Dict[str, Any] = {
+    "modelo": "randles_cpe",
+    "tolerancia_kk_pct": 2.0,
+    "modo_peso": "modulus",
+    "inverter_sinal_zim": None,
+    "faixa_log_f": None,
+    "aspecto_1_1": True,
+    "incluir_indutancia_kk": True,
+    "incluir_capacitancia_kk": True,
+}
+
+
+def _eis_eec_parsear(conteudo: bytes, nome: str, opcoes: OpcoesParser, params: Dict[str, Any]) -> EspectroEIS:
+    return ler_csv_eis(
+        conteudo,
+        nome_arquivo=nome,
+        opcoes=opcoes,
+        inverter_sinal_zim=params.get("inverter_sinal_zim"),
+    )
+
+
+def _eis_eec_calcular(grupo: List[ArquivoParseado], params: Dict[str, Any]) -> List[SubResultado]:
+    modelo = str(params.get("modelo", "randles_cpe"))
+    if modelo not in MODELOS_EEC:
+        raise ValueError(f"Modelo EEC desconhecido: '{modelo}'.")
+    modo_peso = str(params.get("modo_peso", "modulus"))
+    if modo_peso not in MODOS_PESO_EEC:
+        raise ValueError(f"Modo de peso desconhecido: '{modo_peso}'.")
+
+    tol_kk = float(params.get("tolerancia_kk_pct", 2.0))
+    faixa_raw = params.get("faixa_log_f")
+    faixa = (float(faixa_raw[0]), float(faixa_raw[1])) if faixa_raw else None
+    ind_kk = bool(params.get("incluir_indutancia_kk", True))
+    cap_kk = bool(params.get("incluir_capacitancia_kk", True))
+    aspecto_1_1 = bool(params.get("aspecto_1_1", True))
+
+    analises_ok: List[AnaliseEspectroEIS] = []
+    erros_arq: List[str] = []
+    for arq in grupo:
+        esp = arq.dados
+        try:
+            an = analisar_espectro_eis(
+                esp,
+                modelo=modelo,
+                tolerancia_kk_pct=tol_kk,
+                modo_peso=modo_peso,
+                faixa_log_f=faixa,
+                incluir_indutancia_kk=ind_kk,
+                incluir_capacitancia_kk=cap_kk,
+            )
+            analises_ok.append(an)
+        except Exception as exc:  # noqa: BLE001 - isolamento por arquivo dentro do grupo
+            erros_arq.append(f"{arq.nome}: {type(exc).__name__}: {exc}")
+
+    if not analises_ok:
+        raise ValueError(" | ".join(erros_arq) or "Nenhum espectro EIS pôde ser analisado.")
+
+    conds = [a.espectro.metadados.condicao.strip() or "Padrão" for a in analises_ok]
+    vistos_cond: Dict[str, int] = {}
+    subs: List[SubResultado] = []
+
+    for idx_a, (an, cond) in enumerate(zip(analises_ok, conds)):
+        if len(analises_ok) == 1:
+            sufixo = ""
+        else:
+            cand = cond
+            if conds.count(cond) > 1:
+                cand = f"{cond} [{an.espectro.metadados.arquivo}]"
+            vistos_cond[cand] = vistos_cond.get(cand, 0) + 1
+            sufixo = cand if vistos_cond[cand] == 1 else f"{cand} ({vistos_cond[cand]})"
+
+        avisos = list(an.avisos)
+        if idx_a == 0 and erros_arq:
+            avisos.extend(f"Falha isolada em arquivo do grupo: {e}" for e in erros_arq)
+
+        meta = {
+            "arquivo": an.espectro.metadados.arquivo,
+            "condicao": an.espectro.metadados.condicao,
+            "tensao_amplitude": an.espectro.metadados.tensao_amplitude,
+            "modelo_eec": modelo,
+            "tolerancia_kk_pct": tol_kk,
+            "modo_peso": modo_peso,
+            "f_min_Hz": float(an.espectro.df["Freq"].min()),
+            "f_max_Hz": float(an.espectro.df["Freq"].max()),
+            "n_pontos": int(len(an.espectro.df)),
+        }
+        subs.append(
+            SubResultado(
+                sufixo=sufixo,
+                metricas=metricas_para_registro(an),
+                unidades=dict(UNIDADES_EIS_EEC),
+                meta=meta,
+                dados={
+                    "analise": an,
+                    "analises_amostra": analises_ok,
+                    "aspecto_1_1": aspecto_1_1,
+                },
+                avisos=avisos,
+            )
+        )
+    return subs
+
+
+def _clonar_analise_com_rotulo(
+    an: AnaliseEspectroEIS,
+    amostra: str,
+    condicao: Optional[str] = None,
+) -> AnaliseEspectroEIS:
+    meta_orig = an.espectro.metadados
+    nova_meta = MetadadosEIS(
+        arquivo=meta_orig.arquivo,
+        amostra=amostra,
+        condicao=condicao if condicao is not None else meta_orig.condicao,
+        tensao_amplitude=meta_orig.tensao_amplitude,
+        data_iso=meta_orig.data_iso,
+    )
+    novo_esp = EspectroEIS(
+        df=an.espectro.df,
+        metadados=nova_meta,
+        leitura_meta=an.espectro.leitura_meta,
+        colunas_mapeadas=an.espectro.colunas_mapeadas,
+        sinal_zim_invertido=an.espectro.sinal_zim_invertido,
+        avisos=an.espectro.avisos,
+    )
+    return AnaliseEspectroEIS(
+        espectro=novo_esp,
+        kk=an.kk,
+        ajuste=an.ajuste,
+        metricas_espectrais=an.metricas_espectrais,
+        avisos=an.avisos,
+    )
+
+
+def _eis_eec_figura(sub: SubResultado, id_saida: str, cfg_plot: dict) -> Any:
+    an: AnaliseEspectroEIS = sub.dados["analise"]
+    aspecto_1_1 = bool(sub.dados.get("aspecto_1_1", True))
+    if id_saida == "nyquist_eec":
+        analises_amostra = sub.dados.get("analises_amostra") or [an]
+        am = analises_amostra[0].espectro.metadados.amostra
+        return plotar_nyquist_por_amostra(am, analises_amostra, cfg_plot, aspecto_1_1=aspecto_1_1)
+    if id_saida == "bode_eec":
+        return plotar_bode_comparativo([an], cfg_plot)
+    return plotar_residuos_kk_ajuste(an, cfg_plot, modo="ambos" if an.ajuste is not None else "kk")
+
+
+def _eis_eec_figura_grupo(
+    series: Sequence[Tuple[str, SubResultado]],
+    id_saida: str,
+    cfg_plot: dict,
+    *,
+    rotulos_custom: Optional[Dict[str, str]] = None,
+    titulo_custom: Optional[str] = None,
+) -> Any:
+    analises_grupo: List[AnaliseEspectroEIS] = []
+    for idx, (amostra, sub) in enumerate(series):
+        an: AnaliseEspectroEIS = sub.dados["analise"]
+        rot = _rotulo_serie(amostra, sub, idx, rotulos_custom)
+        cond_orig = an.espectro.metadados.condicao
+        if rotulos_custom and amostra in rotulos_custom and str(rotulos_custom[amostra]).strip():
+            am_nome = str(rotulos_custom[amostra]).strip()
+            analises_grupo.append(_clonar_analise_com_rotulo(an, am_nome, cond_orig))
+        elif sub.sufixo:
+            analises_grupo.append(_clonar_analise_com_rotulo(an, amostra, sub.sufixo))
+        else:
+            analises_grupo.append(_clonar_analise_com_rotulo(an, rot, cond_orig))
+
+    aspecto_1_1 = bool(series[0][1].dados.get("aspecto_1_1", True))
+    if id_saida == "nyquist_eec":
+        amostras_dist = {a.espectro.metadados.amostra for a in analises_grupo}
+        if len(amostras_dist) == 1:
+            am_unica = next(iter(amostras_dist))
+            return plotar_nyquist_por_amostra(
+                am_unica,
+                analises_grupo,
+                cfg_plot,
+                aspecto_1_1=aspecto_1_1,
+                titulo=titulo_custom,
+            )
+        clones_rot = [
+            _clonar_analise_com_rotulo(
+                a,
+                "Comparativo",
+                f"{a.espectro.metadados.amostra} — {a.espectro.metadados.condicao}",
+            )
+            for a in analises_grupo
+        ]
+        return plotar_nyquist_por_amostra(
+            "Comparativo",
+            clones_rot,
+            cfg_plot,
+            aspecto_1_1=aspecto_1_1,
+            titulo=titulo_custom or "Nyquist — Grupo",
+        )
+    if id_saida == "bode_eec":
+        return plotar_bode_comparativo(analises_grupo, cfg_plot, titulo=titulo_custom)
+    return plotar_residuos_kk_ajuste(
+        analises_grupo[0],
+        cfg_plot,
+        modo="ambos" if analises_grupo[0].ajuste is not None else "kk",
+        titulo=titulo_custom,
+    )
+
+
+# ==============================================================================
 # REGISTRO DAS TÉCNICAS DISPONÍVEIS NO LOTE
 # ==============================================================================
 FIGURAS_GRUPO_POR_TECNICA: Dict[str, Callable[..., Any]] = {
     "iv": _iv_figura_grupo,
     "it": _it_figura_grupo,
     "eis": _eis_figura_grupo,
+    "eis_eec": _eis_eec_figura_grupo,
     "zview": _zv_figura_grupo,
     "uvvis": _uv_figura_grupo,
 }
@@ -1129,6 +1346,19 @@ def construir_tecnicas() -> Dict[str, TecnicaLote]:
             saidas=(SaidaLote("nyquist", "Diagrama de Nyquist"), SaidaLote("bode", "Diagrama de Bode")), saidas_padrao=("nyquist",),
             parametros_padrao=dict(EIS_PARAMETROS), parsear=_eis_parsear, calcular=_eis_calcular, gerar_saida=_eis_figura,
             permite_replicas=True, descricao="Resumo espectral (Z' alta f, Z' máx., -Z'' pico, f_pico); réplicas pela média.",
+        ),
+        "eis_eec": TecnicaLote(
+            id="eis_eec", rotulo="EIS Quantitativo (EEC & KK)", tecnica_resultados=registro_central.TEC_EIS_EEC,
+            extensoes=(".csv", ".txt", ".dat", ".z"), palavras_chave=("eis_eec", "eec", "kk", "randles", "cpe"),
+            saidas=(
+                SaidaLote("nyquist_eec", "Nyquist por amostra (dados + ajuste EEC)"),
+                SaidaLote("bode_eec", "Bode comparativo (|Z| e Fase vs. log f)"),
+                SaidaLote("residuos_kk_fit", "Resíduos Kramers-Kronig e Ajuste"),
+            ),
+            saidas_padrao=("nyquist_eec", "bode_eec", "residuos_kk_fit"),
+            parametros_padrao=dict(EIS_EEC_PARAMETROS), parsear=_eis_eec_parsear, calcular=_eis_eec_calcular, gerar_saida=_eis_eec_figura,
+            permite_replicas=True,
+            descricao="Validação Linear KK (Voigt) + ajuste EEC (Randles C/CPE ou 2 arcos); múltiplas condições na mesma amostra são mantidas separadas.",
         ),
         "zview": TecnicaLote(
             id="zview", rotulo="Circuito equivalente (ZView)", tecnica_resultados=registro_central.TEC_ZVIEW,
