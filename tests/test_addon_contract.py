@@ -2,7 +2,8 @@
 """
 tests/test_addon_contract.py
 Valida automaticamente o contrato de descoberta e execução de todos os add-ons
-reais em `addons/` e do template `addons/_template_addon.py`.
+reais em `addons/`, dos módulos submetidos em `community_addons/` e do template
+`addons/_template_addon.py`.
 """
 
 import ast
@@ -24,6 +25,7 @@ if str(RAIZ_PROJETO) not in sys.path:
 import app  # noqa: E402
 
 PASTA_ADDONS = RAIZ_PROJETO / "addons"
+PASTA_COMMUNITY_ADDONS = RAIZ_PROJETO / "community_addons"
 
 
 def _usa_st_sidebar(caminho_py: Path) -> bool:
@@ -36,7 +38,50 @@ def _usa_st_sidebar(caminho_py: Path) -> bool:
             and node.attr == "sidebar"
         ):
             return True
+        if (
+            isinstance(node, ast.ImportFrom)
+            and node.module == "streamlit"
+            and any(alias.name == "sidebar" for alias in node.names)
+        ):
+            return True
     return False
+
+
+def _validar_contrato_modulo(mod, caminho: Path, nome_arquivo: str) -> None:
+    titulo = getattr(mod, "TITLE", None)
+    icone = getattr(mod, "ICON", None)
+    ordem = getattr(mod, "ORDER", None)
+    func_render = getattr(mod, "render", None)
+
+    assert isinstance(titulo, str) and titulo.strip(), f"{nome_arquivo}: TITLE inválido"
+    assert isinstance(icone, str) and icone.strip(), f"{nome_arquivo}: ICON inválido"
+    assert isinstance(ordem, (int, float)) and not isinstance(ordem, bool), f"{nome_arquivo}: ORDER inválido"
+    assert math.isfinite(float(ordem)), f"{nome_arquivo}: ORDER não finito"
+    assert callable(func_render), f"{nome_arquivo}: render(cfg_plot) não é chamável"
+
+    sig = inspect.signature(func_render)
+    params_pos = [
+        p
+        for p in sig.parameters.values()
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    assert len(params_pos) >= 1, f"{nome_arquivo}: render() deve aceitar cfg_plot"
+    assert not _usa_st_sidebar(caminho), f"{nome_arquivo}: add-on não deve chamar st.sidebar"
+
+
+def _validar_pasta_addons(pasta: Path, *, min_modulos: int = 0) -> list:
+    descobertos = app._listar_arquivos_addons(pasta)
+    assert all(not p.name.startswith("_") for p in descobertos)
+    assert len(descobertos) >= min_modulos
+
+    modulos, erros = app._importar_addons(pasta)
+    assert erros == [], f"Erros ao importar add-ons em {pasta.name}: {erros}"
+    assert len(modulos) == len(descobertos)
+
+    for info in modulos:
+        _validar_contrato_modulo(info["module"], pasta / info["filename"], info["filename"])
+
+    return modulos
 
 
 class TestContratoAddons:
@@ -48,33 +93,67 @@ class TestContratoAddons:
         assert len(descobertos) >= 6
 
     def test_todos_addons_reais_importam_e_respeitam_contrato(self):
-        modulos, erros = app._importar_addons(PASTA_ADDONS)
-        assert erros == []
-        assert len(modulos) >= 6
+        _validar_pasta_addons(PASTA_ADDONS, min_modulos=6)
 
-        for info in modulos:
-            mod = info["module"]
-            caminho = PASTA_ADDONS / info["filename"]
+    def test_app_nao_carrega_community_addons_automaticamente(self):
+        assert PASTA_COMMUNITY_ADDONS.is_dir()
+        assert app.ADDONS_DIR.resolve() == PASTA_ADDONS.resolve()
+        assert PASTA_COMMUNITY_ADDONS.resolve() != app.ADDONS_DIR.resolve()
 
-            titulo = getattr(mod, "TITLE", None)
-            icone = getattr(mod, "ICON", None)
-            ordem = getattr(mod, "ORDER", None)
-            func_render = getattr(mod, "render", None)
+    def test_todos_community_addons_importam_e_respeitam_contrato(self):
+        assert PASTA_COMMUNITY_ADDONS.is_dir()
+        _validar_pasta_addons(PASTA_COMMUNITY_ADDONS, min_modulos=0)
 
-            assert isinstance(titulo, str) and titulo.strip(), f"{info['filename']}: TITLE inválido"
-            assert isinstance(icone, str) and icone.strip(), f"{info['filename']}: ICON inválido"
-            assert isinstance(ordem, (int, float)) and not isinstance(ordem, bool), f"{info['filename']}: ORDER inválido"
-            assert math.isfinite(float(ordem)), f"{info['filename']}: ORDER não finito"
-            assert callable(func_render), f"{info['filename']}: render(cfg_plot) não é chamável"
+    def test_contrato_community_addons_ignora_underscore_e_detecta_violacoes(self, tmp_path):
+        pasta_ok = tmp_path / "ok"
+        pasta_ok.mkdir()
+        (pasta_ok / "_rascunho.py").write_text(
+            "import streamlit as st\nst.sidebar.write('ignorado')\n",
+            encoding="utf-8",
+        )
+        (pasta_ok / "addon_comunidade_demo.py").write_text(
+            "TITLE = 'Demo Comunidade'\nICON = '🧪'\nORDER = 70\n\ndef render(cfg_plot):\n    return None\n",
+            encoding="utf-8",
+        )
 
-            sig = inspect.signature(func_render)
-            params_pos = [
-                p
-                for p in sig.parameters.values()
-                if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-            ]
-            assert len(params_pos) >= 1, f"{info['filename']}: render() deve aceitar cfg_plot"
-            assert not _usa_st_sidebar(caminho), f"{info['filename']}: add-on não deve chamar st.sidebar"
+        pasta_sidebar = tmp_path / "sidebar"
+        pasta_sidebar.mkdir()
+        (pasta_sidebar / "addon_com_sidebar.py").write_text(
+            "import streamlit as st\nTITLE = 'Com Sidebar'\nICON = '⚠️'\nORDER = 71\n\ndef render(cfg_plot):\n    st.sidebar.title('X')\n",
+            encoding="utf-8",
+        )
+
+        pasta_invalido = tmp_path / "invalido"
+        pasta_invalido.mkdir()
+        (pasta_invalido / "addon_sem_titulo.py").write_text(
+            "TITLE = ''\nICON = '⚠️'\nORDER = 72\n\ndef render(cfg_plot):\n    return None\n",
+            encoding="utf-8",
+        )
+
+        try:
+            mods_ok = _validar_pasta_addons(pasta_ok, min_modulos=1)
+            assert [m["filename"] for m in mods_ok] == ["addon_comunidade_demo.py"]
+
+            try:
+                _validar_pasta_addons(pasta_sidebar, min_modulos=1)
+            except AssertionError as exc:
+                assert "st.sidebar" in str(exc)
+            else:
+                raise AssertionError("Era esperado AssertionError para uso de st.sidebar.")
+
+            try:
+                _validar_pasta_addons(pasta_invalido, min_modulos=1)
+            except AssertionError as exc:
+                assert "TITLE" in str(exc)
+            else:
+                raise AssertionError("Era esperado AssertionError para TITLE inválido.")
+        finally:
+            for nome in (
+                "addons.addon_comunidade_demo",
+                "addons.addon_com_sidebar",
+                "addons.addon_sem_titulo",
+            ):
+                sys.modules.pop(nome, None)
 
     def test_template_addon_importa_respeita_contrato_e_funcoes_puras(self):
         caminho_tpl = PASTA_ADDONS / "_template_addon.py"

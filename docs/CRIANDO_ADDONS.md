@@ -2,15 +2,16 @@
 
 Este guia mostra como adicionar qualquer nova técnica de caracterização em Ciência de Materiais (ex.: transistores orgânicos/sustentáveis, DSC/TGA, perfilometria, efeito Hall) mantendo compatibilidade com o `app.py`, `@st.fragment`, presets visuais e exportação em `.zip`.
 
+> **Vai criar seu add-on com ajuda de IA (IDE ou Chat na Web)?** Consulte o guia prático em [docs/CRIAR_ADDON_COM_IA.md](CRIAR_ADDON_COM_IA.md) (com tabela do que anexar, prompt-molde e checklist) e a especificação concisa para agentes de código em [AGENTS.md](../AGENTS.md).
+
 ---
 
 ## 1. Comece pelo Template Copiável
 
-1. Copie [`addons/_template_addon.py`](../addons/_template_addon.py) para um novo arquivo **sem `_` inicial** em `addons/`, por exemplo:
-   ```text
-   addons/addon_07_ofet_transistores.py
-   ```
-   > **Regra do carregador (`app.py`):** arquivos iniciados por `_` (como `_template_addon.py`) são ignorados automaticamente na inicialização da suíte. Qualquer outro `.py` em `addons/` vira uma aba ordenada por `ORDER`.
+1. Copie [`addons/_template_addon.py`](../addons/_template_addon.py) para um novo arquivo **sem `_` inicial**:
+   - **Uso privado / experimental no seu computador:** salve localmente em `addons/` (ex.: `addons/addon_07_ofet_transistores.py`).
+   - **Compartilhar com a comunidade via Pull Request:** salve em [`community_addons/`](../community_addons/README.md) (para não alterar a instalação padrão de `addons/`).
+   > **Regra do carregador (`app.py`):** arquivos iniciados por `_` (como `_template_addon.py`) são ignorados automaticamente na inicialização da suíte, e `community_addons/` **não** é carregado automaticamente. Qualquer outro `.py` em `addons/` vira uma aba ordenada por `ORDER`.
 
 2. Defina o contrato obrigatório no topo do arquivo:
    ```python
@@ -86,15 +87,20 @@ Se a sua técnica também precisar rodar em lote sobre dezenas de amostras:
 
 ---
 
-## 5. Testes Automatizados e Validação de Contrato
+## 5. Testes Automatizados, Contrato e Fluxo de Contribuição
 
-Antes de abrir um PR ou compartilhar o novo add-on, execute a suíte completa no ambiente virtual `.venv`:
+Antes de abrir um Pull Request ou compartilhar o novo add-on, execute a suíte completa no ambiente virtual `.venv`:
 
 ```bash
 .venv\Scripts\python.exe -m pytest tests -v
 ```
 
-O arquivo [`tests/test_addon_contract.py`](../tests/test_addon_contract.py) verifica automaticamente todos os módulos em `addons/`:
+O arquivo [`tests/test_addon_contract.py`](../tests/test_addon_contract.py) valida automaticamente todos os módulos em `addons/` e em `community_addons/` (ignorando arquivos iniciados por `_`):
 - carregamento sem erros pelo `app.py`;
 - presença e tipos válidos de `TITLE`, `ICON`, `ORDER` e `render(cfg_plot)`;
 - ausência de chamadas a `st.sidebar`.
+
+### Fluxo de Contribuição (Pull Request)
+- **Não faça commit direto na `main`:** crie uma branch e abra um **Pull Request** direcionado à `main`, que roda automaticamente o CI em [`.github/workflows/tests.yml`](../.github/workflows/tests.yml).
+- **Add-ons da comunidade** devem ir exclusivamente para [`community_addons/`](../community_addons/README.md) (atualizando a tabela-catálogo de `community_addons/README.md` e seguindo o checklist de [`.github/PULL_REQUEST_TEMPLATE.md`](../.github/PULL_REQUEST_TEMPLATE.md)), mantendo `addons/` enxuto por padrão.
+- **Add-ons privados ou experimentais** devem permanecer apenas localmente na sua pasta `addons/`.

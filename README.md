@@ -24,7 +24,11 @@ Aplicação modular em Streamlit para análise, visualização e exportação de
   - `addons/addon_98_lote_amostras.py`: **Processamento em Lote** — integra todas as técnicas (incluindo `EIS Quantitativo (EEC & KK)`) com geração de gráficos por amostra/grupo e download consolidado em `.zip` com `MANIFEST.json`.
   - `addons/addon_99_relatorio_consolidado.py`: consolidação das métricas entre técnicas e extensões de pesquisa (`report_extensions/`).
 - `addons/_template_addon.py`: contrato base copiável com metadados (`TITLE`, `ICON`, `ORDER`), funções puras separadas da UI e exportação `.zip`.
-- `docs/CRIANDO_ADDONS.md`: guia rápido para pesquisadores criarem novos add-ons a partir do template.
+- `community_addons/`: biblioteca opcional de add-ons da comunidade (`community_addons/README.md`), não carregada automaticamente pelo `app.py` (instalação sob demanda pelo usuário), mas validada pelo contrato e pelo CI.
+- `.github/`: workflow de CI automatizado (`.github/workflows/tests.yml`) para `push`/`pull_request` em `main` e template de Pull Request (`.github/PULL_REQUEST_TEMPLATE.md`).
+- `AGENTS.md`: regras técnicas concisas de arquitetura e contrato para agentes de IA criarem add-ons no padrão do `lab-suite`.
+- `docs/CRIANDO_ADDONS.md`: guia rápido técnico para pesquisadores e desenvolvedores criarem novos add-ons a partir do template.
+- `docs/CRIAR_ADDON_COM_IA.md`: guia prático para pesquisadores criarem novos add-ons com ajuda de IA (IDE ou Chat na Web).
 - `requirements.txt`: dependências Python de execução (`streamlit`, `numpy`, `pandas`, `matplotlib`, `scipy`).
 - `requirements-dev.txt`: dependências adicionais para execução dos testes automatizados (`pytest`).
 - `Instalar_Suite.bat`: script de instalação para Windows (verifica/prepara o ambiente `.venv` e instala os pacotes de `requirements.txt` — requer Python já instalado).
@@ -79,9 +83,22 @@ O `atualizar.bat` **não funciona** em cópias baixadas como `.zip`, pois a past
 
 ## Como Criar ou Instalar um Add-on
 
-1. Leia o guia rápido em [docs/CRIANDO_ADDONS.md](docs/CRIANDO_ADDONS.md) e use `addons/_template_addon.py` como ponto de partida (arquivos iniciados por `_` são ignorados automaticamente pelo carregador).
-2. Defina `TITLE`, `ICON`, `ORDER` e implemente `render(cfg_plot)`.
-3. Coloque o arquivo `.py` em `addons/` ou envie-o diretamente pela opção **Instalar / Gerenciar Add-ons** na barra lateral da aplicação.
+- **Instalar um add-on da comunidade:** consulte o catálogo em [community_addons/README.md](community_addons/README.md) e copie o `.py` desejado para `addons/` (ou envie-o pela opção **🧩 Instalar / Gerenciar Add-ons** na barra lateral da aplicação). Os módulos de `community_addons/` não são carregados automaticamente na inicialização padrão.
+- **Uso privado / experimental (local):** mantenha o seu `.py` apenas localmente dentro de `addons/` (sem enviá-lo para a pasta padrão no repositório).
+- **Criando com IA (recomendado para pesquisadores):** siga o passo a passo em [docs/CRIAR_ADDON_COM_IA.md](docs/CRIAR_ADDON_COM_IA.md) (o que anexar na IDE ou no chat web, prompt-molde e validação). Se estiver usando um agente de código na IDE, instrua-o a seguir [AGENTS.md](AGENTS.md).
+- **Criando manualmente a partir do template:**
+  1. Leia o guia rápido em [docs/CRIANDO_ADDONS.md](docs/CRIANDO_ADDONS.md) e use `addons/_template_addon.py` como ponto de partida (arquivos iniciados por `_` são ignorados automaticamente pelo carregador).
+  2. Defina `TITLE`, `ICON`, `ORDER` e implemente `render(cfg_plot)`.
+  3. Para testar localmente, coloque o arquivo `.py` em `addons/` ou envie-o diretamente pela opção **Instalar / Gerenciar Add-ons** na barra lateral da aplicação.
+
+## Contribuindo com a Comunidade (Pull Request)
+
+- **Não faça commits diretos na branch `main`:** trabalhe em uma branch separada e abra um **Pull Request** direcionado à `main` (protegida por CI em `.github/workflows/tests.yml`).
+- **Add-ons da comunidade devem ser enviados em `community_addons/`** (e nunca direto em `addons/`, mantendo o núcleo padrão enxuto).
+- Ao abrir o Pull Request (usando [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md)):
+  1. Salve o add-on em `community_addons/` (sem `_` no início do nome).
+  2. Atualize a tabela-catálogo em [community_addons/README.md](community_addons/README.md).
+  3. Garanta que `.venv\Scripts\python.exe -m pytest tests -v` passe localmente (incluindo `tests/test_addon_contract.py`).
 
 ## Testes Automatizados (`pytest`)
 
