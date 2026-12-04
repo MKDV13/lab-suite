@@ -13,11 +13,12 @@ Responsável por:
 
 import ast
 import importlib.util
+import inspect
 import re
 import sys
 import traceback
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, MutableMapping, Optional, Sequence, Tuple
 
 import streamlit as st
 
@@ -39,6 +40,107 @@ st.set_page_config(
 # st.fragment (Streamlit >= 1.37); em versões 1.33–1.36 usa a variante experimental;
 # em versões anteriores o app continua funcionando, apenas sem isolamento por aba.
 _FRAGMENT = getattr(st, "fragment", None) or getattr(st, "experimental_fragment", None)
+
+_PREFIXO_VISIBILIDADE_ADDON = "glb_addon_vis_"
+_CHAVE_ABA_ATIVA = "glb_aba_ativa"
+_CHAVE_ROTULOS_ANTERIORES = "_glb_abas_visiveis_prev"
+
+
+def _chave_visibilidade_addon(stem: str) -> str:
+    """Chave isolada no `session_state` para visibilidade de um add-on pelo stem."""
+    return f"{_PREFIXO_VISIBILIDADE_ADDON}{re.sub(r'\W', '_', str(stem))}"
+
+
+def _sincronizar_visibilidade_addons(
+    addons_carregados: Sequence[Dict[str, Any]],
+    estado: MutableMapping[str, Any],
+) -> None:
+    """Garante estado padrão `True` para todos os add-ons carregados sem sobrescrever escolhas existentes."""
+    for addon in addons_carregados:
+        estado.setdefault(_chave_visibilidade_addon(addon["stem"]), True)
+
+
+def _definir_visibilidade_todos_addons(
+    stems: Sequence[str],
+    visivel: bool,
+    estado: Optional[MutableMapping[str, Any]] = None,
+) -> None:
+    """Atualiza em lote a visibilidade dos add-ons informados no `session_state`."""
+    alvo = st.session_state if estado is None else estado
+    for stem in stems:
+        alvo[_chave_visibilidade_addon(stem)] = bool(visivel)
+
+
+def _filtrar_addons_visiveis(
+    addons_carregados: Sequence[Dict[str, Any]],
+    estado: MutableMapping[str, Any],
+) -> List[Dict[str, Any]]:
+    """Filtra os add-ons visíveis na barra de abas preservando a ordem por `ORDER`."""
+    return [
+        addon
+        for addon in addons_carregados
+        if bool(estado.get(_chave_visibilidade_addon(addon["stem"]), True))
+    ]
+
+
+def _rotulos_abas_unicos(addons_visiveis: Sequence[Dict[str, Any]]) -> List[str]:
+    """Gera rótulos únicos para `st.tabs` preservando o formato `<icone> <titulo>`."""
+    bases = [f"{a['icon']} {a['title']}" for a in addons_visiveis]
+    contagem: Dict[str, int] = {}
+    for base in bases:
+        contagem[base] = contagem.get(base, 0) + 1
+    return [
+        base if contagem[base] == 1 else f"{base} ({addon['filename']})"
+        for base, addon in zip(bases, addons_visiveis)
+    ]
+
+
+def _resolver_aba_ativa(
+    rotulos_abas: Sequence[str],
+    estado: MutableMapping[str, Any],
+) -> Optional[str]:
+    """
+    Garante que `_CHAVE_ABA_ATIVA` aponte sempre para um rótulo visível válido:
+    - se não houver abas visíveis, limpa o estado da aba ativa;
+    - se a aba ativa tiver sido ocultada, redireciona para a primeira aba visível;
+    - se apenas outras abas mudarem, preserva a aba selecionada atualmente.
+    """
+    rotulos_tupla = tuple(rotulos_abas)
+    if not rotulos_tupla:
+        estado.pop(_CHAVE_ABA_ATIVA, None)
+        estado.pop(_CHAVE_ROTULOS_ANTERIORES, None)
+        return None
+
+    atual = estado.get(_CHAVE_ABA_ATIVA)
+    anterior = estado.get(_CHAVE_ROTULOS_ANTERIORES)
+    if atual not in rotulos_tupla:
+        estado[_CHAVE_ABA_ATIVA] = rotulos_tupla[0]
+    elif anterior != rotulos_tupla:
+        estado[_CHAVE_ABA_ATIVA] = atual
+
+    estado[_CHAVE_ROTULOS_ANTERIORES] = rotulos_tupla
+    return str(estado[_CHAVE_ABA_ATIVA])
+
+
+def _suporta_tabs_com_estado(tabs_fn: Callable[..., Any] = st.tabs) -> bool:
+    """Verifica se a função `st.tabs` aceita `key` e `on_change` (Streamlit moderno)."""
+    try:
+        params = inspect.signature(tabs_fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "key" in params and "on_change" in params
+
+
+def _criar_abas_addons(
+    rotulos_abas: Sequence[str],
+    estado: Optional[MutableMapping[str, Any]] = None,
+) -> Sequence[Any]:
+    """Instancia `st.tabs` com rastreamento seguro de aba ativa quando suportado."""
+    alvo = st.session_state if estado is None else estado
+    _resolver_aba_ativa(rotulos_abas, alvo)
+    if _suporta_tabs_com_estado(st.tabs):
+        return st.tabs(list(rotulos_abas), key=_CHAVE_ABA_ATIVA, on_change="rerun")
+    return st.tabs(list(rotulos_abas))
 
 
 def validar_codigo_addon(conteudo_bytes: bytes, nome_arquivo: str) -> Tuple[bool, str]:
@@ -320,6 +422,41 @@ def render_sidebar_global(
         csv_br = modo_csv.startswith("Excel Brasil")
 
     with st.sidebar.expander("🧩 Instalar / Gerenciar Add-ons", expanded=False):
+        if addons_ativos:
+            _sincronizar_visibilidade_addons(addons_ativos, st.session_state)
+            stems_disponiveis = [a["stem"] for a in addons_ativos]
+            n_visiveis = sum(
+                1 for a in addons_ativos
+                if bool(st.session_state.get(_chave_visibilidade_addon(a["stem"]), True))
+            )
+            st.markdown(f"**Abas visíveis ({n_visiveis}/{len(addons_ativos)}):**")
+            st.caption("Marque quais add-ons aparecem nas abas superiores (não apaga arquivos de `addons/`).")
+
+            c_vis_1, c_vis_2 = st.columns(2)
+            c_vis_1.button(
+                "Marcar todos",
+                use_container_width=True,
+                key="btn_addons_marcar_todos",
+                on_click=_definir_visibilidade_todos_addons,
+                args=(stems_disponiveis, True),
+            )
+            c_vis_2.button(
+                "Desmarcar todos",
+                use_container_width=True,
+                key="btn_addons_desmarcar_todos",
+                on_click=_definir_visibilidade_todos_addons,
+                args=(stems_disponiveis, False),
+            )
+
+            for a in addons_ativos:
+                ordem_fmt = int(a["order"]) if float(a["order"]).is_integer() else a["order"]
+                st.checkbox(
+                    f"{a['icon']} {a['title']}",
+                    key=_chave_visibilidade_addon(a["stem"]),
+                    help=f"ORDER = {ordem_fmt} | Arquivo: {a['filename']}",
+                )
+            st.divider()
+
         st.caption(
             "Envie um arquivo `.py` seguindo o contrato de `addons/_template_addon.py` "
             "para adicioná-lo automaticamente como uma nova aba."
@@ -357,6 +494,7 @@ def render_sidebar_global(
                         continue
 
                     destino.write_text(resultado, encoding="utf-8")
+                    st.session_state[_chave_visibilidade_addon(stem_limpo)] = True
                     instalados.append(nome_final)
 
                 if instalados:
@@ -380,11 +518,6 @@ def render_sidebar_global(
         if st.button("🔄 Recarregar Pasta addons/", use_container_width=True, key="btn_reload_addons"):
             _carregar_addons_cacheado.clear()
             st.rerun()
-
-        if addons_ativos:
-            st.markdown("**Módulos ativos (por `ORDER`):**")
-            for a in addons_ativos:
-                st.caption(f"• `{int(a['order']) if a['order'].is_integer() else a['order']}` — {a['icon']} **{a['title']}** (`{a['filename']}`)")
 
         if erros_addons:
             st.warning(f"{len(erros_addons)} módulo(s) com falha de importação:")
@@ -413,8 +546,9 @@ def render_sidebar_global(
 
 
 def main() -> None:
-    addons_ativos, erros_addons = carregar_addons(ADDONS_DIR)
-    cfg_plot = render_sidebar_global(addons_ativos, erros_addons)
+    addons_carregados, erros_addons = carregar_addons(ADDONS_DIR)
+    _sincronizar_visibilidade_addons(addons_carregados, st.session_state)
+    cfg_plot = render_sidebar_global(addons_carregados, erros_addons)
 
     st.title("⚡ Central Analítica Modular")
     st.caption(
@@ -422,7 +556,7 @@ def main() -> None:
         "add-ons modulares de caracterização e análise experimental."
     )
 
-    if not addons_ativos:
+    if not addons_carregados:
         st.info(
             "Nenhum Add-on ativo encontrado na pasta `addons/`. "
             "Adicione seus arquivos `addon_*.py` na pasta `addons/` ou instale-os pela barra lateral esquerda."
@@ -434,10 +568,26 @@ def main() -> None:
                     st.code(err["erro"], language="python")
         return
 
-    rotulos_abas = [f"{a['icon']} {a['title']}" for a in addons_ativos]
-    abas_ui = st.tabs(rotulos_abas)
+    addons_visiveis = _filtrar_addons_visiveis(addons_carregados, st.session_state)
+    if not addons_visiveis:
+        _resolver_aba_ativa([], st.session_state)
+        st.info(
+            "Todos os add-ons carregados estão ocultos no momento. "
+            "Para exibir as abas novamente, abra **🧩 Instalar / Gerenciar Add-ons** na barra lateral "
+            "e marque os módulos desejados (ou clique no botão abaixo)."
+        )
+        st.button(
+            "✅ Reativar todos os add-ons",
+            key="btn_reativar_todos_addons_main",
+            on_click=_definir_visibilidade_todos_addons,
+            args=([a["stem"] for a in addons_carregados], True),
+        )
+        return
 
-    for aba_container, info_addon in zip(abas_ui, addons_ativos):
+    rotulos_abas = _rotulos_abas_unicos(addons_visiveis)
+    abas_ui = _criar_abas_addons(rotulos_abas, st.session_state)
+
+    for aba_container, info_addon in zip(abas_ui, addons_visiveis):
         with aba_container:
             # Cada aba roda em seu próprio fragmento: interações internas não reexecutam as outras abas.
             _criar_fragmento_aba(info_addon)(cfg_plot)
