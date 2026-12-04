@@ -34,6 +34,16 @@ def _porcao_batch(caminho: Path) -> list[str]:
 
 
 class TestScriptsBatch:
+    def test_gitattributes_garante_crlf_para_bat(self):
+        gitattr = RAIZ_PROJETO / ".gitattributes"
+        assert gitattr.is_file(), ".gitattributes deve existir na raiz para garantir CRLF no CI Linux"
+        linhas_ativas = [
+            " ".join(ln.split())
+            for ln in gitattr.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        ]
+        assert "*.bat text eol=crlf" in linhas_ativas
+
     def test_todos_bat_sem_bom_ascii_e_crlf(self):
         encontrados = sorted(p.name for p in RAIZ_PROJETO.glob("*.bat"))
         assert set(encontrados) == set(SCRIPTS_BAT)
