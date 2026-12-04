@@ -8,3 +8,4 @@ numpy>=1.24
 pandas>=2.0
 matplotlib>=3.7
 scipy>=1.10        # addon_zview_preditor, core/eis_core e addon_eis_quantitativo: least_squares, find_peaks, savgol_filter (CNLS / EEC)
+xlrd>=2.0.1        # addon_egt_transferencia: leitura nativa de arquivos .xls binários (OLE2) do Keithley 4200
