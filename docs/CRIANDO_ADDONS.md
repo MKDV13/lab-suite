@@ -9,8 +9,8 @@ Este guia mostra como adicionar qualquer nova técnica de caracterização em Ci
 ## 1. Comece pelo Template Copiável
 
 1. Copie [`addons/_template_addon.py`](../addons/_template_addon.py) para um novo arquivo em `snake_case`, **sem numeração fixa no nome** e **sem `_` inicial** (ex.: `addon_ofet_transistores.py`):
-   - **Uso privado / experimental no seu computador:** salve localmente em `addons/` (ex.: `addons/addon_ofet_transistores.py`).
-   - **Compartilhar com a comunidade via Pull Request:** salve em [`community_addons/`](../community_addons/README.md) (para não alterar a instalação padrão de `addons/`).
+   - **Padrão para compartilhar com a equipe / comunidade via Pull Request:** salve em [`community_addons/`](../community_addons/README.md) (ex.: `community_addons/addon_ofet_transistores.py`), pronto para commitar em uma branch separada sem alterar a instalação padrão de `addons/`.
+   - **Uso estritamente privado / experimental no seu computador:** salve localmente em `addons/` (ex.: `addons/addon_ofet_transistores.py`) e não inclua esse arquivo privado na suíte padrão.
    > **Regra do carregador (`app.py`):** arquivos iniciados por `_` (como `_template_addon.py`) são ignorados automaticamente na inicialização da suíte, e `community_addons/` **não** é carregado automaticamente. Não coloque números no nome do arquivo — a ordem das abas na interface é controlada exclusivamente por `ORDER` (faixa livre `70`–`970`; `980` e `990` ficam reservados para Lote e Relatório Consolidado).
 
 2. Defina o contrato obrigatório no topo do arquivo:
@@ -100,7 +100,10 @@ O arquivo [`tests/test_addon_contract.py`](../tests/test_addon_contract.py) vali
 - presença e tipos válidos de `TITLE`, `ICON`, `ORDER` e `render(cfg_plot)`;
 - ausência de chamadas a `st.sidebar`.
 
-### Fluxo de Contribuição (Pull Request)
-- **Não faça commit direto na `main`:** crie uma branch e abra um **Pull Request** direcionado à `main`, que roda automaticamente o CI em [`.github/workflows/tests.yml`](../.github/workflows/tests.yml).
+### Fluxo de Testes Locais, Commit e Pull Request
+- **Testes unitários:** para add-ons da comunidade, salve os testes das funções puras em `tests/test_<nome>.py` importando de `community_addons.addon_<nome>` (por exemplo, `from community_addons import addon_ofet_transistores`).
+- **Teste interativo na interface (`app.py`):** como `community_addons/` não carrega automaticamente, instale pela barra lateral (**🧩 Instalar / Gerenciar Add-ons** → **📥 Validar e Instalar Add-on(s)**) ou copie temporariamente `community_addons/addon_<nome>.py` para `addons/`. Após validar na interface, **remova a cópia temporária de `addons/` antes do commit** para manter versionado apenas o módulo em `community_addons/`.
+- **Não faça commit direto na `main`:** crie uma branch separada e abra um **Pull Request** direcionado à `main`, que roda automaticamente o CI em [`.github/workflows/tests.yml`](../.github/workflows/tests.yml).
 - **Add-ons da comunidade** devem ir exclusivamente para [`community_addons/`](../community_addons/README.md) (atualizando a tabela-catálogo de `community_addons/README.md` e seguindo o checklist de [`.github/PULL_REQUEST_TEMPLATE.md`](../.github/PULL_REQUEST_TEMPLATE.md)), mantendo `addons/` enxuto por padrão.
+- **Checklist rápido pré-commit:** rode `git status` e confirme que entram na branch **apenas** `community_addons/addon_<nome>.py`, `community_addons/README.md` e `tests/test_<nome>.py` — sem cópia temporária em `addons/`, sem mudanças acidentais em `app.py`/`core/` e sem inflar `requirements.txt` sem necessidade.
 - **Add-ons privados ou experimentais** devem permanecer apenas localmente na sua pasta `addons/`.

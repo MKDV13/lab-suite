@@ -27,16 +27,21 @@ from core import lote_tecnicas  # noqa: E402
 from core.iv_core import (  # noqa: E402
     ajustar_regime_ohmico,
     analisar_histerese_iv,
+    calcular_condutancia_diferencial,
     calcular_densidade_corrente,
     calcular_razao_retificacao,
+    calcular_residuo_linear_iv,
     classificar_varredura_iv,
     construir_pacote_zip_iv,
     converter_eixo_y,
     detectar_fator_unidade_cabecalho,
+    interpolar_ramo_iv,
     ler_arquivo_iv_universal,
     mapear_colunas_iv,
+    plotar_iv_diferencial,
     plotar_iv_histerese,
     plotar_iv_linear,
+    plotar_iv_residuo_linear,
     plotar_iv_semilog,
     preparar_dados_semilog,
 )
@@ -402,3 +407,153 @@ class TestFigurasEExportacaoZipIV:
             assert "figuras/semilog.png" in nomes
             assert "figuras/histerese.png" in nomes
             assert "MANIFEST.json" in nomes
+
+
+# ==============================================================================
+# 6. LABWORKS LOG DATA FILE, CONDUTÂNCIA DIFERENCIAL (dI/dV) E RESÍDUO LINEAR
+# ==============================================================================
+class TestLabWorksEDiferencialResiduo:
+    def test_labworks_ciclico_com_linhas_vazias_incompletas_e_sem_extensao(self):
+        labworks_txt = "\n".join(
+            [
+                "LabWorks Log Data File",
+                "[Header]",
+                "Instrument=Keithley 238",
+                "Source Function=Voltage",
+                "Measure Function=Current",
+                "",
+                "[Data]",
+                "Time Stamp (sec),Source,Measure",
+                "0.000,0.0,0.0e+0",
+                "0.500,1.0,1.2e-6",
+                "",
+                "1.000,2.0,2.5e-6",
+                "1.250,",
+                "1.300,0.5",
+                "1.500,1.0,1.0e-6",
+                "2.000,0.0,-0.2e-6",
+                "2.500,-1.0,-1.3e-6",
+                "3.000,-2.0,-2.6e-6",
+                "3.200,,",
+                "3.500,-1.0,-1.0e-6",
+                "4.000,0.0,0.1e-6",
+                "",
+                "[Summary]",
+                "Status=Completed",
+            ]
+        ).encode("utf-8")
+
+        curva = ler_arquivo_iv_universal(labworks_txt, nome_arquivo="LabWorks_I_V_P3HT")
+        assert curva.origem_parser == "labworks"
+        assert curva.col_v_origem == "Source"
+        assert curva.col_i_origem == "Measure"
+        assert curva.col_t_origem == "Time Stamp (sec)"
+        # Apenas as 9 linhas completas de [Data] permanecem (ignora vazias, truncadas e [Summary])
+        assert len(curva.df) == 9
+        assert curva.df.attrs["tem_histerese"] is True
+        assert any("incompleta" in a for a in curva.avisos)
+
+        v_grid = np.linspace(-2.0, 2.0, 21)
+        amostra = [{"nome": curva.nome_arquivo, "df": curva.df}]
+        mat_ida = interpolar_ramo_iv(amostra, v_grid, -2.0, 2.0, sinal_ramo=1)
+        mat_volta = interpolar_ramo_iv(amostra, v_grid, -2.0, 2.0, sinal_ramo=-1)
+        assert mat_ida is not None and mat_volta is not None
+        hist = analisar_histerese_iv(v_grid, mat_ida[0], mat_volta[0])
+        assert hist["area_histerese_w"] > 0.0
+        assert hist["abertura_max_a"] > 0.0
+
+    def test_labworks_source_current_measure_voltage(self):
+        labworks_swap = "\n".join(
+            [
+                "LabWorks Log Data File",
+                "[Header]",
+                "Source Function=Current",
+                "Measure Function=Voltage",
+                "[Data]",
+                "Time Stamp (sec),Source,Measure",
+                "0.0,1.0e-6,0.5",
+                "1.0,2.0e-6,1.0",
+                "2.0,3.0e-6,1.5",
+            ]
+        ).encode("utf-8")
+
+        curva = ler_arquivo_iv_universal(labworks_swap, nome_arquivo="swap_iv.txt")
+        assert curva.origem_parser == "labworks"
+        assert curva.col_v_origem == "Measure"
+        assert curva.col_i_origem == "Source"
+        assert np.allclose(curva.df["Voltage"].values, [0.5, 1.0, 1.5])
+        assert np.allclose(curva.df["Current"].values, [1.0e-6, 2.0e-6, 3.0e-6])
+
+    def test_condutancia_diferencial_analitica_e_savgol(self):
+        v = np.linspace(-2.0, 2.0, 81)
+        a_lin, b_cub = 2.0e-4, 5.0e-5
+        i = a_lin * v + b_cub * (v ** 3)
+        g_esperado = a_lin + 3.0 * b_cub * (v ** 2)
+
+        res_d = calcular_condutancia_diferencial(v, i, suavizar_janela=0)
+        assert res_d["janela_suavizacao"] == 0
+        # No interior da malha, np.gradient recupera a derivada exata da cúbica com alta precisão
+        assert np.allclose(res_d["g_diff_s"][2:-2], g_esperado[2:-2], rtol=1e-2)
+        assert np.allclose(res_d["r_diff_ohm"][2:-2], 1.0 / g_esperado[2:-2], rtol=1e-2)
+
+        res_sg = calcular_condutancia_diferencial(v, i, suavizar_janela=7)
+        assert res_sg["janela_suavizacao"] == 7
+        assert np.allclose(res_sg["g_diff_s"][5:-5], g_esperado[5:-5], rtol=2e-2)
+
+    def test_residuo_linear_ohmico_vs_nao_linear(self):
+        v = np.linspace(-2.0, 2.0, 41)
+        i_ohm = 1.0e-4 * v + 2.0e-6
+
+        res_ohm = calcular_residuo_linear_iv(v, i_ohm, incluir_intercepto=True)
+        assert res_ohm["rmse_a"] == pytest.approx(0.0, abs=1e-12)
+        assert res_ohm["nao_linearidade_pct"] == pytest.approx(0.0, abs=1e-9)
+
+        # Sem intercepto em curva com offset mantém intercept=0 e expõe o desvio constante
+        res_sem_b = calcular_residuo_linear_iv(v, i_ohm, incluir_intercepto=False)
+        assert res_sem_b["fit"]["intercept"] == pytest.approx(0.0)
+        assert res_sem_b["rmse_a"] == pytest.approx(2.0e-6, rel=1e-3)
+
+        i_nao_lin = 1.0e-4 * v + 8.0e-5 * (v ** 3)
+        res_nl = calcular_residuo_linear_iv(v, i_nao_lin, incluir_intercepto=True)
+        assert res_nl["nao_linearidade_pct"] > 5.0
+        assert res_nl["residuo_max_abs_a"] > 0.0
+
+    def test_plotagem_pura_diferencial_residuo_e_zip_com_extras(self):
+        cfg = _cfg_teste()
+        v = np.linspace(-2.0, 2.0, 41)
+        i = 1.0e-4 * v + 5.0e-5 * (v ** 3)
+        res_d = calcular_condutancia_diferencial(v, i)
+        res_r = calcular_residuo_linear_iv(v, i)
+
+        fig_diff = plotar_iv_diferencial(
+            [{"rotulo": "Amostra", "v": res_d["v"], "g_diff_s": res_d["g_diff_s"], "r_diff_ohm": res_d["r_diff_ohm"]}],
+            cfg,
+            xlabel="Tensão (V)",
+            ylabel="dI/dV (S)",
+        )
+        fig_res = plotar_iv_residuo_linear(
+            [{"rotulo": "Amostra", "v": res_r["v"], "residuo_a": res_r["residuo_a"]}],
+            cfg,
+            xlabel="Tensão (V)",
+            ylabel="ΔI (µA)",
+            unid_i="µA",
+        )
+        assert len(fig_diff.axes) == 1 and len(fig_res.axes) == 1
+
+        zip_bytes = construir_pacote_zip_iv(
+            cfg,
+            df_resumo=pd.DataFrame([{"Série": "Amostra", "RMSE": res_r["rmse_a"]}]),
+            df_curvas=pd.DataFrame({"V": v, "I": i}),
+            figuras={"figuras/didv": fig_diff, "figuras/residuo": fig_res},
+            tabelas_extras={
+                "dados/condutancia_diferencial_didv.csv": pd.DataFrame({"V": res_d["v"], "dI_dV": res_d["g_diff_s"]}),
+                "dados/residuo_linear_iv.csv": pd.DataFrame({"V": res_r["v"], "Residuo": res_r["residuo_a"]}),
+            },
+        )
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+            nomes = set(zf.namelist())
+            assert "figuras/didv.png" in nomes
+            assert "figuras/residuo.png" in nomes
+            assert "dados/condutancia_diferencial_didv.csv" in nomes
+            assert "dados/residuo_linear_iv.csv" in nomes
+
