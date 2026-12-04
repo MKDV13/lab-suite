@@ -38,10 +38,11 @@ if errorlevel 1 goto :python_quebrado
 
 rem ---- Delegar ao bloco PowerShell: log, dependencias e inicio do servidor ---
 set "SUITE_ROOT=%~dp0"
+set "SUITE_BAT=%~f0"
 set "SUITE_PY=%PY_EXE%"
 set "SUITE_PORT=%PORT%"
 
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$t = Get-Content -Raw -LiteralPath '%~f0'; $m = '#SUITEPS' + '_BEGIN'; Invoke-Expression $t.Substring($t.IndexOf($m))"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$t = Get-Content -Raw -LiteralPath $env:SUITE_BAT; $m = '#SUITEPS' + '_BEGIN'; Invoke-Expression $t.Substring($t.IndexOf($m))"
 set "RC=%ERRORLEVEL%"
 if not "%RC%"=="0" goto :falhou
 
@@ -196,7 +197,7 @@ function Show-FimDoLog {
 function Show-DicaPorErro {
     $texto = (Get-FimDoLog 60) -join "`n"
     if ($texto -match 'ModuleNotFoundError|No module named') {
-        Write-Host 'Dica: falta algum pacote. Rode: python -m pip install -r requirements.txt' -ForegroundColor Yellow
+        Write-Host ('Dica: falta algum pacote. Rode: "' + $py + '" -m pip install -r requirements.txt') -ForegroundColor Yellow
     }
     if ($texto -match 'already in use|Address already|10048') {
         Write-Host ('Dica: a porta ' + $porta + ' esta ocupada. Rode o Parar_Suite.bat ou mude PORT no Iniciar_Suite.bat.') -ForegroundColor Yellow
@@ -328,7 +329,7 @@ try {
             $resp = Read-Host 'Instalar/atualizar agora com pip? (S/N)'
             if ($resp -notmatch '^[sSyY]') {
                 Write-SuiteLog 'Usuario recusou a instalacao das dependencias. Inicializacao cancelada.'
-                Write-Host 'Inicializacao cancelada. Instale com: python -m pip install -r requirements.txt' -ForegroundColor Red
+                Write-Host ('Inicializacao cancelada. Instale com: "' + $py + '" -m pip install -r requirements.txt') -ForegroundColor Red
                 exit 5
             }
             Install-Dependencias

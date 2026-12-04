@@ -21,9 +21,10 @@ rem  "exit /b". O cmd nunca le esse bloco, apenas o PowerShell.
 rem ============================================================================
 
 set "SUITE_ROOT=%~dp0"
+set "SUITE_BAT=%~f0"
 set "SUITE_PORT=8501"
 
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$t = Get-Content -Raw -LiteralPath '%~f0'; $m = '#SUITEPS' + '_BEGIN'; Invoke-Expression $t.Substring($t.IndexOf($m))"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$t = Get-Content -Raw -LiteralPath $env:SUITE_BAT; $m = '#SUITEPS' + '_BEGIN'; Invoke-Expression $t.Substring($t.IndexOf($m))"
 set "RC=%ERRORLEVEL%"
 
 echo.
