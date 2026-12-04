@@ -10,7 +10,7 @@ O contexto ideal varia conforme o tipo de ferramenta de IA que você está usand
 
 | Item | Agente na IDE *(Antigravity, Cursor, Codex, Claude Code)* | Chat na Web *(Gemini, ChatGPT, Claude no navegador)* | Por quê? |
 | :--- | :--- | :--- | :--- |
-| **Arquivos do repositório** | **Não precisa anexar.** Apenas diga no prompt para ler `AGENTS.md` e `addons/_template_addon.py`. | **Anexe apenas 3 arquivos:**<br>1. `AGENTS.md`<br>2. `addons/_template_addon.py`<br>3. `core/addon_utils.py` | Ensina o contrato do `lab-suite` e evita que a IA invente leitura de arquivo ou código incompatível. |
+| **Arquivos do repositório** | **Não precisa anexar.** Apenas diga no prompt para ler `AGENTS.md`, `addons/_template_addon.py` e `community_addons/README.md`. | **Anexe apenas 3 arquivos:**<br>1. `AGENTS.md`<br>2. `addons/_template_addon.py`<br>3. `core/addon_utils.py` | Ensina o contrato do `lab-suite`, o catálogo da comunidade e evita que a IA invente leitura de arquivo ou código incompatível. |
 | **Dados reais da pesquisa** | **1 a 2 arquivos** de exemplo da pasta do experimento (`.csv`, `.txt`, `.tsv`, `.dat` ou `.xlsx`). | **1 a 2 arquivos** anexados (ou copie só o cabeçalho + primeiras **30–50 linhas** se o arquivo for muito grande). | Mostra separador, vírgula/ponto decimal, cabeçalhos extras do equipamento e nomes reais das colunas. Prefira 2 condições/amostras diferentes. |
 | **Referência visual *(altamente recomendado)*** | **1 a 2 prints de gráficos prontos** (do Origin, Excel ou artigo científico). | **1 a 2 prints de gráficos prontos** (arrastados/anexados na conversa). | Faz a IA acertar de primeira escalas (`linear` vs. `log`), unidades, posição de legendas, agrupamento de curvas e formato dos eixos. |
 | **Fórmulas e cálculos *(opcional)*** | Foto de caderno, print de artigo ou explicação informal no texto. | Foto de caderno, print de artigo ou explicação informal no texto. | Evita ambiguidade em derivadas, normalizações, áreas ou definições físicas específicas do seu grupo. |
@@ -51,10 +51,10 @@ Copie o bloco abaixo, preencha os campos entre `[colchetes]` e apague as instru�
 Quero criar um novo add-on para o `lab-suite` seguindo estritamente as regras do projeto.
 
 *(Se estiver em Agente na IDE, mantenha a linha abaixo; se estiver em Chat na Web, apague-a e anexe `AGENTS.md`, `addons/_template_addon.py` e `core/addon_utils.py`.)*
-Antes de escrever código, leia `AGENTS.md` e `addons/_template_addon.py` no repositório.
+Antes de escrever código, leia `AGENTS.md`, `addons/_template_addon.py` e `community_addons/README.md` no repositório.
 
 Dados do novo módulo:
-- Nome na aba e ordem sugerida: `[ex.: Transistores Sustentáveis (OFET)]`, arquivo `[ex.: addons/addon_ofet_transistores.py — sem numeração fixa no nome]`, `ORDER = [ex.: 70]`.
+- Nome na aba e ordem sugerida: `[ex.: Transistores Sustentáveis (OFET)]`, arquivo `[ex.: community_addons/addon_ofet_transistores.py — em snake_case, sem numeração fixa e sem _ inicial; se for apenas privado/local, use addons/addon_<nome>.py]`, `ORDER = [ex.: 70]`.
 
 1. O que é o experimento:
 [Explique brevemente a técnica, o equipamento e o tipo de amostra.]
@@ -71,15 +71,17 @@ Dados do novo módulo:
 5. Variações esperadas nos arquivos:
 [Informe se há cabeçalhos extras do equipamento, variações no nome das colunas, ida e volta na mesma tabela, ou padrões no nome do arquivo para inferir amostra/condição.]
 
-Requisitos técnicos:
+Requisitos técnicos e de entrega:
 - Baseie-se em `addons/_template_addon.py` e reutilize `core/addon_utils.py` e `core/presets_export.py`.
 - Separe funções puras de cálculo/plotagem da UI (`render(cfg_plot)`), sem `st.sidebar`, sem caminhos locais hardcoded e respeitando `cfg_plot`.
-- Inclua testes unitários das funções puras e valide com `.venv\Scripts\python.exe -m pytest tests -v`.
+- Salve o módulo diretamente em `community_addons/addon_<nome>.py` (pronto para commitar em uma branch e abrir Pull Request), sem alterar `app.py`, `core/`, add-ons existentes em `addons/` nem `requirements.txt` sem necessidade.
+- Atualize a tabela-catálogo em `community_addons/README.md` (`Arquivo`, `Técnica / Área`, `Autor`, `Dependências Extras`, `Descrição`).
+- Escreva testes unitários das funções puras em `tests/test_<nome>.py` importando de `community_addons.addon_<nome>` e valide tudo com `.venv\Scripts\python.exe -m pytest tests -v`.
 ```
 
 ### Exemplo Breve Preenchido *(Transistores Sustentáveis / OFET)*
 
-> - **Aba / arquivo:** `Transistores (OFET)`, arquivo `addons/addon_ofet_transistores.py` *(nome descritivo em `snake_case`, sem numeração fixa)*, `ORDER = 70`.
+> - **Aba / arquivo:** `Transistores (OFET)`, arquivo `community_addons/addon_ofet_transistores.py` *(nome descritivo em `snake_case`, sem numeração fixa e sem `_` inicial)*, `ORDER = 70`. Testes em `tests/test_ofet_transistores.py` importando de `community_addons.addon_ofet_transistores`, mais linha adicionada no catálogo de `community_addons/README.md`.
 > - **1. Experimento:** Caracterização elétrica de transistores orgânicos biodegradáveis (curvas de transferência $I_d \times V_g$ com varredura ida/volta e curvas de saída $I_d \times V_d$ em diferentes $V_g$).
 > - **2. Colunas:** `Vg` (V), `Vd` (V), `Id` (A) e `Ig` (A). Nos gráficos de transferência em escala log, plotar $|I_d|$ em A; na curva de saída, mostrar $I_d$ em µA.
 > - **3. Gráficos *(prints anexos)*:**
@@ -91,23 +93,39 @@ Requisitos técnicos:
 
 ---
 
-## 5. Como Salvar, Abrir, Validar e Compartilhar o Add-on Gerado
+## 5. Como Salvar, Testar Localmente, Validar e Enviar Pull Request
 
-### Passo A — Onde salvar o arquivo
-- **Se for apenas para seu uso privado / experimental:** salve o `.py` localmente dentro da pasta `addons/` usando um nome descritivo em `snake_case`, **sem numeração fixa** e **sem `_` no início**, por exemplo:
-  ```text
-  addons/addon_transistores.py
-  ```
-  *(Arquivos iniciados com `_`, como `_template_addon.py`, são ignorados pelo carregador do `app.py`, e a ordem na barra de abas é definida apenas por `ORDER`.)*
-  - **Alternativa sem mexer em pastas:** abra o `lab-suite`, vá na barra lateral esquerda em **🧩 Instalar / Gerenciar Add-ons**, envie o `.py` e clique em **📥 Validar e Instalar Add-on(s)**.
-- **Se quiser compartilhar o add-on com a comunidade:** **não** salve em `addons/` nem faça commit direto na `main`. Crie uma branch separada, salve o arquivo em **`community_addons/`**, atualize a tabela-catálogo de [`community_addons/README.md`](../community_addons/README.md) e abra um **Pull Request** seguindo [`.github/PULL_REQUEST_TEMPLATE.md`](../.github/PULL_REQUEST_TEMPLATE.md). *(Para testar o módulo no seu computador antes de abrir o PR, basta enviá-lo pela barra lateral ou copiá-lo temporariamente para `addons/`.)*
+### Passo A — Onde salvar o arquivo (Comunidade/Equipe vs. Privado)
 
-### Passo B — Abrir o `lab-suite` e testar com seus dados reais
-- **Windows:** dê dois cliques em `Iniciar_Suite.bat` (ou rode no terminal `.venv\Scripts\streamlit.exe run app.py`).
-- **Linux / macOS:** ative o ambiente virtual e rode `.venv/bin/streamlit run app.py`.
-- Confirme que a nova aba aparece na ordem esperada, teste com 2 ou 3 arquivos reais e confira os gráficos, presets visuais e o botão **📦 Gerar Pacote Consolidado (.ZIP)**.
+- **Padrão para contribuir com a equipe ou comunidade (via branch + Pull Request):**
+  - Crie uma branch separada antes de commitar (nunca envie direto para a `main`), por exemplo:
+    ```bash
+    git checkout -b feat/addon-ofet
+    ```
+  - Gere e mantenha versionados apenas os arquivos da sua contribuição:
+    - `community_addons/addon_<nome>.py` *(nome em `snake_case`, sem numeração fixa e sem `_` no início)*;
+    - linha correspondente na tabela de [`community_addons/README.md`](../community_addons/README.md);
+    - testes unitários em `tests/test_<nome>.py` importando de `community_addons.addon_<nome>`.
+  - Assim o módulo já nasce no lugar certo para commit e Pull Request, sem precisar mover arquivos depois.
 
-### Passo C — Rodar a validação automática de contrato (`pytest`)
+- **Se for estritamente privado / experimental apenas na sua máquina:**
+  - Salve localmente em `addons/addon_<nome>.py` *(sem numeração fixa e sem `_` no início — arquivos iniciados por `_`, como `_template_addon.py`, são ignorados pelo `app.py`)* e **não** adicione esse arquivo privado aos commits da suíte padrão.
+
+### Passo B — Testar localmente na interface sem quebrar o repositório
+
+O `app.py` **não** carrega os módulos de `community_addons/` automaticamente ao iniciar. Para abrir e testar seu novo add-on na interface com arquivos reais do laboratório:
+
+1. Inicie a aplicação:
+   - **Windows:** dê dois cliques em `Iniciar_Suite.bat` (ou rode `.venv\Scripts\streamlit.exe run app.py`).
+   - **Linux / macOS:** ative a `.venv` e rode `.venv/bin/streamlit run app.py`.
+2. Escolha uma das duas formas para carregar o add-on temporariamente na interface:
+   - **Opção 1 (pela interface):** na barra lateral esquerda, abra **🧩 Instalar / Gerenciar Add-ons**, selecione `community_addons/addon_<nome>.py` e clique em **📥 Validar e Instalar Add-on(s)**.
+   - **Opção 2 (cópia temporária manual):** copie `community_addons/addon_<nome>.py` para `addons/addon_<nome>.py` e clique em **🔄 Recarregar Pasta addons/** na barra lateral.
+3. Confirme que a nova aba aparece na posição definida por `ORDER`, teste com 2 ou 3 arquivos reais e confira os gráficos, presets visuais e o botão **📦 Gerar Pacote Consolidado (.ZIP)**.
+
+> **Importante antes do commit:** as duas opções acima criam uma cópia local em `addons/addon_<nome>.py` apenas para o teste interativo. Se você corrigir algo durante o teste, garanta que a versão final está salva em `community_addons/addon_<nome>.py` e **apague a cópia temporária de `addons/` antes de fazer o `git commit`**, mantendo versionado apenas o arquivo de `community_addons/`.
+
+### Passo C — Rodar a validação automática (`pytest`)
 No terminal, dentro da pasta do repositório, execute:
 
 ```bash
@@ -126,6 +144,22 @@ O teste [`tests/test_addon_contract.py`](../tests/test_addon_contract.py) valida
 - se não há nenhuma chamada proibida a `st.sidebar`.
 
 Se algum erro aparecer na tela ou no `pytest`, **copie a mensagem de erro completa e cole de volta para a IA** — normalmente ela corrige em uma única iteração.
+
+### Passo D — Checklist rápido pré-commit (antes de `git commit` / `git push`)
+
+Antes de gravar o commit e enviar sua branch para o Pull Request, confira estes 5 itens rápidos:
+
+- [ ] **Branch correta:** execute `git branch --show-current` e confirme que **não** está na `main`.
+- [ ] **Apenas os arquivos do seu add-on na branch:** rode `git status` e verifique que somente `community_addons/addon_<nome>.py`, `community_addons/README.md` e `tests/test_<nome>.py` serão commitados *(sem cópia temporária esquecida em `addons/` e sem edições desnecessárias em `app.py`, `core/` ou nos add-ons padrão de `addons/`)*.
+- [ ] **Dependências enxutas:** confirme que `requirements.txt` não foi modificado/inflado sem real necessidade *(se precisar de biblioteca extra indispensável, documente-a na coluna **Dependências Extras** de `community_addons/README.md`)*.
+- [ ] **Testes passando:** `.venv\Scripts\python.exe -m pytest tests -v` passou sem falhas após o último ajuste.
+- [ ] **Envio limpo:** adicione apenas os arquivos esperados e envie sua branch:
+  ```bash
+  git add community_addons/addon_<nome>.py community_addons/README.md tests/test_<nome>.py
+  git commit -m "feat: adiciona community_addons/addon_<nome>"
+  git push -u origin HEAD
+  ```
+  Em seguida, abra o Pull Request seguindo [`.github/PULL_REQUEST_TEMPLATE.md`](../.github/PULL_REQUEST_TEMPLATE.md).
 
 ---
 

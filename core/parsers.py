@@ -801,6 +801,78 @@ def extrair_solartron_eis(
     return out, res
 
 
+_MARCADORES_RODAPE_UVVIS = (
+    "collection time",
+    "scan rate",
+    "instrument",
+    "operator",
+    "software",
+    "data interval",
+    "baseline",
+    "method",
+    "comments",
+    "start (nm)",
+    "stop (nm)",
+    "sample name",
+    "ordinate",
+    "abscissa",
+    "averaging time",
+    "s.b.w",
+    "sbw",
+)
+
+
+def _recortar_rodape_metadados_uvvis(linhas: List[str], sep_hint: str = "auto", dec_hint: str = "auto") -> Optional[List[str]]:
+    """
+    Detecta e remove rodapé de metadados de equipamento após bloco contínuo de dados UV-Vis
+    (>= 3 linhas numéricas), sem afetar tabelas simples sem rodapé.
+    """
+    if len(linhas) < 5:
+        return None
+
+    seps = [sep_hint] if sep_hint != "auto" else ["\t", ";", ",", r"\s+"]
+    decs = [dec_hint] if dec_hint != "auto" else [".", ","]
+    sep_esc: Optional[str] = None if sep_hint == "auto" else sep_hint
+    cont_num = 0
+    visto_vazio_apos_dados = False
+    idx_vazio = -1
+
+    for idx, linha in enumerate(linhas):
+        s = linha.strip()
+        if not s:
+            if cont_num >= 3 and not visto_vazio_apos_dados:
+                visto_vazio_apos_dados = True
+                idx_vazio = idx
+            continue
+
+        s_low = s.lower()
+        eh_marcador = any(m in s_low for m in _MARCADORES_RODAPE_UVVIS)
+        if cont_num >= 3 and eh_marcador:
+            corte = idx_vazio if visto_vazio_apos_dados else idx
+            return linhas[:corte]
+
+        ok_num = False
+        if sep_esc is None:
+            for sp in seps:
+                if any(_avaliar_linha_numerica(s, sp, d)[0] for d in decs):
+                    sep_esc = sp
+                    ok_num = True
+                    break
+        else:
+            ok_num = any(_avaliar_linha_numerica(s, sep_esc, d)[0] for d in decs)
+
+        if ok_num:
+            if visto_vazio_apos_dados:
+                visto_vazio_apos_dados = False
+                idx_vazio = -1
+            cont_num += 1
+        elif cont_num >= 3:
+            corte = idx_vazio if visto_vazio_apos_dados else idx
+            return linhas[:corte]
+
+    return None
+
+
 def extrair_cary_uvvis(
     conteudo_bytes: bytes,
     nome_arquivo: str = "Espectro",
@@ -812,39 +884,53 @@ def extrair_cary_uvvis(
     if opts.skip_extra > 0 and opts.skip_extra < len(linhas):
         linhas = linhas[opts.skip_extra:]
 
-    nome_limpo_arq = re.sub(r"\.(csv|txt|dat|dsp)$", "", nome_arquivo, flags=re.IGNORECASE)
+    nome_limpo_arq = re.sub(r"\.(csv|txt|dat|dsp|tsv)$", "", nome_arquivo, flags=re.IGNORECASE)
 
-    linhas_nao_vazias = [(i, l) for i, l in enumerate(linhas[:8]) if l.strip()]
+    linhas_nao_vazias = [(i, l) for i, l in enumerate(linhas[:25]) if l.strip()]
     if len(linhas_nao_vazias) >= 3:
-        idx_l0, l0 = linhas_nao_vazias[0]
-        idx_l1, l1 = linhas_nao_vazias[1]
-        sep_cary = opts.sep if opts.sep != "auto" else (
-            ";" if l1.count(";") > l1.count(",") and l1.count(";") >= 2 else (
-                "\t" if l1.count("\t") >= 2 else ","
+        cand_cary = None
+        for pos, (idx_cand, l_cand) in enumerate(linhas_nao_vazias[:-1]):
+            sep_cand = opts.sep if opts.sep != "auto" else (
+                ";" if l_cand.count(";") > l_cand.count(",") and l_cand.count(";") >= 2 else (
+                    "\t" if l_cand.count("\t") >= 2 else ","
+                )
             )
-        )
-        toks_l0 = _split_linha_candidato(l0, sep_cary)
-        toks_l1 = _split_linha_candidato(l1, sep_cary)
+            toks_cand = _split_linha_candidato(l_cand, sep_cand)
+            n_wl_headers = sum(
+                1 for t in toks_cand
+                if any(w in t.lower() for w in ["wave", "nm", "compr", "lambda", "λ"])
+            )
+            if n_wl_headers >= 2 and len(toks_cand) >= 4:
+                toks_nomes = _split_linha_candidato(linhas_nao_vazias[pos - 1][1], sep_cand) if pos > 0 else []
+                cand_cary = (idx_cand, sep_cand, toks_nomes, toks_cand)
+                break
 
-        n_wl_headers = sum(
-            1 for t in toks_l1
-            if any(w in t.lower() for w in ["wave", "nm", "compr", "lambda", "λ"])
-        )
-        if n_wl_headers >= 2 and len(toks_l1) >= 4:
+        if cand_cary is not None:
+            idx_l1, sep_cary, toks_l0, toks_l1 = cand_cary
+            n_pares = len(toks_l1) // 2
             espectros_cary: List[Dict[str, Any]] = []
             linhas_dados_cary = []
             for linha_d in linhas[idx_l1 + 1:]:
                 s_d = linha_d.strip()
                 if not s_d:
-                    if len(linhas_dados_cary) >= 5:
+                    if len(linhas_dados_cary) >= 3:
                         break
                     continue
                 toks_d = _split_linha_candidato(s_d, sep_cary)
-                v0 = converter_token_float(toks_d[0] if len(toks_d) > 0 else "", opts.decimal)
-                v1 = converter_token_float(toks_d[1] if len(toks_d) > 1 else "", opts.decimal)
-                if np.isfinite(v0) and np.isfinite(v1):
+                any_par_valido = False
+                for p in range(n_pares):
+                    c_wl = 2 * p
+                    c_ab = 2 * p + 1
+                    if c_ab >= len(toks_d):
+                        break
+                    vp_wl = converter_token_float(toks_d[c_wl], opts.decimal)
+                    vp_ab = converter_token_float(toks_d[c_ab], opts.decimal)
+                    if np.isfinite(vp_wl) and np.isfinite(vp_ab):
+                        any_par_valido = True
+                        break
+                if any_par_valido:
                     linhas_dados_cary.append(toks_d)
-                elif len(linhas_dados_cary) >= 5:
+                elif len(linhas_dados_cary) >= 3:
                     break
 
             if linhas_dados_cary:
@@ -852,7 +938,6 @@ def extrair_cary_uvvis(
                 matriz_str = [r + [""] * (max_cols - len(r)) for r in linhas_dados_cary]
                 df_cary_raw = pd.DataFrame(matriz_str)
 
-                n_pares = len(toks_l1) // 2
                 for p in range(n_pares):
                     c_wl = 2 * p
                     c_ab = 2 * p + 1
@@ -881,7 +966,18 @@ def extrair_cary_uvvis(
                     )
                     return espectros_cary, meta_cary
 
-    res = ler_arquivo_cientifico(conteudo_bytes, opts)
+    linhas_sem_rodape = _recortar_rodape_metadados_uvvis(linhas, opts.sep, opts.decimal)
+    if linhas_sem_rodape is not None and len(linhas_sem_rodape) < len(linhas):
+        opts_corte = OpcoesParser(
+            sep=opts.sep,
+            decimal=opts.decimal,
+            encoding="utf-8",
+            skip_extra=0,
+        )
+        res = ler_arquivo_cientifico("\n".join(linhas_sem_rodape).encode("utf-8"), opts_corte)
+        res.encoding_usado = enc_usado
+    else:
+        res = ler_arquivo_cientifico(conteudo_bytes, opts)
     df = res.df
     if df.empty or df.shape[1] < 2:
         raise ValueError(f"Não foi possível extrair pares (Comprimento de Onda, Absorbância) de '{nome_arquivo}'.")

@@ -21,6 +21,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.figure import Figure
+from scipy.signal import savgol_filter
 
 from core.addon_utils import (
     MetadadosArquivo,
@@ -34,7 +35,14 @@ from core.addon_utils import (
     ler_tabela_flexivel,
     mapear_colunas_por_alias,
 )
-from core.parsers import OpcoesParser, ResultadoLeituraTabela, extrair_keithley_iv
+from core.parsers import (
+    OpcoesParser,
+    ResultadoLeituraTabela,
+    _split_linha_candidato,
+    converter_token_float,
+    decodificar_bytes_seguro,
+    extrair_keithley_iv,
+)
 from core.plotting import fmt_cientifico, fmt_num
 from core.presets_export import cor_da_paleta, estilo_serie_cfg
 
@@ -81,7 +89,7 @@ UNIDADES_IV_REGISTRO: Dict[str, str] = {
 }
 
 _ALIASES_IV_LONGOS: Dict[str, Tuple[str, ...]] = {
-    "time": ("Time", "Tempo", "Timestamp", "Elapsed", "Time (s)", "Tempo (s)"),
+    "time": ("Time Stamp (sec)", "Time Stamp", "Time", "Tempo", "Timestamp", "Elapsed", "Time (s)", "Tempo (s)"),
     "voltage": (
         "Source Voltage",
         "Voltage",
@@ -143,7 +151,7 @@ _TOKENS_EXATOS_CORRENTE = {
     "current",
     "corrente",
 }
-_TOKENS_EXATOS_TEMPO = {"t", "time", "tempo", "sec"}
+_TOKENS_EXATOS_TEMPO = {"t", "time", "tempo", "sec", "timestamp"}
 
 _RE_SECAO_UNIDADE = re.compile(r"(?:\(([^)]+)\)|\[([^\]]+)\]|/\s*([a-zA-Zµμ]+)\s*$)")
 _MARCADORES_SERIE = ("o", "s", "^", "D", "v", "P", "X", "<", ">")
@@ -211,6 +219,20 @@ def mapear_colunas_iv(colunas: Sequence[str]) -> Dict[str, Optional[str]]:
             tok = _token_base_coluna(col)
             if tok in conjunto:
                 mapa[papel] = col
+                usadas.add(col)
+                break
+
+    # Compatibilidade segura com LabWorks (`Source` -> tensão, `Measure` -> corrente)
+    if mapa.get("voltage") is None:
+        for col in cols_str:
+            if col not in usadas and _token_base_coluna(col) == "source":
+                mapa["voltage"] = col
+                usadas.add(col)
+                break
+    if mapa.get("current") is None:
+        for col in cols_str:
+            if col not in usadas and _token_base_coluna(col) == "measure":
+                mapa["current"] = col
                 usadas.add(col)
                 break
 
@@ -339,6 +361,150 @@ def construir_dataframe_iv(
     return out
 
 
+def _tentar_ler_labworks_iv(
+    conteudo_bytes: bytes,
+    nome_arquivo: str = "dados.csv",
+    opcoes: Optional[OpcoesParser] = None,
+) -> Optional[Tuple[TabelaCarregada, Dict[str, str], List[str]]]:
+    """
+    Leitor dedicado e seguro para arquivos `LabWorks Log Data File` (`[Header]`, `[Data]`,
+    `Time Stamp (sec),Source,Measure`), ignorando metadados e linhas vazias/incompletas.
+    Retorna `None` imediatamente se o arquivo não apresentar assinatura LabWorks.
+    """
+    opts = opcoes or OpcoesParser()
+    texto, enc_usado = decodificar_bytes_seguro(conteudo_bytes, opts.encoding)
+    linhas = texto.splitlines()
+    if opts.skip_extra > 0 and opts.skip_extra < len(linhas):
+        linhas = linhas[opts.skip_extra:]
+
+    if len(linhas) < 4:
+        return None
+
+    topo = [ln.strip().lower() for ln in linhas[:80]]
+    tem_assinatura = any("labworks log data file" in s for s in topo)
+    idx_header = next((i for i, s in enumerate(topo) if s == "[header]"), None)
+    idx_data = next((i for i, ln in enumerate(linhas) if ln.strip().lower() in ("[data]", "[dados]")), None)
+
+    if idx_data is None:
+        return None
+    if not tem_assinatura and idx_header is None:
+        return None
+
+    # Extrair pares chave/valor de [Header]
+    meta_hdr: Dict[str, str] = {}
+    ini_hdr = (idx_header + 1) if idx_header is not None else 0
+    for ln in linhas[ini_hdr:idx_data]:
+        s = ln.strip()
+        if not s:
+            continue
+        for sep_kv in ("=", ":", ","):
+            if sep_kv in s:
+                k, v = s.split(sep_kv, 1)
+                if k.strip():
+                    meta_hdr[k.strip().lower()] = v.strip()
+                break
+
+    # Localizar linha de cabeçalho imediatamente após [Data]
+    idx_cols: Optional[int] = None
+    for idx in range(idx_data + 1, len(linhas)):
+        if linhas[idx].strip():
+            idx_cols = idx
+            break
+    if idx_cols is None:
+        return None
+
+    linha_hdr = linhas[idx_cols]
+    if opts.sep != "auto":
+        sep_lw = opts.sep
+    elif linha_hdr.count("\t") >= 2:
+        sep_lw = "\t"
+    elif linha_hdr.count(";") > linha_hdr.count(",") and linha_hdr.count(";") >= 1:
+        sep_lw = ";"
+    else:
+        sep_lw = ","
+
+    cols_hdr_raw = _split_linha_candidato(linha_hdr, sep_lw)
+    if cols_hdr_raw and cols_hdr_raw[-1] == "":
+        cols_hdr_raw = cols_hdr_raw[:-1]
+    if len(cols_hdr_raw) < 2:
+        return None
+
+    cols_hdr: List[str] = []
+    vistas: Dict[str, int] = {}
+    for pos, nome_c in enumerate(cols_hdr_raw):
+        base = nome_c.strip() or f"Col_{pos + 1}"
+        cont = vistas.get(base, 0) + 1
+        vistas[base] = cont
+        cols_hdr.append(base if cont == 1 else f"{base}_{cont}")
+
+    n_cols = len(cols_hdr)
+    linhas_candidatas: List[List[str]] = []
+    n_incompletas = 0
+
+    for ln in linhas[idx_cols + 1:]:
+        s = ln.strip()
+        if not s:
+            continue
+        if s.startswith("[") and s.endswith("]"):
+            break
+        toks = _split_linha_candidato(s, sep_lw)
+        if len(toks) > n_cols and toks[-1] == "":
+            toks = toks[:-1]
+        if len(toks) < n_cols or any(t.strip() == "" for t in toks[:n_cols]):
+            n_incompletas += 1
+            continue
+        linhas_candidatas.append(toks[:n_cols])
+
+    if len(linhas_candidatas) < 2:
+        return None
+
+    if opts.decimal != "auto":
+        dec_lw = opts.decimal
+    else:
+        amostra_txt = " ".join(" ".join(r) for r in linhas_candidatas[:20])
+        dec_lw = "," if (sep_lw != "," and "," in amostra_txt and "." not in amostra_txt) else "."
+
+    linhas_validas: List[List[str]] = []
+    for toks in linhas_candidatas:
+        n_fin = sum(1 for t in toks if np.isfinite(converter_token_float(t, dec_lw)))
+        if n_fin < 2:
+            n_incompletas += 1
+            continue
+        linhas_validas.append(toks)
+
+    if len(linhas_validas) < 2:
+        return None
+
+    df_bruto = pd.DataFrame(linhas_validas, columns=cols_hdr)
+    df_num, cols_num = _normalizar_colunas_numericas(df_bruto, dec_lw)
+    df_num = df_num.dropna(how="all").reset_index(drop=True)
+    if len(df_num) < 2 or len(cols_num) < 2:
+        return None
+
+    meta_lw = ResultadoLeituraTabela(
+        df=df_bruto.head(30),
+        encoding_usado=enc_usado,
+        sep_usado=sep_lw,
+        decimal_usado=dec_lw,
+        linha_inicio_dados=idx_cols + 1,
+        tem_cabecalho=True,
+        linhas_brutas_topo=linhas[:15],
+    )
+    tab = TabelaCarregada(
+        nome_arquivo=str(nome_arquivo),
+        df=df_num,
+        df_bruto=df_bruto,
+        colunas_numericas=cols_num,
+        meta_leitura=meta_lw,
+    )
+    avisos_lw: List[str] = []
+    if n_incompletas > 0:
+        avisos_lw.append(
+            f"{n_incompletas} linha(s) incompleta(s) ou truncada(s) foram ignoradas com segurança no bloco [Data] LabWorks."
+        )
+    return tab, meta_hdr, avisos_lw
+
+
 def ler_arquivo_iv_universal(
     conteudo_bytes: bytes,
     nome_arquivo: str = "dados.csv",
@@ -353,7 +519,7 @@ def ler_arquivo_iv_universal(
 ) -> CurvaIVCarregada:
     """
     Lê curvas I×V de qualquer equipamento/planilha (arquivos com ou sem extensão:
-    `.csv`, `.txt`, `.tsv`, `.dat`, `.xlsx`) com fallback integral para
+    `LabWorks Log Data File`, `.csv`, `.txt`, `.tsv`, `.dat`, `.xlsx`) com fallback integral para
     `extrair_keithley_iv` em arquivos legados.
     """
     _, ext = _extrair_stem_e_extensao(nome_arquivo)
@@ -362,36 +528,57 @@ def ler_arquivo_iv_universal(
 
     tab: Optional[TabelaCarregada] = None
     erro_flex: Optional[Exception] = None
-    try:
-        tab = ler_tabela_flexivel(
-            conteudo_bytes,
-            nome_arquivo=nome_arquivo,
-            opcoes=opcoes,
-            converter_numericas=True,
-            min_linhas=2,
-            min_colunas_numericas=2,
-        )
-    except Exception as exc:  # noqa: BLE001
-        erro_flex = exc
-        if ext in ("xlsx", "xls"):
-            raise
-        misto = _tentar_leitura_mista(conteudo_bytes, opcoes)
-        if misto is not None:
-            df_m, meta_m = misto
-            df_n, cols_n = _normalizar_colunas_numericas(df_m, meta_m.decimal_usado)
-            df_n = df_n.dropna(how="all").reset_index(drop=True)
-            if len(df_n) >= 2 and len(cols_n) >= 2:
-                tab = TabelaCarregada(
-                    nome_arquivo=str(nome_arquivo),
-                    df=df_n,
-                    df_bruto=df_m,
-                    colunas_numericas=cols_n,
-                    meta_leitura=meta_m,
-                )
+    origem_parser_pref: Optional[str] = None
+    meta_labworks: Dict[str, str] = {}
+
+    if ext not in ("xlsx", "xls"):
+        res_lw = _tentar_ler_labworks_iv(conteudo_bytes, nome_arquivo, opcoes=opcoes)
+        if res_lw is not None:
+            tab, meta_labworks, avisos_lw = res_lw
+            avisos.extend(avisos_lw)
+            origem_parser_pref = "labworks"
+
+    if tab is None:
+        try:
+            tab = ler_tabela_flexivel(
+                conteudo_bytes,
+                nome_arquivo=nome_arquivo,
+                opcoes=opcoes,
+                converter_numericas=True,
+                min_linhas=2,
+                min_colunas_numericas=2,
+            )
+        except Exception as exc:  # noqa: BLE001
+            erro_flex = exc
+            if ext in ("xlsx", "xls"):
+                raise
+            misto = _tentar_leitura_mista(conteudo_bytes, opcoes)
+            if misto is not None:
+                df_m, meta_m = misto
+                df_n, cols_n = _normalizar_colunas_numericas(df_m, meta_m.decimal_usado)
+                df_n = df_n.dropna(how="all").reset_index(drop=True)
+                if len(df_n) >= 2 and len(cols_n) >= 2:
+                    tab = TabelaCarregada(
+                        nome_arquivo=str(nome_arquivo),
+                        df=df_n,
+                        df_bruto=df_m,
+                        colunas_numericas=cols_n,
+                        meta_leitura=meta_m,
+                    )
 
     if tab is not None:
         cols_num = list(tab.colunas_numericas)
         mapa = mapear_colunas_iv(cols_num)
+
+        if origem_parser_pref == "labworks" and meta_labworks:
+            src_fn = meta_labworks.get("source function", "").lower()
+            meas_fn = meta_labworks.get("measure function", "").lower()
+            if "current" in src_fn and "volt" in meas_fn:
+                col_src = next((c for c in cols_num if _token_base_coluna(c) == "source"), None)
+                col_meas = next((c for c in cols_num if _token_base_coluna(c) == "measure"), None)
+                if col_src and col_meas:
+                    mapa["voltage"] = col_meas
+                    mapa["current"] = col_src
 
         col_v_esc = col_v if (col_v and col_v in tab.df.columns) else mapa.get("voltage")
         col_i_esc = col_i if (col_i and col_i in tab.df.columns) else mapa.get("current")
@@ -440,7 +627,7 @@ def ler_arquivo_iv_universal(
                     col_t_origem=str(col_t_esc) if col_t_esc else None,
                     fator_v_origem=fv,
                     fator_i_origem=fi,
-                    origem_parser="universal" if ext not in ("xlsx", "xls") else "excel",
+                    origem_parser=origem_parser_pref or ("universal" if ext not in ("xlsx", "xls") else "excel"),
                     meta_leitura=tab.meta_leitura,
                     metadados=meta_nome,
                     avisos=avisos,
@@ -1150,6 +1337,287 @@ def plotar_iv_histerese(
     return fig
 
 
+def calcular_condutancia_diferencial(
+    v: Sequence[float],
+    i: Sequence[float],
+    *,
+    suavizar_janela: int = 0,
+    ordem_poly: int = 2,
+    piso_g: float = 1e-18,
+) -> Dict[str, Any]:
+    """
+    Calcula a condutância diferencial `dI/dV` (S) e a resistência diferencial `R_diff = (dI/dV)⁻¹` (Ω)
+    sobre tensões ordenadas e únicas, com suavização Savitzky–Golay opcional (`suavizar_janela >= 5`).
+    """
+    v_arr = np.asarray(v, dtype=float)
+    i_arr = np.asarray(i, dtype=float)
+    if len(v_arr) != len(i_arr):
+        raise ValueError("Vetores de Tensão e Corrente devem possuir o mesmo comprimento.")
+
+    mask = np.isfinite(v_arr) & np.isfinite(i_arr)
+    if int(np.sum(mask)) < 3:
+        raise ValueError("São necessários pelo menos 3 pontos válidos para calcular dI/dV.")
+
+    df_ord = (
+        pd.DataFrame({"V": np.round(v_arr[mask], 6), "I": i_arr[mask]})
+        .groupby("V", as_index=False)["I"]
+        .mean()
+        .sort_values("V")
+    )
+    if len(df_ord) < 3 or float(np.ptp(df_ord["V"])) <= 1e-15:
+        raise ValueError("São necessários pelo menos 3 valores distintos de tensão para calcular dI/dV.")
+
+    v_u = df_ord["V"].to_numpy(dtype=float)
+    i_u = df_ord["I"].to_numpy(dtype=float)
+
+    janela_ef = 0
+    i_proc = i_u.copy()
+    if int(suavizar_janela) >= 5 and len(i_u) >= 5:
+        win = min(int(suavizar_janela), len(i_u))
+        if win % 2 == 0:
+            win -= 1
+        ord_ef = min(int(ordem_poly), win - 1)
+        if win >= 5 and ord_ef >= 1 and win > ord_ef:
+            i_proc = savgol_filter(i_u, window_length=win, polyorder=ord_ef)
+            janela_ef = win
+
+    g_diff = np.gradient(i_proc, v_u)
+    r_diff = np.where(np.abs(g_diff) > float(piso_g), 1.0 / g_diff, np.nan)
+    r_valid = r_diff[np.isfinite(r_diff)]
+    idx_g_max = int(np.argmax(g_diff))
+
+    return {
+        "v": v_u,
+        "i": i_u,
+        "i_suavizada": i_proc,
+        "g_diff_s": g_diff,
+        "r_diff_ohm": r_diff,
+        "janela_suavizacao": janela_ef,
+        "g_diff_media_s": float(np.mean(g_diff)),
+        "g_diff_mediana_s": float(np.median(g_diff)),
+        "g_diff_max_s": float(g_diff[idx_g_max]),
+        "g_diff_min_s": float(np.min(g_diff)),
+        "v_g_diff_max_v": float(v_u[idx_g_max]),
+        "r_diff_mediana_ohm": float(np.median(r_valid)) if len(r_valid) > 0 else float("nan"),
+        "n_pontos": int(len(v_u)),
+    }
+
+
+def calcular_residuo_linear_iv(
+    v: Sequence[float],
+    i: Sequence[float],
+    *,
+    fator_geom: Optional[float] = None,
+    espessura_cm: Optional[float] = None,
+    area_cm2: Optional[float] = None,
+    incluir_intercepto: bool = True,
+) -> Dict[str, Any]:
+    """
+    Calcula o resíduo em relação ao ajuste linear/ôhmico (`ΔI = I - I_linear`),
+    RMSE, máximo desvio absoluto e índice de não-linearidade (%).
+    """
+    v_arr = np.asarray(v, dtype=float)
+    i_arr = np.asarray(i, dtype=float)
+    if len(v_arr) != len(i_arr):
+        raise ValueError("Vetores de Tensão e Corrente devem possuir o mesmo comprimento.")
+
+    mask = np.isfinite(v_arr) & np.isfinite(i_arr)
+    v_ok = v_arr[mask]
+    i_ok = i_arr[mask]
+    if len(v_ok) < 2 or float(np.ptp(v_ok)) <= 1e-15:
+        raise ValueError("São necessários pelo menos 2 pontos distintos de tensão para o resíduo linear.")
+
+    ordem = np.argsort(v_ok)
+    v_ord = v_ok[ordem]
+    i_ord = i_ok[ordem]
+
+    fit = ajustar_regime_ohmico(
+        v_ord,
+        i_ord,
+        fator_geom=fator_geom,
+        espessura_cm=espessura_cm,
+        area_cm2=area_cm2,
+    )
+
+    if incluir_intercepto:
+        i_fit = float(fit["intercept"]) + float(fit["slope"]) * v_ord
+    else:
+        denom = float(np.sum(v_ord ** 2))
+        if denom <= 1e-30:
+            raise ValueError("Tensão nula em todos os pontos; não é possível ajustar reta pela origem.")
+        slope_0 = float(np.sum(v_ord * i_ord) / denom)
+        i_fit = slope_0 * v_ord
+        fit = dict(fit)
+        fit["slope"] = slope_0
+        fit["conductance_s"] = slope_0
+        fit["intercept"] = 0.0
+        fit["r_ohms"] = (1.0 / slope_0) if abs(slope_0) > 1e-30 else float("nan")
+        ss_res_0 = float(np.sum((i_ord - i_fit) ** 2))
+        ss_tot_0 = float(np.sum((i_ord - np.mean(i_ord)) ** 2))
+        fit["r2"] = 1.0 - (ss_res_0 / ss_tot_0) if ss_tot_0 > 0 else 1.0
+        fit["rmse_a"] = float(np.sqrt(np.mean((i_ord - i_fit) ** 2)))
+
+    residuo = i_ord - i_fit
+    escala_i = max(1e-15, float(np.max(np.abs(i_ord))))
+    residuo_rel_pct = (residuo / escala_i) * 100.0
+    rmse_a = float(np.sqrt(np.mean(residuo ** 2)))
+    idx_max = int(np.argmax(np.abs(residuo)))
+
+    return {
+        "v": v_ord,
+        "i": i_ord,
+        "i_fit": i_fit,
+        "residuo_a": residuo,
+        "residuo_rel_pct": residuo_rel_pct,
+        "rmse_a": rmse_a,
+        "residuo_max_abs_a": float(abs(residuo[idx_max])),
+        "v_residuo_max_v": float(v_ord[idx_max]),
+        "nao_linearidade_pct": float((rmse_a / escala_i) * 100.0),
+        "incluir_intercepto": bool(incluir_intercepto),
+        "fit": fit,
+    }
+
+
+def plotar_iv_diferencial(
+    series_diff: Sequence[Mapping[str, Any]],
+    cfg_plot: Mapping[str, Any],
+    *,
+    xlabel: str,
+    ylabel: str,
+    titulo: Optional[str] = None,
+    unid_v: str = "V",
+    grandeza: str = "g",
+    fator_escala: float = 1.0,
+    anotacoes: Sequence[str] = (),
+) -> Figure:
+    """Plota condutância diferencial (`dI/dV`) ou resistência diferencial (`R_diff`) por tensão."""
+    if not series_diff:
+        raise ValueError("Nenhuma série disponível para o gráfico diferencial.")
+
+    mult_v = UNIDADES_TENSAO[unid_v]
+    fig, ax = plt.subplots(
+        figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.2))),
+        dpi=150,
+    )
+    lw, ms = estilo_serie_cfg(cfg_plot)
+    ax.axhline(0.0, color="#666666", linestyle="--", linewidth=0.85, zorder=1)
+    ax.axvline(0.0, color="#666666", linestyle=":", linewidth=0.85, zorder=1)
+
+    chave_y = "r_diff_ohm" if str(grandeza).lower() == "r" else "g_diff_s"
+    plotou = False
+    for idx, serie in enumerate(series_diff):
+        v_arr = np.asarray(serie["v"], dtype=float) * mult_v
+        y_arr = np.asarray(serie[chave_y], dtype=float) * float(fator_escala)
+        mask = np.isfinite(v_arr) & np.isfinite(y_arr)
+        if not np.any(mask):
+            continue
+        cor = str(serie.get("cor") or cor_da_paleta(idx, cfg_plot))
+        marcador = str(serie.get("marcador") or _MARCADORES_SERIE[idx % len(_MARCADORES_SERIE)])
+        ax.plot(
+            v_arr[mask],
+            y_arr[mask],
+            linestyle=str(serie.get("linestyle", "-")),
+            marker=marcador,
+            color=cor,
+            linewidth=lw,
+            markersize=max(3.0, ms * 0.75),
+            label=str(serie.get("rotulo") or f"Série {idx + 1}"),
+            zorder=3 + idx,
+        )
+        plotou = True
+
+    if not plotou:
+        plt.close(fig)
+        raise ValueError("Não há valores finitos suficientes para plotar a grandeza diferencial.")
+
+    if anotacoes:
+        ax.text(
+            0.04,
+            0.94,
+            "\n".join(anotacoes),
+            transform=ax.transAxes,
+            fontsize=max(8, int(cfg_plot.get("font_labels", 12)) - 1),
+            verticalalignment="top",
+        )
+
+    aplicar_estilo_figura(
+        fig,
+        ax,
+        cfg_plot,
+        xlabel=xlabel,
+        ylabel=ylabel,
+        titulo=titulo,
+        legenda_loc="best",
+        labelpad=7,
+    )
+    return fig
+
+
+def plotar_iv_residuo_linear(
+    series_res: Sequence[Mapping[str, Any]],
+    cfg_plot: Mapping[str, Any],
+    *,
+    xlabel: str,
+    ylabel: str,
+    titulo: Optional[str] = None,
+    unid_v: str = "V",
+    unid_i: str = "µA",
+    area_cm2: Optional[float] = None,
+    anotacoes: Sequence[str] = (),
+) -> Figure:
+    """Plota o resíduo linear `ΔI = I - I_linear` (ou `ΔJ`) vs. Tensão respeitando `cfg_plot`."""
+    if not series_res:
+        raise ValueError("Nenhuma série disponível para o gráfico de resíduo linear.")
+
+    mult_v = UNIDADES_TENSAO[unid_v]
+    fig, ax = plt.subplots(
+        figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.2))),
+        dpi=150,
+    )
+    lw, ms = estilo_serie_cfg(cfg_plot)
+    ax.axhline(0.0, color="black", linestyle="-", linewidth=0.9, zorder=1)
+    ax.axvline(0.0, color="#666666", linestyle=":", linewidth=0.85, zorder=1)
+
+    for idx, serie in enumerate(series_res):
+        v_arr = np.asarray(serie["v"], dtype=float) * mult_v
+        y_res, _ = converter_eixo_y(serie["residuo_a"], unidade_corrente=unid_i, area_cm2=area_cm2)
+        cor = str(serie.get("cor") or cor_da_paleta(idx, cfg_plot))
+        marcador = str(serie.get("marcador") or _MARCADORES_SERIE[idx % len(_MARCADORES_SERIE)])
+        ax.plot(
+            v_arr,
+            y_res,
+            linestyle=str(serie.get("linestyle", "-")),
+            marker=marcador,
+            color=cor,
+            linewidth=lw,
+            markersize=max(3.0, ms * 0.75),
+            label=str(serie.get("rotulo") or f"Série {idx + 1}"),
+            zorder=3 + idx,
+        )
+
+    if anotacoes:
+        ax.text(
+            0.04,
+            0.94,
+            "\n".join(anotacoes),
+            transform=ax.transAxes,
+            fontsize=max(8, int(cfg_plot.get("font_labels", 12)) - 1),
+            verticalalignment="top",
+        )
+
+    aplicar_estilo_figura(
+        fig,
+        ax,
+        cfg_plot,
+        xlabel=xlabel,
+        ylabel=ylabel,
+        titulo=titulo,
+        legenda_loc="best",
+        labelpad=7,
+    )
+    return fig
+
+
 def construir_pacote_zip_iv(
     cfg_plot: Mapping[str, Any],
     *,
@@ -1159,6 +1627,7 @@ def construir_pacote_zip_iv(
     figuras: Optional[Mapping[str, Figure]] = None,
     metadados: Optional[Mapping[str, Any]] = None,
     avisos: Optional[Sequence[str]] = None,
+    tabelas_extras: Optional[Mapping[str, pd.DataFrame]] = None,
 ) -> bytes:
     """Empacota tabelas de métricas, curvas processadas, figuras e manifesto em `.zip`."""
     tabelas: Dict[str, pd.DataFrame] = {
@@ -1167,6 +1636,10 @@ def construir_pacote_zip_iv(
     }
     if df_diagnostico is not None and not df_diagnostico.empty:
         tabelas["tabelas/diagnostico_arquivos.csv"] = df_diagnostico
+    if tabelas_extras:
+        for nome_tab, df_tab in tabelas_extras.items():
+            if df_tab is not None and not df_tab.empty:
+                tabelas[nome_tab] = df_tab
 
     return exportar_resultados_zip(
         cfg_plot,

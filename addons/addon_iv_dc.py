@@ -38,7 +38,9 @@ from core.iv_core import (
     CurvaIVCarregada,
     ajustar_regime_ohmico,
     analisar_histerese_iv,
+    calcular_condutancia_diferencial,
     calcular_razao_retificacao,
+    calcular_residuo_linear_iv,
     construir_pacote_zip_iv,
     converter_eixo_y,
     formatar_condutividade_iv,
@@ -46,8 +48,10 @@ from core.iv_core import (
     integrar_trapezio,
     interpolar_ramo_iv,
     ler_arquivo_iv_universal,
+    plotar_iv_diferencial,
     plotar_iv_histerese,
     plotar_iv_linear,
+    plotar_iv_residuo_linear,
     plotar_iv_semilog,
 )
 from core.parsers import exibir_diagnostico_leitura
@@ -705,13 +709,232 @@ def _render_aba_histerese(
     }
 
 
+def _render_aba_diferencial_residuo(
+    *,
+    estado: Any,
+    cfg_efetivo: Dict[str, Any],
+    ativas: List[Dict[str, Any]],
+    v_grid: np.ndarray,
+    v_min_sel: float,
+    v_max_sel: float,
+    legenda_iv: str,
+    unid_v: str,
+    unid_i: str,
+    area_cm2: Optional[float],
+    rotulo_unid_y: str,
+    kw_geom: Dict[str, Any],
+    separar_padrao: bool,
+    usar_virgula: bool,
+) -> Optional[Dict[str, Any]]:
+    st.markdown("#### Condutância Diferencial ($dI/dV$) & Resíduo de Linearidade ($\\Delta I = I - I_{\\text{linear}}$)")
+    dc1, dc2, dc3, dc4 = st.columns([1.2, 1.0, 1.1, 1.0])
+    grandeza_diff = dc1.selectbox(
+        "Grandeza diferencial",
+        ["Condutância Diferencial dI/dV (S)", "Resistência Diferencial R_diff = (dI/dV)⁻¹ (Ω)"],
+        index=0,
+        key=estado.key("diff_grand"),
+    )
+    suav_janela = int(
+        dc2.select_slider(
+            "Suavização Savitzky–Golay (0 = direta)",
+            options=[0, 5, 7, 9, 11, 15],
+            value=0,
+            key=estado.key("diff_sg"),
+        )
+    )
+    separar_ciclos = dc3.checkbox(
+        "Separar ramos Ida/Volta (quando cíclico)",
+        value=separar_padrao,
+        key=estado.key("diff_sep"),
+    )
+    incluir_b = dc4.checkbox(
+        "Incluir intercepto b no resíduo linear",
+        value=True,
+        key=estado.key("res_inc_b"),
+    )
+
+    pares_ramos: List[Tuple[str, Optional[int], str]] = []
+    if separar_ciclos:
+        mat_i = _interpolar_ramo(ativas, v_grid, v_min_sel, v_max_sel, sinal_ramo=1)
+        mat_v = _interpolar_ramo(ativas, v_grid, v_min_sel, v_max_sel, sinal_ramo=-1)
+        if mat_i is not None:
+            pares_ramos.append(("Ida (ΔV > 0)", 1, "-"))
+        if mat_v is not None:
+            pares_ramos.append(("Volta (ΔV < 0)", -1, "--"))
+    if not pares_ramos:
+        pares_ramos.append(("Consolidado", None, "-"))
+
+    series_diff: List[Dict[str, Any]] = []
+    series_res: List[Dict[str, Any]] = []
+    frames_diff: List[pd.DataFrame] = []
+    frames_res: List[pd.DataFrame] = []
+    resumo_linhas: List[Dict[str, Any]] = []
+
+    eh_r_diff = grandeza_diff.startswith("Resistência")
+    mult_v = UNIDADES_TENSAO[unid_v]
+
+    for tag_ramo, sinal_r, ls in pares_ramos:
+        mat = _interpolar_ramo(ativas, v_grid, v_min_sel, v_max_sel, sinal_ramo=sinal_r)
+        if mat is None:
+            continue
+        i_mean = np.mean(mat, axis=0)
+        rot_serie = f"{legenda_iv} — {tag_ramo}" if len(pares_ramos) > 1 else legenda_iv
+
+        res_d = executar_com_aviso_ui(
+            calcular_condutancia_diferencial,
+            v_grid,
+            i_mean,
+            suavizar_janela=suav_janela,
+            contexto=f"condutância diferencial ({tag_ramo})",
+            fallback=None,
+        )
+        res_r = executar_com_aviso_ui(
+            calcular_residuo_linear_iv,
+            v_grid,
+            i_mean,
+            incluir_intercepto=incluir_b,
+            contexto=f"resíduo linear ({tag_ramo})",
+            fallback=None,
+            **kw_geom,
+        )
+        if res_d is None or res_r is None:
+            continue
+
+        series_diff.append(
+            {
+                "rotulo": rot_serie,
+                "v": res_d["v"],
+                "g_diff_s": res_d["g_diff_s"],
+                "r_diff_ohm": res_d["r_diff_ohm"],
+                "linestyle": ls,
+                "res": res_d,
+            }
+        )
+        series_res.append(
+            {
+                "rotulo": rot_serie,
+                "v": res_r["v"],
+                "residuo_a": res_r["residuo_a"],
+                "linestyle": ls,
+                "res": res_r,
+            }
+        )
+
+        frames_diff.append(
+            pd.DataFrame(
+                {
+                    "Serie": rot_serie,
+                    f"Tensao ({unid_v})": res_d["v"] * mult_v,
+                    "Corrente (A)": res_d["i"],
+                    "dI_dV (S)": res_d["g_diff_s"],
+                    "R_diff (Ohm)": res_d["r_diff_ohm"],
+                }
+            )
+        )
+        y_res_conv, _ = converter_eixo_y(res_r["residuo_a"], unidade_corrente=unid_i, area_cm2=area_cm2)
+        frames_res.append(
+            pd.DataFrame(
+                {
+                    "Serie": rot_serie,
+                    f"Tensao ({unid_v})": res_r["v"] * mult_v,
+                    "Corrente (A)": res_r["i"],
+                    "Ajuste_Linear (A)": res_r["i_fit"],
+                    "Residuo (A)": res_r["residuo_a"],
+                    f"Residuo ({rotulo_unid_y})": y_res_conv,
+                    "Residuo_Relativo (%)": res_r["residuo_rel_pct"],
+                }
+            )
+        )
+        resumo_linhas.append(
+            {
+                "Série": rot_serie,
+                "dI/dV Médio (S)": res_d["g_diff_media_s"],
+                "dI/dV Máx (S)": res_d["g_diff_max_s"],
+                "R_diff Mediana (Ω)": res_d["r_diff_mediana_ohm"],
+                "RMSE Linear (A)": res_r["rmse_a"],
+                "Não-linearidade (%)": res_r["nao_linearidade_pct"],
+            }
+        )
+
+    if not series_diff or not series_res:
+        msg_aviso("Não foi possível calcular dI/dV e resíduo linear para o intervalo selecionado.")
+        return None
+
+    xlabel_dr = f"Tensão, V ({unid_v})"
+    ylabel_diff = "Resistência Diferencial, R$_{diff}$ (Ω)" if eh_r_diff else "Condutância Diferencial, dI/dV (S)"
+    ylabel_res = f"Resíduo Linear, Δ{'J' if area_cm2 else 'I'} ({rotulo_unid_y})"
+
+    def _gerar_fig_diff() -> Figure:
+        return plotar_iv_diferencial(
+            series_diff,
+            cfg_efetivo,
+            xlabel=xlabel_dr,
+            ylabel=ylabel_diff,
+            unid_v=unid_v,
+            grandeza="r" if eh_r_diff else "g",
+        )
+
+    def _gerar_fig_res() -> Figure:
+        return plotar_iv_residuo_linear(
+            series_res,
+            cfg_efetivo,
+            xlabel=xlabel_dr,
+            ylabel=ylabel_res,
+            unid_v=unid_v,
+            unid_i=unid_i,
+            area_cm2=area_cm2,
+        )
+
+    fig_diff = executar_com_aviso_ui(_gerar_fig_diff, contexto="plotagem dI/dV", fallback=None)
+    fig_res = executar_com_aviso_ui(_gerar_fig_res, contexto="plotagem resíduo linear", fallback=None)
+
+    df_diff_csv = pd.concat(frames_diff, ignore_index=True)
+    df_res_csv = pd.concat(frames_res, ignore_index=True)
+
+    c_d, c_r = st.columns(2)
+    with c_d:
+        st.markdown("##### Condutância / Resistência Diferencial ($dI/dV$)")
+        if fig_diff is not None:
+            st.pyplot(fig_diff)
+            botao_download_figura(fig_diff, f"Diferencial_{legenda_iv}", cfg_efetivo, estado.key("fig_diff"))
+            plt.close(fig_diff)
+        d0 = series_diff[0]["res"]
+        st.metric("dI/dV Médio", f"{fmt_cientifico(d0['g_diff_media_s'], 3, None, usar_virgula)} S")
+        st.metric("dI/dV Máximo", f"{fmt_cientifico(d0['g_diff_max_s'], 3, None, usar_virgula)} S")
+        if np.isfinite(d0["r_diff_mediana_ohm"]):
+            st.metric("R_diff Mediana", f"{fmt_cientifico(d0['r_diff_mediana_ohm'], 3, None, usar_virgula)} Ω")
+        botao_download_csv(df_diff_csv, f"Dados_dIdV_{legenda_iv}", cfg_efetivo, estado.key("csv_diff"))
+
+    with c_r:
+        st.markdown("##### Desvio da Linearidade ($\\Delta I = I - I_{\\text{linear}}$)")
+        if fig_res is not None:
+            st.pyplot(fig_res)
+            botao_download_figura(fig_res, f"Residuo_Linear_{legenda_iv}", cfg_efetivo, estado.key("fig_res"))
+            plt.close(fig_res)
+        r0 = series_res[0]["res"]
+        st.metric("RMSE Linear", f"{fmt_cientifico(r0['rmse_a'], 3, None, usar_virgula)} A")
+        st.metric("Desvio Máx. |ΔI|", f"{fmt_cientifico(r0['residuo_max_abs_a'], 3, None, usar_virgula)} A")
+        st.metric("Não-linearidade", f"{fmt_num(r0['nao_linearidade_pct'], 2, usar_virgula)} %")
+        botao_download_csv(df_res_csv, f"Residuo_Linear_{legenda_iv}", cfg_efetivo, estado.key("csv_res"))
+
+    return {
+        "df_diff": df_diff_csv,
+        "df_res": df_res_csv,
+        "resumo_linhas": resumo_linhas,
+        "construtor_fig_diff": _gerar_fig_diff if fig_diff is not None else None,
+        "construtor_fig_res": _gerar_fig_res if fig_res is not None else None,
+        "nome_fig_diff": f"figuras/didv_{nome_seguro_arquivo(legenda_iv)}",
+        "nome_fig_res": f"figuras/residuo_linear_{nome_seguro_arquivo(legenda_iv)}",
+    }
+
+
 def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     estado = namespace_estado("iv")
 
     cabecalho_secao(
         "Caracterização Elétrica DC (I × V / J × V) — Universal & Keithley",
-        "Compatível com arquivos com ou sem extensão da Keithley, Keysight, Autolab, Ivium e planilhas (.dat, .csv, .txt, .tsv, .xlsx): "
-        "análise Ôhmica, Semilog/Retificação, Histerese cíclica, presets visuais e exportação em `.zip`.",
+        "Compatível com arquivos com ou sem extensão da Keithley, LabWorks Log Data File, Keysight, Autolab, Ivium e planilhas (.dat, .csv, .txt, .tsv, .xlsx): "
+        "análise Ôhmica, Semilog/Retificação, Histerese cíclica, dI/dV & Resíduo linear opcionais, presets visuais e exportação em `.zip`.",
         icone=ICON,
     )
 
@@ -855,12 +1078,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             fator_geom_meta = (esp_cm / area_geom_cm2) * 100.0
 
         st.markdown("**Modos de Análise Ativos:**")
-        ma1, ma2, ma3, ma4 = st.columns([1.0, 1.1, 1.1, 0.9])
+        ma1, ma2, ma3, ma4, ma5 = st.columns([0.95, 1.05, 1.05, 1.05, 0.85])
         ativar_linear = ma1.checkbox("Regime Ôhmico / Linear", value=True, key=estado.key("mod_lin"))
         ativar_semilog = ma2.checkbox("Semilog / Retificação (log|I|×V)", value=False, key=estado.key("mod_log"))
         ativar_histerese_aba = ma3.checkbox("Histerese / Varredura Cíclica", value=False, key=estado.key("mod_hist"))
+        ativar_diff_res = ma4.checkbox("dI/dV & Resíduo Linear", value=False, key=estado.key("mod_diff_res"))
         v0_retif = float(
-            ma4.number_input(
+            ma5.number_input(
                 "V₀ Retificação (V)",
                 min_value=1e-4,
                 max_value=1000.0,
@@ -939,8 +1163,8 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     usar_virgula = bool(cfg_efetivo.get("usar_virgula", True))
 
-    if not (ativar_linear or ativar_semilog or ativar_histerese_aba):
-        msg_aviso("Ative pelo menos um modo de análise (Ôhmico, Semilog ou Histerese).")
+    if not (ativar_linear or ativar_semilog or ativar_histerese_aba or ativar_diff_res):
+        msg_aviso("Ative pelo menos um modo de análise (Ôhmico, Semilog, Histerese ou dI/dV & Resíduo).")
         return
 
     # 4) Diagnóstico individual por arquivo & filtro de outliers
@@ -1058,10 +1282,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         modos_ativos.append("🔬 Semilog / Retificação")
     if ativar_histerese_aba:
         modos_ativos.append("🔄 Histerese Cíclica")
+    if ativar_diff_res:
+        modos_ativos.append("⚡ dI/dV & Resíduo Linear")
 
     res_linear: Optional[Dict[str, Any]] = None
     res_semilog: Optional[Dict[str, Any]] = None
     res_hist: Optional[Dict[str, Any]] = None
+    res_diff_res: Optional[Dict[str, Any]] = None
 
     if len(modos_ativos) == 1:
         containers = {modos_ativos[0]: st.container()}
@@ -1140,6 +1367,25 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 usar_virgula=usar_virgula,
             )
 
+    if ativar_diff_res:
+        with containers["⚡ dI/dV & Resíduo Linear"]:
+            res_diff_res = _render_aba_diferencial_residuo(
+                estado=estado,
+                cfg_efetivo=cfg_efetivo,
+                ativas=ativas,
+                v_grid=v_grid,
+                v_min_sel=v_min_sel,
+                v_max_sel=v_max_sel,
+                legenda_iv=legenda_iv,
+                unid_v=unid_v,
+                unid_i=unid_i,
+                area_cm2=area_cm2,
+                rotulo_unid_y=rotulo_unid_y,
+                kw_geom=kw_geom,
+                separar_padrao=modo_varredura.startswith("Separar Ida"),
+                usar_virgula=usar_virgula,
+            )
+
     # 6) Exportação consolidada em `.zip` em memória (tabelas + curvas + todas as figuras ativas)
     st.divider()
     assinatura_zip = hashlib.sha1(
@@ -1159,6 +1405,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 str(ativar_linear),
                 str(ativar_semilog),
                 str(ativar_histerese_aba),
+                str(ativar_diff_res),
                 str(v0_retif),
                 str(cfg_efetivo.get("preset_id")),
                 str(cfg_efetivo.get("palette_id")),
@@ -1173,6 +1420,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         figuras_zip: Dict[str, Figure] = {}
         linhas_resumo: List[Dict[str, Any]] = []
         blocos_curvas: List[pd.DataFrame] = []
+        tabelas_extras: Dict[str, pd.DataFrame] = {}
 
         if res_linear is not None:
             figuras_zip[res_linear["nome_fig"]] = res_linear["construtor_fig"]()
@@ -1209,6 +1457,17 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             if not blocos_curvas:
                 blocos_curvas.append(res_hist["df_curvas"])
 
+        if res_diff_res is not None:
+            if res_diff_res.get("construtor_fig_diff") is not None:
+                figuras_zip[res_diff_res["nome_fig_diff"]] = res_diff_res["construtor_fig_diff"]()
+            if res_diff_res.get("construtor_fig_res") is not None:
+                figuras_zip[res_diff_res["nome_fig_res"]] = res_diff_res["construtor_fig_res"]()
+            tabelas_extras["dados/condutancia_diferencial_didv.csv"] = res_diff_res["df_diff"]
+            tabelas_extras["dados/residuo_linear_iv.csv"] = res_diff_res["df_res"]
+            linhas_resumo.extend(res_diff_res["resumo_linhas"])
+            if not blocos_curvas:
+                blocos_curvas.append(res_diff_res["df_diff"])
+
         df_resumo_out = pd.DataFrame(linhas_resumo) if linhas_resumo else df_diag_iv
         df_curvas_out = blocos_curvas[0] if blocos_curvas else pd.concat([a["df"] for a in ativas], ignore_index=True)
 
@@ -1218,6 +1477,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             df_curvas=df_curvas_out,
             df_diagnostico=df_diag_iv,
             figuras=figuras_zip,
+            tabelas_extras=tabelas_extras,
             metadados={
                 "modulo": TITLE,
                 "amostra": legenda_iv,

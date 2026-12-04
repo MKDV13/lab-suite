@@ -12,20 +12,41 @@ Módulo 2: Resposta Dinâmica de Sensoriamento (I × t — Ciclos de Gás, Umida
     dois gráficos/análises: todos os ciclos (0–17 min) e sem o 1º ciclo.
 """
 
-from typing import Dict, List, Optional, Tuple
+from __future__ import annotations
+
+import hashlib
+from typing import Any, Dict, List, Optional, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import streamlit as st
+from matplotlib.figure import Figure
 
 from core import resultados as registro_central
+from core.addon_utils import (
+    executar_com_aviso_ui,
+    exportar_resultados_zip,
+    namespace_estado,
+    render_botao_exportacao_zip,
+    seletor_preset_ui,
+)
+from core.it_core import (
+    analisar_dinamica_temporal_it,
+    analisar_estabilidade_it,
+    extrair_coluna_tensao_it,
+    plotar_dinamica_it,
+    plotar_estabilidade_it,
+    plotar_tensao_it,
+)
 from core.parsers import extrair_keithley_it
 from core.plotting import (
     botao_download_csv,
     botao_download_figura,
+    fmt_cientifico,
     fmt_num,
 )
+from core.presets_export import nome_seguro_arquivo
 from core.ui import (
     ColetorResultados,
     cabecalho_secao,
@@ -381,53 +402,29 @@ def _render_bloco_covs(
     )
 
 
-def _render_bloco_grafico(
+def _montar_fig_bloco_it(
     *,
-    subtitulo: str,
-    sufixo_key: str,
     titulo_base: str,
     legenda_it: str,
     lbl_x_it: str,
     lbl_y_it: str,
-    sigla_t_plot: str,
-    t_plot: np.ndarray,
-    y_it: np.ndarray,
-    i_amp_orig: np.ndarray,
-    i_amp_si: np.ndarray,
-    curva_base_si: Optional[np.ndarray],
+    t_plot_b: np.ndarray,
+    y_it_b: np.ndarray,
+    i_amp_orig_b: np.ndarray,
+    curva_base_b: Optional[np.ndarray],
     mostrar_base_no_grafico: bool,
     converter_si_fn,
     janelas_exibir: List[Tuple[float, float]],
-    metricas_ciclos: List[dict],
-    covs_rotulo: Dict[str, float],
     pontos_t90_plot: List[Tuple[float, float]],
     pontos_trec_plot: List[Tuple[float, float]],
-    t_min_corte: float,
+    t_ini_plot: float,
     t_max_corte: float,
-    t_min_exibir: Optional[float] = None,
     cor_curva_it: str,
     cor_faixa_it: str,
     rotulo_purga: str,
     marcar_pontos_cinetica: bool,
-    usar_virgula: bool,
     cfg_plot: dict,
-) -> None:
-    """Renderiza um gráfico Origin + tabela/métricas/CoVs/exportação para um recorte de ciclos."""
-    st.markdown(f"### {subtitulo}")
-
-    t_ini_plot = t_min_corte if t_min_exibir is None else max(t_min_corte, float(t_min_exibir))
-    mask_bloco = (t_plot >= t_ini_plot) & (t_plot <= t_max_corte)
-    if np.sum(mask_bloco) >= 2:
-        t_plot_b = t_plot[mask_bloco]
-        y_it_b = y_it[mask_bloco]
-        i_amp_orig_b = i_amp_orig[mask_bloco]
-        i_amp_si_b = i_amp_si[mask_bloco]
-        curva_base_b = curva_base_si[mask_bloco] if curva_base_si is not None else None
-    else:
-        t_plot_b, y_it_b = t_plot, y_it
-        i_amp_orig_b, i_amp_si_b = i_amp_orig, i_amp_si
-        curva_base_b = curva_base_si
-
+) -> Figure:
     fig_it, ax_it = nova_figura_origin(cfg_plot, lbl_x_it, lbl_y_it, labelpad=7)
 
     y_todos_lim = [y_it_b]
@@ -488,23 +485,98 @@ def _render_bloco_grafico(
         ax_it.set_title(titulo_base, fontsize=cfg_plot["font_labels"], pad=8)
     legenda_origin(ax_it, cfg_plot, loc="lower left")
     plt.tight_layout()
+    return fig_it
 
+
+def _render_bloco_grafico(
+    *,
+    subtitulo: str,
+    sufixo_key: str,
+    titulo_base: str,
+    legenda_it: str,
+    lbl_x_it: str,
+    lbl_y_it: str,
+    sigla_t_plot: str,
+    t_plot: np.ndarray,
+    y_it: np.ndarray,
+    i_amp_orig: np.ndarray,
+    i_amp_si: np.ndarray,
+    curva_base_si: Optional[np.ndarray],
+    mostrar_base_no_grafico: bool,
+    converter_si_fn,
+    janelas_exibir: List[Tuple[float, float]],
+    metricas_ciclos: List[dict],
+    covs_rotulo: Dict[str, float],
+    pontos_t90_plot: List[Tuple[float, float]],
+    pontos_trec_plot: List[Tuple[float, float]],
+    t_min_corte: float,
+    t_max_corte: float,
+    t_min_exibir: Optional[float] = None,
+    cor_curva_it: str,
+    cor_faixa_it: str,
+    rotulo_purga: str,
+    marcar_pontos_cinetica: bool,
+    usar_virgula: bool,
+    cfg_plot: dict,
+) -> Dict[str, Any]:
+    """Renderiza um gráfico Origin + tabela/métricas/CoVs/exportação para um recorte de ciclos."""
+    st.markdown(f"### {subtitulo}")
+
+    t_ini_plot = t_min_corte if t_min_exibir is None else max(t_min_corte, float(t_min_exibir))
+    mask_bloco = (t_plot >= t_ini_plot) & (t_plot <= t_max_corte)
+    if np.sum(mask_bloco) >= 2:
+        t_plot_b = t_plot[mask_bloco]
+        y_it_b = y_it[mask_bloco]
+        i_amp_orig_b = i_amp_orig[mask_bloco]
+        i_amp_si_b = i_amp_si[mask_bloco]
+        curva_base_b = curva_base_si[mask_bloco] if curva_base_si is not None else None
+    else:
+        t_plot_b, y_it_b = t_plot, y_it
+        i_amp_orig_b, i_amp_si_b = i_amp_orig, i_amp_si
+        curva_base_b = curva_base_si
+
+    def _gerar_fig_bloco() -> Figure:
+        return _montar_fig_bloco_it(
+            titulo_base=titulo_base,
+            legenda_it=legenda_it,
+            lbl_x_it=lbl_x_it,
+            lbl_y_it=lbl_y_it,
+            t_plot_b=t_plot_b,
+            y_it_b=y_it_b,
+            i_amp_orig_b=i_amp_orig_b,
+            curva_base_b=curva_base_b,
+            mostrar_base_no_grafico=mostrar_base_no_grafico,
+            converter_si_fn=converter_si_fn,
+            janelas_exibir=janelas_exibir,
+            pontos_t90_plot=pontos_t90_plot,
+            pontos_trec_plot=pontos_trec_plot,
+            t_ini_plot=t_ini_plot,
+            t_max_corte=t_max_corte,
+            cor_curva_it=cor_curva_it,
+            cor_faixa_it=cor_faixa_it,
+            rotulo_purga=rotulo_purga,
+            marcar_pontos_cinetica=marcar_pontos_cinetica,
+            cfg_plot=cfg_plot,
+        )
+
+    fig_it = _gerar_fig_bloco()
+    df_serie_export = pd.DataFrame(
+        {
+            f"Tempo ({sigla_t_plot})": t_plot_b,
+            "Corrente_Original (uA)": i_amp_orig_b * 1e6,
+            "Corrente_Processada (uA)": i_amp_si_b * 1e6,
+            lbl_y_it: y_it_b,
+        }
+    )
+    if curva_base_b is not None:
+        df_serie_export["Linha_Base_Estimada (uA)"] = curva_base_b * 1e6
+
+    df_mc: Optional[pd.DataFrame] = None
     cg_it, cm_it = st.columns([2.15, 1.15])
     with cg_it:
         st.pyplot(fig_it)
     with cm_it:
         botao_download_figura(fig_it, f"Ixt_{legenda_it}_{sufixo_key}", cfg_plot, f"it_fig_{sufixo_key}")
-
-        df_serie_export = pd.DataFrame(
-            {
-                f"Tempo ({sigla_t_plot})": t_plot_b,
-                "Corrente_Original (uA)": i_amp_orig_b * 1e6,
-                "Corrente_Processada (uA)": i_amp_si_b * 1e6,
-                lbl_y_it: y_it_b,
-            }
-        )
-        if curva_base_b is not None:
-            df_serie_export["Linha_Base_Estimada (uA)"] = curva_base_b * 1e6
 
         botao_download_csv(
             df_serie_export,
@@ -550,10 +622,220 @@ def _render_bloco_grafico(
         )
 
     plt.close(fig_it)
+    return {
+        "construtor_fig": _gerar_fig_bloco,
+        "df_serie": df_serie_export,
+        "df_ciclos": df_mc,
+    }
+
+
+def _render_bloco_estabilidade_it(
+    *,
+    estado: Any,
+    cfg_efetivo: Dict[str, Any],
+    legenda_it: str,
+    lbl_x_it: str,
+    sigla_t_plot: str,
+    fator_plot_para_seg: float,
+    t_sec_raw: np.ndarray,
+    i_si_raw: np.ndarray,
+    v_raw: Optional[np.ndarray],
+    usar_virgula: bool,
+) -> Optional[Dict[str, Any]]:
+    st.markdown("#### Estabilidade no Patamar Ativo ($I(t)/I(t_0)$ & Variação Acumulada)")
+    ec1, ec2 = st.columns([1.4, 1.0])
+    excluir_zero_v = ec1.checkbox(
+        "Excluir pontos em 0 V apenas nos cálculos de estabilidade do patamar (preservando dado bruto)",
+        value=True,
+        key=estado.key("estab_excluir_0v"),
+    )
+    n_pts_t0 = int(
+        ec2.number_input(
+            "Pontos iniciais para I(t₀) (mediana quando > 1)",
+            min_value=1,
+            max_value=20,
+            value=1,
+            step=1,
+            key=estado.key("estab_nt0"),
+        )
+    )
+
+    res_est = executar_com_aviso_ui(
+        analisar_estabilidade_it,
+        t_sec_raw,
+        i_si_raw,
+        v_raw,
+        excluir_zero_v_patamar=excluir_zero_v,
+        n_pontos_t0=n_pts_t0,
+        contexto="estabilidade no patamar I×t",
+        fallback=None,
+    )
+    if res_est is None:
+        return None
+
+    if res_est["ponto_final_zero_v"]:
+        if res_est["n_pontos_excluidos"] > 0:
+            st.info(
+                f"ℹ️ Detectado(s) **{res_est['n_finais_zero_v']}** ponto(s) final(is) em **0 V** "
+                "(queda de bias ao fim da aquisição). O dado bruto foi preservado intacto e esses pontos "
+                "foram desconsiderados apenas nas métricas do patamar ativo."
+            )
+        else:
+            msg_aviso(
+                f"Detectado(s) {res_est['n_finais_zero_v']} ponto(s) final(is) em 0 V incluídos nos cálculos atuais."
+            )
+
+    def _gerar_fig_estab() -> Figure:
+        return plotar_estabilidade_it(
+            res_est,
+            cfg_efetivo,
+            xlabel=lbl_x_it,
+            fator_tempo_para_plot=fator_plot_para_seg,
+            exibir_bruto_zero_v=True,
+        )
+
+    fig_est = _gerar_fig_estab()
+    df_est_csv = pd.DataFrame(
+        {
+            f"Tempo ({sigla_t_plot})": res_est["t_full"] / fator_plot_para_seg,
+            "Tempo (s)": res_est["t_full"],
+            "Corrente_Bruta (A)": res_est["i_full"],
+            "I_sobre_I_t0": res_est["i_norm_full"],
+            "Variacao_Acumulada (%)": res_est["variacao_acumulada_pct_full"],
+            "No_Patamar_Calculo": res_est["mask_calc"],
+        }
+    )
+
+    cg, cm = st.columns([2.0, 1.2])
+    with cg:
+        st.pyplot(fig_est)
+    with cm:
+        st.metric("I(t₀) de Referência", f"{fmt_cientifico(res_est['i_t0_a'], 3, None, usar_virgula)} A")
+        st.metric("Razão Final I / I(t₀)", fmt_num(res_est["razao_final_i_i0"], 4, usar_virgula))
+        st.metric("Variação Acumulada Final", f"{fmt_num(res_est['variacao_acumulada_final_pct'], 2, usar_virgula)} %")
+        st.metric("Variação Máx. |ΔI/I(t₀)|", f"{fmt_num(res_est['variacao_max_abs_pct'], 2, usar_virgula)} %")
+        if np.isfinite(res_est["cov_patamar_pct"]):
+            st.metric("CoV no Patamar Ativo", f"{fmt_num(res_est['cov_patamar_pct'], 2, usar_virgula)} %")
+        st.caption(
+            f"Pontos analisados no patamar: `{res_est['n_pontos_patamar']}` / `{res_est['n_pontos_brutos']}` brutos."
+        )
+        botao_download_figura(fig_est, f"Estabilidade_Ixt_{legenda_it}", cfg_efetivo, estado.key("est_fig"))
+        botao_download_csv(
+            df_est_csv,
+            f"Estabilidade_Ixt_{legenda_it}",
+            cfg_efetivo,
+            estado.key("est_csv"),
+            label="📊 Baixar Estabilidade I/I₀ (.CSV)",
+        )
+    plt.close(fig_est)
+
+    return {
+        "construtor_fig": _gerar_fig_estab,
+        "df_csv": df_est_csv,
+        "mask_patamar": res_est["mask_patamar"],
+    }
+
+
+def _render_bloco_dinamica_it(
+    *,
+    estado: Any,
+    cfg_efetivo: Dict[str, Any],
+    legenda_it: str,
+    lbl_x_it: str,
+    sigla_t_plot: str,
+    fator_plot_para_seg: float,
+    t_sec_raw: np.ndarray,
+    i_si_raw: np.ndarray,
+    mask_patamar: Optional[np.ndarray],
+    usar_virgula: bool,
+) -> Optional[Dict[str, Any]]:
+    st.markdown("#### Dinâmica Temporal ($dI/dt$, Taxa de Deriva e Picos/Vales Locais)")
+    dc1, dc2, dc3 = st.columns([1.2, 1.0, 0.9])
+    apenas_patamar = dc1.checkbox(
+        "Restringir ao patamar ativo (ignorar eventual 0 V)",
+        value=True,
+        key=estado.key("din_pat"),
+    )
+    prom_rel = float(
+        dc2.slider(
+            "Prominência mínima picos/vales (%)",
+            min_value=1,
+            max_value=50,
+            value=5,
+            step=1,
+            key=estado.key("din_prom"),
+        )
+    ) / 100.0
+    unid_din = dc3.selectbox(
+        "Escala de corrente",
+        ["µA", "mA", "nA", "A"],
+        index=0,
+        key=estado.key("din_unid"),
+    )
+
+    res_din = executar_com_aviso_ui(
+        analisar_dinamica_temporal_it,
+        t_sec_raw,
+        i_si_raw,
+        mask_ativo=mask_patamar if (apenas_patamar and mask_patamar is not None) else None,
+        prominencia_rel=prom_rel,
+        contexto="dinâmica temporal dI/dt",
+        fallback=None,
+    )
+    if res_din is None:
+        return None
+
+    def _gerar_fig_din() -> Figure:
+        return plotar_dinamica_it(
+            res_din,
+            cfg_efetivo,
+            fator_tempo_para_plot=fator_plot_para_seg,
+            xlabel=lbl_x_it,
+            unidade_corrente=unid_din,
+            mostrar_extremos=True,
+        )
+
+    fig_din = _gerar_fig_din()
+    df_din_csv = pd.DataFrame(
+        {
+            f"Tempo ({sigla_t_plot})": res_din["t_sec"] / fator_plot_para_seg,
+            "Tempo (s)": res_din["t_sec"],
+            "Corrente (A)": res_din["i_si"],
+            "dI_dt (A/s)": res_din["di_dt_a_s"],
+        }
+    )
+
+    cg, cm = st.columns([2.0, 1.2])
+    with cg:
+        st.pyplot(fig_din)
+    with cm:
+        st.metric("Taxa de Deriva", f"{fmt_num(res_din['taxa_deriva_pct_min'], 3, usar_virgula)} %/min")
+        st.metric("dI/dt Médio", f"{fmt_cientifico(res_din['di_dt_media_a_s'], 2, None, usar_virgula)} A/s")
+        st.metric("Picos / Vales Detectados", f"{res_din['n_picos']} / {res_din['n_vales']}")
+        if res_din["n_picos"] > 0 and res_din["n_vales"] > 0:
+            st.metric("Modulação Pico–Vale", f"{fmt_num(res_din['modulacao_pct'], 2, usar_virgula)} %")
+        if np.isfinite(res_din["periodo_medio_s"]):
+            st.metric("Período Médio", f"{fmt_num(res_din['periodo_medio_s'], 1, usar_virgula)} s")
+
+        botao_download_figura(fig_din, f"Dinamica_Ixt_{legenda_it}", cfg_efetivo, estado.key("din_fig"))
+        botao_download_csv(
+            df_din_csv,
+            f"Dinamica_dIdt_Ixt_{legenda_it}",
+            cfg_efetivo,
+            estado.key("din_csv"),
+            label="📊 Baixar dI/dt e Deriva (.CSV)",
+        )
+    plt.close(fig_din)
+
+    return {
+        "construtor_fig": _gerar_fig_din,
+        "df_csv": df_din_csv,
+        "res_din": res_din,
+    }
 
 
 def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
-    usar_virgula = bool(cfg_plot.get("usar_virgula", True))
+    estado = namespace_estado("it")
 
     cabecalho_secao("Resposta Dinâmica de Sensoriamento (I × t) — Ciclos, Drift, t90 e Recuperação")
 
@@ -566,22 +848,27 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     )
 
     df_it = None
+    meta_it = None
     info_escala = None
     nome_arquivo_it = ""
+    v_raw_bruto: Optional[np.ndarray] = None
+    col_v_nome: Optional[str] = None
     if not entrada.vazia:
         lidos = ler_arquivos(entrada, extrair_keithley_it, contexto_erro="arquivo I×t")
         if not lidos:
             return
-        df_it, _meta_it, info_escala = lidos[0].resultado
+        df_it, meta_it, info_escala = lidos[0].resultado
         nome_arquivo_it = lidos[0].nome
+        v_raw_bruto, col_v_nome = extrair_coluna_tensao_it(meta_it, df_it, info_escala)
 
-    with st.expander("🎛️ Escala Bruta, Drift de Linha de Base, Ciclos e Unidades", expanded=True):
+    with st.expander("🎛️ Escala Bruta, Drift de Linha de Base, Ciclos, Unidades e Estilo Visual", expanded=True):
         if info_escala is not None:
+            info_v_txt = f" | Coluna de tensão detectada: `{col_v_nome}`" if col_v_nome else ""
             st.caption(
                 f"🔎 **Inspeção da coluna `{info_escala['col_i']}`:** "
                 f"mediana numérica bruta = `{info_escala['mediana_abs_bruta']:.4g}` | "
                 f"Unidade sugerida pelo cabeçalho/magnitude: **`{info_escala['unidade_sugerida']}`** "
-                "(confirme explicitamente no seletor abaixo)."
+                f"(confirme explicitamente no seletor abaixo){info_v_txt}."
             )
 
         t1, t2, t3, t4 = st.columns(4)
@@ -715,16 +1002,27 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
         rotulo_purga = f3.text_input("Rótulo nas regiões de purga", value="N$_2$", key="it_rot_purga")
 
+        cfg_efetivo = seletor_preset_ui(cfg_plot, estado, mostrar_paleta=True)
+
+    usar_virgula = bool(cfg_efetivo.get("usar_virgula", True))
+
     if df_it is None:
         msg_sem_dados("Carregue um arquivo I × t da Keithley para iniciar a análise.")
         return
 
-    # 1. Conversão explícita de tempo para segundos e depois para a unidade do eixo X
+    # 1. Conversão explícita de tempo para segundos mantendo uma cópia bruta intacta
     fator_t_in_sec = {"Segundos (s)": 1.0, "Minutos (min)": 60.0, "Horas (h)": 3600.0}[unid_tempo_entrada]
-    t_sec_full = df_it["Time_raw"].values.astype(float) * fator_t_in_sec
-    i_bruta_full = df_it["Current_raw"].values.astype(float)
+    t_sec_raw_intact = df_it["Time_raw"].values.astype(float) * fator_t_in_sec
+    i_bruta_raw_intact = df_it["Current_raw"].values.astype(float)
+    v_raw_intact = v_raw_bruto.copy() if v_raw_bruto is not None else None
 
-    # Remover o último ponto por padrão (bug de queda no fim da aquisição)
+    if zerar_t0 and len(t_sec_raw_intact) > 0:
+        t_sec_raw_intact = t_sec_raw_intact - t_sec_raw_intact[0]
+
+    t_sec_full = t_sec_raw_intact.copy()
+    i_bruta_full = i_bruta_raw_intact.copy()
+
+    # Remover o último ponto apenas nos gráficos de ciclos (bug de queda no fim da aquisição)
     descartar_ultimo = st.checkbox(
         "Descartar o último ponto (bug de fim de aquisição)",
         value=True,
@@ -734,24 +1032,21 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         t_sec_full = t_sec_full[:-1]
         i_bruta_full = i_bruta_full[:-1]
 
-    if zerar_t0 and len(t_sec_full) > 0:
-        t_sec_full = t_sec_full - t_sec_full[0]
-
     if unid_tempo_plot.startswith("Minutos"):
-        t_plot_full = t_sec_full / 60.0
         fator_plot_para_seg = 60.0
         lbl_x_it = "Tempo em minutos"
         limite_padrao_x = 17.0
     elif unid_tempo_plot.startswith("Horas"):
-        t_plot_full = t_sec_full / 3600.0
         fator_plot_para_seg = 3600.0
         lbl_x_it = "Tempo (h)"
         limite_padrao_x = 17.0 / 60.0
     else:
-        t_plot_full = t_sec_full
         fator_plot_para_seg = 1.0
         lbl_x_it = "Tempo (s)"
         limite_padrao_x = 17.0 * 60.0
+
+    t_plot_full = t_sec_full / fator_plot_para_seg
+    t_plot_raw_intact = t_sec_raw_intact / fator_plot_para_seg
 
     if float(np.max(t_plot_full)) <= float(np.min(t_plot_full)):
         msg_aviso("O vetor de tempo possui valores constantes.")
@@ -882,7 +1177,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
 
     # 5. Gráfico 1: Todos os ciclos (0 até 17 min)
-    _render_bloco_grafico(
+    res_bloco_todos = _render_bloco_grafico(
         subtitulo="1. Todos os Ciclos (0 – 17 min)",
         sufixo_key="todos",
         titulo_base=titulo_it,
@@ -909,7 +1204,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         rotulo_purga=rotulo_purga,
         marcar_pontos_cinetica=marcar_pontos_cinetica,
         usar_virgula=usar_virgula,
-        cfg_plot=cfg_plot,
+        cfg_plot=cfg_efetivo,
     )
 
     st.divider()
@@ -920,7 +1215,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         dur_2o = max(1e-6, janelas_validas[1][1] - janelas_validas[1][0])
         t_ini_sem_1o = max(t_min_corte, janelas_validas[1][0] - 0.35 * dur_2o)
 
-    _render_bloco_grafico(
+    res_bloco_sem_1o = _render_bloco_grafico(
         subtitulo="2. Sem o 1º Ciclo (0 – 17 min)",
         sufixo_key="sem_1o",
         titulo_base=f"{titulo_it} (Sem 1º ciclo)".strip(),
@@ -948,7 +1243,167 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         rotulo_purga=rotulo_purga,
         marcar_pontos_cinetica=marcar_pontos_cinetica,
         usar_virgula=usar_virgula,
-        cfg_plot=cfg_plot,
+        cfg_plot=cfg_efetivo,
+    )
+
+    # 7. Análises opcionais (opt-in): V(t), Estabilidade no Patamar (I/I₀) e Dinâmica Temporal (dI/dt)
+    st.divider()
+    if t_max_corte >= t_max_abs - 1e-9:
+        mask_raw_opt = t_plot_raw_intact >= t_min_corte
+    else:
+        mask_raw_opt = (t_plot_raw_intact >= t_min_corte) & (t_plot_raw_intact <= t_max_corte)
+    if int(np.sum(mask_raw_opt)) < 2:
+        mask_raw_opt = np.ones(len(t_sec_raw_intact), dtype=bool)
+
+    t_sec_opt = t_sec_raw_intact[mask_raw_opt]
+    t_plot_opt = t_plot_raw_intact[mask_raw_opt]
+    i_si_opt = i_bruta_raw_intact[mask_raw_opt] * fator_i_bruta_si
+    v_opt = v_raw_intact[mask_raw_opt] if v_raw_intact is not None else None
+
+    res_vt_opt: Optional[Dict[str, Any]] = None
+    res_est_opt: Optional[Dict[str, Any]] = None
+    res_din_opt: Optional[Dict[str, Any]] = None
+
+    with st.expander(
+        "🔬 Análises Opcionais: Tensão V(t), Estabilidade no Patamar (I/I₀) e Dinâmica Temporal (dI/dt)",
+        expanded=False,
+    ):
+        st.caption(
+            "Todos os recursos abaixo são opcionais e operam sobre os dados brutos preservados "
+            "(sem apagar eventuais pontos finais em 0 V)."
+        )
+        oc1, oc2, oc3 = st.columns(3)
+        ativar_v_t = oc1.checkbox("Exibir perfil de tensão V(t)", value=False, key=estado.key("opt_vt"))
+        ativar_estab = oc2.checkbox(
+            "Estabilidade no Patamar (I(t)/I(t₀) e % acum.)",
+            value=False,
+            key=estado.key("opt_est"),
+        )
+        ativar_din = oc3.checkbox(
+            "Dinâmica Temporal (dI/dt, deriva e picos/vales)",
+            value=False,
+            key=estado.key("opt_din"),
+        )
+
+        if ativar_v_t:
+            if v_opt is None:
+                st.info("ℹ️ Este arquivo não possui uma coluna numérica de Tensão (`V`/`Source`).")
+            else:
+                def _gerar_fig_vt() -> Figure:
+                    return plotar_tensao_it(t_plot_opt, v_opt, cfg_efetivo, xlabel=lbl_x_it)
+
+                fig_vt = _gerar_fig_vt()
+                st.pyplot(fig_vt)
+                botao_download_figura(fig_vt, f"Tensao_V_t_{legenda_it}", cfg_efetivo, estado.key("vt_fig"))
+                plt.close(fig_vt)
+                res_vt_opt = {
+                    "construtor_fig": _gerar_fig_vt,
+                    "df_csv": pd.DataFrame({f"Tempo ({sigla_t_plot})": t_plot_opt, "Tensao (V)": v_opt}),
+                }
+
+        if ativar_estab:
+            res_est_opt = _render_bloco_estabilidade_it(
+                estado=estado,
+                cfg_efetivo=cfg_efetivo,
+                legenda_it=legenda_it,
+                lbl_x_it=lbl_x_it,
+                sigla_t_plot=sigla_t_plot,
+                fator_plot_para_seg=fator_plot_para_seg,
+                t_sec_raw=t_sec_opt,
+                i_si_raw=i_si_opt,
+                v_raw=v_opt,
+                usar_virgula=usar_virgula,
+            )
+
+        if ativar_din:
+            mask_pat_din = res_est_opt["mask_patamar"] if res_est_opt is not None else None
+            if mask_pat_din is None and v_opt is not None:
+                from core.it_core import detectar_patamar_ativo_it
+
+                mask_pat_din = detectar_patamar_ativo_it(t_sec_opt, i_si_opt, v_opt)["mask_patamar"]
+            res_din_opt = _render_bloco_dinamica_it(
+                estado=estado,
+                cfg_efetivo=cfg_efetivo,
+                legenda_it=legenda_it,
+                lbl_x_it=lbl_x_it,
+                sigla_t_plot=sigla_t_plot,
+                fator_plot_para_seg=fator_plot_para_seg,
+                t_sec_raw=t_sec_opt,
+                i_si_raw=i_si_opt,
+                mask_patamar=mask_pat_din,
+                usar_virgula=usar_virgula,
+            )
+
+    # 8. Exportação consolidada em `.zip`
+    st.divider()
+    assinatura_zip_it = hashlib.sha1(
+        "|".join(
+            [
+                nome_arquivo_it,
+                legenda_it,
+                unid_i_bruta,
+                modo_y_it,
+                modo_drift,
+                str(t_min_corte),
+                str(t_max_corte),
+                str(descartar_ultimo),
+                str(ativar_v_t),
+                str(ativar_estab),
+                str(ativar_din),
+                str(cfg_efetivo.get("preset_id")),
+                str(cfg_efetivo.get("palette_id")),
+                str(cfg_efetivo.get("export_fmt")),
+                str(cfg_efetivo.get("export_dpi")),
+                str(cfg_efetivo.get("csv_br")),
+            ]
+        ).encode("utf-8")
+    ).hexdigest()[:12]
+
+    def _construir_zip_it() -> bytes:
+        tabelas_zip: Dict[str, pd.DataFrame] = {
+            "dados/serie_temporal_todos_ciclos.csv": res_bloco_todos["df_serie"],
+        }
+        if res_bloco_todos.get("df_ciclos") is not None:
+            tabelas_zip["tabelas/metricas_todos_ciclos.csv"] = res_bloco_todos["df_ciclos"]
+        if res_bloco_sem_1o.get("df_ciclos") is not None:
+            tabelas_zip["tabelas/metricas_sem_1o_ciclo.csv"] = res_bloco_sem_1o["df_ciclos"]
+
+        figuras_zip: Dict[str, Figure] = {
+            f"figuras/ixt_{nome_seguro_arquivo(legenda_it)}_todos": res_bloco_todos["construtor_fig"](),
+            f"figuras/ixt_{nome_seguro_arquivo(legenda_it)}_sem_1o": res_bloco_sem_1o["construtor_fig"](),
+        }
+        if res_vt_opt is not None:
+            tabelas_zip["dados/perfil_tensao_vt.csv"] = res_vt_opt["df_csv"]
+            figuras_zip["figuras/tensao_vt"] = res_vt_opt["construtor_fig"]()
+        if res_est_opt is not None:
+            tabelas_zip["dados/estabilidade_patamar_i_i0.csv"] = res_est_opt["df_csv"]
+            figuras_zip["figuras/estabilidade_patamar"] = res_est_opt["construtor_fig"]()
+        if res_din_opt is not None:
+            tabelas_zip["dados/dinamica_temporal_didt.csv"] = res_din_opt["df_csv"]
+            figuras_zip["figuras/dinamica_temporal_didt"] = res_din_opt["construtor_fig"]()
+
+        return exportar_resultados_zip(
+            cfg_efetivo,
+            tabelas=tabelas_zip,
+            figuras=figuras_zip,
+            metadados={
+                "modulo": TITLE,
+                "arquivo": nome_arquivo_it,
+                "amostra": legenda_it,
+                "unidade_tempo": sigla_t_plot,
+                "correcao_drift": modo_drift,
+            },
+            fechar_figuras=True,
+        )
+
+    render_botao_exportacao_zip(
+        estado,
+        cfg_efetivo,
+        _construir_zip_it,
+        assinatura=assinatura_zip_it,
+        nome_arquivo=f"Pacote_Ixt_{nome_seguro_arquivo(legenda_it)}.zip",
+        label_gerar="📦 Gerar Pacote Consolidado I×t (.ZIP)",
+        label_baixar="📥 Baixar Pacote I×t (.ZIP)",
     )
 
 
