@@ -25,6 +25,7 @@ Escolha uma das duas formas abaixo:
 
 | Arquivo | Técnica / Área | Autor | Dependências Extras | Descrição |
 | :--- | :--- | :--- | :--- | :--- |
+| [`addon_egt_transferencia.py`](addon_egt_transferencia.py) | Transistores de Porta Eletrolítica (EGTs) / Transferência | [@oOmoringa](https://github.com/oOmoringa) | `xlrd` | Leitura nativa de planilhas multi-aba (`.xls`) do Keithley 4200, plotagem Double-Y (IDS e IGS vs. VGS) no padrão Origin, segmentação Ida/Volta, análise de histerese e extração automatizada de Ion/Ioff, SS, Vth e gm,max. |
 <!-- Adicione uma linha acima no seu Pull Request ao submeter um novo add-on -->
 
 ---
