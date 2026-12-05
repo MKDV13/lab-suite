@@ -113,6 +113,7 @@ class TestContratoAddons:
             ("addon_zview_preditor.py", 40.0),
             ("addon_uvvis.py", 50.0),
             ("addon_eis_quantitativo.py", 60.0),
+            ("addon_impedancia_solartron.py", 80.0),
             ("addon_lote_amostras.py", 980.0),
             ("addon_relatorio_consolidado.py", 990.0),
         ]
@@ -121,6 +122,8 @@ class TestContratoAddons:
             assert esperado in observados
         posicoes = [observados.index(e) for e in esperados]
         assert posicoes == sorted(posicoes)
+        ordens = [float(m["order"]) for m in modulos]
+        assert len(ordens) == len(set(ordens)), f"Colisão de ORDER em addons/: {observados}"
 
         for stem in (
             lote_tecnicas.ADDON_IV,

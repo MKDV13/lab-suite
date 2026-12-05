@@ -51,7 +51,7 @@ from core.ui import (
     uploader_arquivos,
 )
 
-TITLE = "4. Preditor Circuito ZView"
+TITLE = "Preditor Circuito ZView"
 ICON = "🧠"
 ORDER = 40
 

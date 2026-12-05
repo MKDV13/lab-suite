@@ -33,7 +33,7 @@ from core.plotting import (
 )
 from core import resultados as registro_central
 
-TITLE = "3. Gráficos EIS (Bode & Nyquist)"
+TITLE = "Gráficos EIS (Bode & Nyquist)"
 ICON = "📈"
 ORDER = 30
 

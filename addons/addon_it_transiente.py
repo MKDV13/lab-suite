@@ -59,7 +59,7 @@ from core.ui import (
     sessao_resultados,
 )
 
-TITLE = "2. Sensoriamento I × t (Ciclos)"
+TITLE = "Sensoriamento I × t (Ciclos)"
 ICON = "⏱️"
 ORDER = 20
 

@@ -63,7 +63,7 @@ from core.ui import (
     sessao_resultados,
 )
 
-TITLE = "6. EIS Quantitativo (EEC & KK)"
+TITLE = "EIS Quantitativo (EEC & KK)"
 ICON = "🔬"
 ORDER = 60
 

@@ -26,7 +26,7 @@ from core import resultados as res
 from core.plotting import botao_download_csv, fmt_num
 from core.ui import cabecalho_secao, msg_aviso, msg_sem_dados
 
-TITLE = "99. Relatório Consolidado"
+TITLE = "Relatório Consolidado"
 ICON = "📋"
 ORDER = 990
 

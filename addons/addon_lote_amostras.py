@@ -48,7 +48,7 @@ from core.ui import (
     painel_entrada,
 )
 
-TITLE = "98. Processamento em Lote"
+TITLE = "Processamento em Lote"
 ICON = "🗂️"
 ORDER = 980
 

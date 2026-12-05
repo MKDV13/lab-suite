@@ -56,7 +56,7 @@ from core.uvvis_core import (
     plotar_derivada_uvvis,
 )
 
-TITLE = "5. Espectroscopia UV-Vis & Tauc"
+TITLE = "Espectroscopia UV-Vis & Tauc"
 ICON = "🌈"
 ORDER = 50
 

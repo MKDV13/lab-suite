@@ -73,7 +73,7 @@ from core.ui import (
     sessao_resultados,
 )
 
-TITLE = "1. Curvas I × V DC (Universal / Keithley)"
+TITLE = "Curvas I × V DC (Universal / Keithley)"
 ICON = "⚡"
 ORDER = 10
 TIPOS_UPLOAD = None  # Aceita arquivos com ou sem extensão (ex.: saídas diretas da Keithley)
