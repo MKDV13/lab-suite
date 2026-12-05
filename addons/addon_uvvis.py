@@ -12,7 +12,9 @@ Módulo 5: Espectroscopia de Absorção UV-Vis e Tauc Plot (Cary 100 WinUV — P
 from __future__ import annotations
 
 import hashlib
-from typing import Any, Dict, List, Optional, Tuple
+import io
+import re
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -28,7 +30,14 @@ from core.addon_utils import (
     render_botao_exportacao_zip,
     seletor_preset_ui,
 )
-from core.parsers import extrair_cary_uvvis
+from core.parsers import (
+    OpcoesParser,
+    ResultadoLeituraTabela,
+    converter_serie_float,
+    decodificar_bytes_seguro,
+    extrair_cary_uvvis,
+    ler_arquivo_cientifico,
+)
 from core.plotting import (
     botao_download_csv,
     botao_download_figura,
@@ -95,44 +104,68 @@ def _encontrar_janela_linear_tauc(
     Localiza automaticamente o segmento retilíneo mais íngreme (ponto de inflexão da borda de absorção)
     dentro de [e_min_busca, e_max_busca] maximizando inclinação positiva com alta linearidade (R²).
     """
-    mask_b = (e_ev >= e_min_busca) & (e_ev <= e_max_busca)
-    eb = e_ev[mask_b]
-    yb = y_tauc[mask_b]
-    if len(eb) < 6:
-        return e_min_busca, e_max_busca
+    e_arr = np.asarray(e_ev, dtype=float)
+    y_arr = np.asarray(y_tauc, dtype=float)
+    mask_fin = np.isfinite(e_arr) & np.isfinite(y_arr)
+    e_min_v = float(min(e_min_busca, e_max_busca))
+    e_max_v = float(max(e_min_busca, e_max_busca))
 
-    y_amp = float(np.max(yb) - np.min(yb))
-    y_piso = float(np.min(yb)) + 0.08 * y_amp
-    y_teto = float(np.min(yb)) + 0.90 * y_amp
+    if not np.any(mask_fin):
+        return e_min_v, e_max_v
+
+    e_val = e_arr[mask_fin]
+    y_val = y_arr[mask_fin]
+    ord_e = np.argsort(e_val, kind="mergesort")
+    e_val = e_val[ord_e]
+    y_val = y_val[ord_e]
+
+    mask_b = (e_val >= e_min_v) & (e_val <= e_max_v)
+    eb = e_val[mask_b]
+    yb = y_val[mask_b]
+    if len(eb) < 6 or float(np.ptp(eb)) <= 1e-12:
+        return e_min_v, e_max_v
+
+    y_min_b = float(np.min(yb))
+    y_amp = float(np.max(yb) - y_min_b)
+    if not np.isfinite(y_amp) or y_amp <= 1e-15:
+        return float(eb[0]), float(eb[-1])
+
+    y_piso = y_min_b + 0.08 * y_amp
+    y_teto = y_min_b + 0.90 * y_amp
 
     melhor_score = -1.0
     melhor_par = (float(eb[0]), float(eb[-1]))
 
-    e_ini_cands = np.linspace(float(eb[0]), max(float(eb[0]), float(eb[-1]) - largura_ev), 45)
+    larg_ef = max(float(largura_ev), 1e-4)
+    e_ini_cands = np.linspace(float(eb[0]), max(float(eb[0]), float(eb[-1]) - larg_ef), 45)
     for e_a in e_ini_cands:
-        e_b = e_a + largura_ev
+        e_b = e_a + larg_ef
         m_seg = (eb >= e_a) & (eb <= e_b)
         if int(np.sum(m_seg)) < 5:
             continue
         es = eb[m_seg]
         ys = yb[m_seg]
+        if np.unique(es).size < 3 or float(np.ptp(es)) <= 1e-12 or float(np.ptp(ys)) <= 1e-15:
+            continue
         y_med = float(np.mean(ys))
         if not (y_piso <= y_med <= y_teto):
             continue
 
         slope, intercept = np.polyfit(es, ys, 1)
-        if slope <= 0:
+        if not np.isfinite(slope) or not np.isfinite(intercept) or slope <= 0.0:
             continue
 
         y_hat = slope * es + intercept
         ss_res = float(np.sum((ys - y_hat) ** 2))
         ss_tot = float(np.sum((ys - y_med) ** 2))
-        r2 = 1.0 - (ss_res / ss_tot) if ss_tot > 0 else 0.0
+        if ss_tot <= 1e-15:
+            continue
+        r2 = 1.0 - (ss_res / ss_tot)
 
         # Priorizar alta linearidade (R² >= 0,985) combinada à máxima inclinação da borda fundamental
         penal_r2 = (r2 ** 8) if r2 > 0 else 0.0
         score = float(slope) * penal_r2
-        if score > melhor_score:
+        if np.isfinite(score) and score > melhor_score:
             melhor_score = score
             melhor_par = (float(es[0]), float(es[-1]))
 
@@ -144,6 +177,572 @@ _OPCOES_NORM_UV = {
     "Pico Máximo (Abs / Abs_máx)": "pico",
     "Min–Max (0 a 1)": "minmax",
 }
+
+
+def _extrair_stem_arquivo(nome_arquivo: str) -> str:
+    stem = re.sub(r"\.[^.]+$", "", str(nome_arquivo or "").strip())
+    return stem or "Espectro"
+
+
+def _col_eh_wl(nome: str) -> bool:
+    s = str(nome or "").strip().lower()
+    if any(tok in s for tok in ["bandwidth", "slit", "step", "interval"]):
+        return False
+    return bool(
+        s in {"wl", "nm", "lambda", "λ", "wavelength"}
+        or any(tok in s for tok in ["wavelength", "wavelen", "compr", "lambda", "λ", "(nm)", "[nm]"])
+    )
+
+
+def _col_eh_ignorar_uvvis(nome: str) -> bool:
+    s = str(nome or "").strip().lower()
+    tokens_ignorar = {
+        "index",
+        "idx",
+        "id",
+        "sample",
+        "amostra",
+        "status",
+        "note",
+        "nota",
+        "obs",
+        "flag",
+        "time",
+        "tempo",
+        "point",
+        "ponto",
+        "row",
+        "linha",
+    }
+    return s in tokens_ignorar or any(s.startswith(t + "_") or s.startswith(t + " ") for t in tokens_ignorar)
+
+
+def _col_eh_transmitancia(nome: str) -> bool:
+    s = str(nome or "").strip().lower()
+    if "abs" in s:
+        return False
+    return bool(
+        s in {"%t", "t%", "t(%)", "trans", "transmittance", "transmitancia", "transmitância"}
+        or any(tok in s for tok in ["%t", "t%", "t(%)", "transmitt", "transmitanc", "transmitânc"])
+    )
+
+
+def _col_eh_absorbancia(nome: str) -> bool:
+    s = str(nome or "").strip().lower()
+    return bool(
+        s in {"abs", "od", "a", "a.u.", "a.u"}
+        or any(tok in s for tok in ["absorb", "abs(", "abs ", "densidade", "od"])
+    )
+
+
+def sanitizar_df_uvvis(df: pd.DataFrame) -> pd.DataFrame:
+    """Normaliza colunas (`wl`, `abs`), remove não-finitos e λ <= 0, consolida duplicatas e ordena por λ."""
+    if df is None or df.empty or "wl" not in df.columns or "abs" not in df.columns:
+        return pd.DataFrame(columns=["wl", "abs"])
+    wl_s = pd.to_numeric(df["wl"], errors="coerce")
+    ab_s = pd.to_numeric(df["abs"], errors="coerce")
+    df_out = pd.DataFrame({"wl": wl_s, "abs": ab_s})
+    mask = np.isfinite(df_out["wl"]) & np.isfinite(df_out["abs"]) & (df_out["wl"] > 0.0)
+    df_out = df_out.loc[mask].copy()
+    if df_out.empty:
+        return pd.DataFrame(columns=["wl", "abs"])
+    if df_out["wl"].duplicated().any():
+        df_out = df_out.groupby("wl", as_index=False)["abs"].mean()
+    return df_out.sort_values("wl", kind="mergesort").reset_index(drop=True)
+
+
+def _extrair_espectros_tabela_nomeada(
+    df_tab: pd.DataFrame,
+    *,
+    decimal: str,
+    nome_arquivo: str,
+) -> Optional[List[Dict[str, Any]]]:
+    cols = [str(c) for c in df_tab.columns]
+    if len(cols) < 2:
+        return None
+    wl_cols = [c for c in cols if _col_eh_wl(c)]
+    if len(wl_cols) != 1:
+        return None
+
+    col_wl = wl_cols[0]
+    s_wl = converter_serie_float(df_tab[col_wl], decimal=decimal)
+    stem = _extrair_stem_arquivo(nome_arquivo)
+
+    cand_cols = [c for c in cols if c != col_wl and not _col_eh_ignorar_uvvis(c)]
+    # Priorizar colunas explicitamente rotuladas como absorbância ou transmitância quando presentes
+    cand_rotuladas = [c for c in cand_cols if _col_eh_absorbancia(c) or _col_eh_transmitancia(c)]
+    if cand_rotuladas:
+        cand_cols = cand_rotuladas
+
+    espectros: List[Dict[str, Any]] = []
+    for col_y in cand_cols:
+        s_y = converter_serie_float(df_tab[col_y], decimal=decimal)
+        if int(np.sum(np.isfinite(s_y))) < 3:
+            continue
+        eh_trans = _col_eh_transmitancia(col_y)
+        if eh_trans:
+            vals = s_y.to_numpy(dtype=float)
+            fin = vals[np.isfinite(vals)]
+            if len(fin) == 0:
+                continue
+            usa_percent = ("%" in col_y.lower()) or (float(np.nanmax(fin)) > 1.2)
+            frac = (vals / 100.0) if usa_percent else vals
+            with np.errstate(divide="ignore", invalid="ignore"):
+                abs_vals = np.where(frac > 0.0, -np.log10(frac), np.nan)
+            s_abs = pd.Series(abs_vals, index=df_tab.index)
+        else:
+            s_abs = s_y
+
+        df_clean = sanitizar_df_uvvis(pd.DataFrame({"wl": s_wl, "abs": s_abs}))
+        if len(df_clean) >= 3:
+            rotulo = stem if len(cand_cols) == 1 else (
+                f"{stem}_{col_y}" if col_y.startswith("Col_") else col_y
+            )
+            espectros.append({"nome": rotulo, "df": df_clean, "origem": nome_arquivo})
+
+    return espectros if espectros else None
+
+
+def _tentar_tabela_uvvis_cabecalho_explicito(
+    conteudo_bytes: bytes,
+    *,
+    nome_arquivo: str,
+    opcoes: Optional[OpcoesParser],
+) -> Optional[Tuple[List[Dict[str, Any]], ResultadoLeituraTabela]]:
+    opts = opcoes or OpcoesParser()
+    texto, enc_usado = decodificar_bytes_seguro(conteudo_bytes, opts.encoding)
+    linhas = texto.splitlines()
+    if 0 < opts.skip_extra < len(linhas):
+        linhas_proc = linhas[opts.skip_extra:]
+    else:
+        linhas_proc = linhas
+
+    seps = (opts.sep,) if (opts.sep and opts.sep != "auto") else (";", "\t", ",")
+    nao_vazias = [(i, ln) for i, ln in enumerate(linhas_proc[:25]) if ln.strip()]
+
+    for sep_cand in seps:
+        for idx_h, linha_h in nao_vazias:
+            if sep_cand == r"\s+":
+                toks = [t.strip().strip('"').strip("'") for t in re.split(r"\s+", linha_h.strip()) if t.strip()]
+            else:
+                toks = [t.strip().strip('"').strip("'") for t in linha_h.split(sep_cand)]
+            if len(toks) < 2:
+                continue
+            if sum(1 for t in toks if _col_eh_wl(t)) != 1:
+                continue
+
+            bloco = "\n".join(linhas_proc[idx_h:])
+            try:
+                df_cand = pd.read_csv(
+                    io.StringIO(bloco),
+                    sep=sep_cand,
+                    dtype=str,
+                    engine="python",
+                    on_bad_lines="skip",
+                    keep_default_na=False,
+                )
+            except Exception:
+                continue
+            if df_cand.empty or df_cand.shape[1] < 2:
+                continue
+
+            df_cand.columns = [str(c).strip().strip('"').strip("'") for c in df_cand.columns]
+            dec_cand = opts.decimal if opts.decimal in {".", ","} else ("auto" if sep_cand in {";", "\t"} else ".")
+            esp_cand = _extrair_espectros_tabela_nomeada(
+                df_cand,
+                decimal=dec_cand,
+                nome_arquivo=nome_arquivo,
+            )
+            if esp_cand:
+                meta_cand = ResultadoLeituraTabela(
+                    df=df_cand,
+                    encoding_usado=enc_usado,
+                    sep_usado=sep_cand,
+                    decimal_usado=dec_cand if dec_cand != "auto" else ",",
+                    linha_inicio_dados=idx_h + 1 + opts.skip_extra,
+                    tem_cabecalho=True,
+                    linhas_brutas_topo=linhas[:15],
+                )
+                return esp_cand, meta_cand
+    return None
+
+
+def carregar_espectros_uvvis_seguro(
+    conteudo_bytes: bytes,
+    nome_arquivo: str = "Espectro",
+    opcoes: Optional[OpcoesParser] = None,
+) -> Tuple[List[Dict[str, Any]], ResultadoLeituraTabela]:
+    """
+    Carrega espectros UV-Vis suportando Cary multi-par, tabelas com colunas invertidas/extras,
+    transmitância (%T -> A = -log10(T)), remoção de λ <= 0 e consolidação de λ duplicados.
+    """
+    espectros_brutos: List[Dict[str, Any]] = []
+    meta_res: Optional[ResultadoLeituraTabela] = None
+    erro_cary: Optional[Exception] = None
+
+    try:
+        espectros_brutos, meta_res = extrair_cary_uvvis(
+            conteudo_bytes, nome_arquivo=nome_arquivo, opcoes=opcoes
+        )
+    except Exception as exc:
+        erro_cary = exc
+
+    eh_cary_multipair = bool(
+        meta_res is not None
+        and not meta_res.df.empty
+        and all(isinstance(c, int) for c in meta_res.df.columns)
+    )
+
+    if meta_res is not None and not eh_cary_multipair and meta_res.tem_cabecalho and not meta_res.df.empty:
+        tem_nomes_reais = any(
+            isinstance(c, str) and not str(c).startswith("Col_") for c in meta_res.df.columns
+        )
+        if tem_nomes_reais:
+            esp_nomeados = _extrair_espectros_tabela_nomeada(
+                meta_res.df,
+                decimal=meta_res.decimal_usado,
+                nome_arquivo=nome_arquivo,
+            )
+            if esp_nomeados:
+                return esp_nomeados, meta_res
+
+    if not eh_cary_multipair:
+        res_explicito = _tentar_tabela_uvvis_cabecalho_explicito(
+            conteudo_bytes,
+            nome_arquivo=nome_arquivo,
+            opcoes=opcoes,
+        )
+        if res_explicito is not None:
+            return res_explicito
+
+    if meta_res is None:
+        res_tab = ler_arquivo_cientifico(conteudo_bytes, opcoes=opcoes)
+        if res_tab.tem_cabecalho and not res_tab.df.empty:
+            esp_nomeados = _extrair_espectros_tabela_nomeada(
+                res_tab.df,
+                decimal=res_tab.decimal_usado,
+                nome_arquivo=nome_arquivo,
+            )
+            if esp_nomeados:
+                return esp_nomeados, res_tab
+        if erro_cary is not None:
+            raise erro_cary
+
+    espectros_limpos: List[Dict[str, Any]] = []
+    for sp in espectros_brutos:
+        df_s = sanitizar_df_uvvis(sp["df"])
+        if len(df_s) >= 3:
+            espectros_limpos.append({
+                "nome": str(sp.get("nome") or _extrair_stem_arquivo(nome_arquivo)),
+                "df": df_s,
+                "origem": str(sp.get("origem") or nome_arquivo),
+            })
+
+    if not espectros_limpos:
+        raise ValueError(
+            f"Nenhum espectro UV-Vis válido (λ > 0 nm e ≥ 3 pontos finitos) encontrado em '{nome_arquivo}'."
+        )
+    assert meta_res is not None
+    return espectros_limpos, meta_res
+
+
+def extrair_metricas_vibronicas_uvvis(
+    wl_arr: np.ndarray,
+    abs_real_arr: np.ndarray,
+    *,
+    wl_00: float = 605.0,
+    wl_01: float = 555.0,
+    busca_local: bool = False,
+    tol_nm: float = 6.0,
+    ep_ev: float = 0.180,
+) -> Dict[str, Any]:
+    """
+    Extrai A_0-0, A_0-1, razão A_0-0/A_0-1 e largura de banda de excíton (W de Spano)
+    validando cobertura espectral e positividade dos picos para evitar falsos regimes J.
+    """
+    wl = np.asarray(wl_arr, dtype=float)
+    ab = np.asarray(abs_real_arr, dtype=float)
+    mask = np.isfinite(wl) & np.isfinite(ab) & (wl > 0.0)
+    if int(np.sum(mask)) < 3:
+        return {
+            "a_00": np.nan,
+            "a_01": np.nan,
+            "wl_00_ef": float(wl_00),
+            "wl_01_ef": float(wl_01),
+            "razao_00_01": np.nan,
+            "w_spano": np.nan,
+            "regime": "Sinal insuficiente",
+        }
+
+    wl = wl[mask]
+    ab = ab[mask]
+    ord_wl = np.argsort(wl, kind="mergesort")
+    wl = wl[ord_wl]
+    ab = ab[ord_wl]
+    wl_min_med, wl_max_med = float(wl[0]), float(wl[-1])
+
+    if busca_local:
+        tol = max(float(tol_nm), 0.5)
+        m00 = (wl >= wl_00 - tol) & (wl <= wl_00 + tol)
+        m01 = (wl >= wl_01 - tol) & (wl <= wl_01 + tol)
+        if not np.any(m00) or not np.any(m01):
+            return {
+                "a_00": np.nan,
+                "a_01": np.nan,
+                "wl_00_ef": float(wl_00),
+                "wl_01_ef": float(wl_01),
+                "razao_00_01": np.nan,
+                "w_spano": np.nan,
+                "regime": "Fora da faixa espectral",
+            }
+        idx00 = int(np.argmax(ab[m00]))
+        a_00 = float(ab[m00][idx00])
+        wl_00_ef = float(wl[m00][idx00])
+        idx01 = int(np.argmax(ab[m01]))
+        a_01 = float(ab[m01][idx01])
+        wl_01_ef = float(wl[m01][idx01])
+    else:
+        if (
+            wl_00 < wl_min_med
+            or wl_00 > wl_max_med
+            or wl_01 < wl_min_med
+            or wl_01 > wl_max_med
+        ):
+            return {
+                "a_00": np.nan,
+                "a_01": np.nan,
+                "wl_00_ef": float(wl_00),
+                "wl_01_ef": float(wl_01),
+                "razao_00_01": np.nan,
+                "w_spano": np.nan,
+                "regime": "Fora da faixa espectral",
+            }
+        a_00 = float(np.interp(wl_00, wl, ab))
+        a_01 = float(np.interp(wl_01, wl, ab))
+        wl_00_ef = float(wl_00)
+        wl_01_ef = float(wl_01)
+
+    if not (np.isfinite(a_00) and np.isfinite(a_01) and a_00 > 0.0 and a_01 > 1e-9):
+        return {
+            "a_00": a_00,
+            "a_01": a_01,
+            "wl_00_ef": wl_00_ef,
+            "wl_01_ef": wl_01_ef,
+            "razao_00_01": np.nan,
+            "w_spano": np.nan,
+            "regime": "Sinal insuficiente",
+        }
+
+    razao = float(a_00 / a_01)
+    w_spano, regime = _calcular_w_spano_mev(razao, ep_ev=ep_ev)
+    return {
+        "a_00": a_00,
+        "a_01": a_01,
+        "wl_00_ef": wl_00_ef,
+        "wl_01_ef": wl_01_ef,
+        "razao_00_01": razao,
+        "w_spano": w_spano,
+        "regime": regime,
+    }
+
+
+def converter_para_tauc_uvvis(
+    wl_arr: np.ndarray,
+    abs_arr: np.ndarray,
+    *,
+    gamma_exp: float = 2.0,
+    espessura_nm: Optional[float] = None,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Converte (λ, Absorbância) em eixos de Tauc ((α·hν)^γ ou (A·hν)^γ) ordenados por hν crescente."""
+    wl = np.asarray(wl_arr, dtype=float)
+    ab = np.asarray(abs_arr, dtype=float)
+    mask = np.isfinite(wl) & np.isfinite(ab) & (wl > 0.0)
+    if not np.any(mask):
+        return np.array([], dtype=float), np.array([], dtype=float)
+
+    wl = wl[mask]
+    ab = ab[mask]
+    e_ev = HC_EV_NM / wl
+    ord_e = np.argsort(e_ev, kind="mergesort")
+    e_ord = e_ev[ord_e]
+    a_pos = np.maximum(0.0, ab[ord_e])
+
+    if espessura_nm is not None and float(espessura_nm) > 0.0:
+        d_cm = float(espessura_nm) * 1e-7
+        alpha = (2.302585093 * a_pos) / d_cm
+        base = alpha if np.isclose(gamma_exp, 1.0) else (alpha * e_ord)
+    else:
+        base = a_pos if np.isclose(gamma_exp, 1.0) else (a_pos * e_ord)
+
+    y_tauc = np.power(base, float(gamma_exp))
+    mask_y = np.isfinite(e_ord) & np.isfinite(y_tauc)
+    return e_ord[mask_y], y_tauc[mask_y]
+
+
+def ajustar_eg_tauc_uvvis(
+    e_arr: np.ndarray,
+    y_arr: np.ndarray,
+    *,
+    usar_auto: bool,
+    e_busca_min: float,
+    e_busca_max: float,
+    e_fit_1: float,
+    e_fit_2: float,
+    usar_makula: bool = False,
+    e_base_1: float = 0.0,
+    e_base_2: float = 0.0,
+) -> Dict[str, Any]:
+    """Executa regressão linear de Tauc (clássica ou interseção com reta de base Makuła)."""
+    e_ev = np.asarray(e_arr, dtype=float)
+    y_val = np.asarray(y_arr, dtype=float)
+    mask = np.isfinite(e_ev) & np.isfinite(y_val)
+    if not np.any(mask):
+        return {
+            "eg": np.nan,
+            "lambda_onset": np.nan,
+            "r2": np.nan,
+            "slope": np.nan,
+            "intercept": np.nan,
+            "ef1": float(min(e_fit_1, e_fit_2)),
+            "ef2": float(max(e_fit_1, e_fit_2)),
+            "m0": 0.0,
+            "b0": 0.0,
+            "y_int": 0.0,
+            "makula_aplicada": False,
+            "e_arr": np.array([], dtype=float),
+            "y_efetivo": np.array([], dtype=float),
+            "valido": False,
+        }
+
+    e_ev = e_ev[mask]
+    y_val = y_val[mask]
+    ord_e = np.argsort(e_ev, kind="mergesort")
+    e_ev = e_ev[ord_e]
+    y_val = y_val[ord_e]
+
+    if usar_auto:
+        ef1, ef2 = _encontrar_janela_linear_tauc(e_ev, y_val, e_busca_min, e_busca_max)
+    else:
+        ef1, ef2 = float(min(e_fit_1, e_fit_2)), float(max(e_fit_1, e_fit_2))
+
+    m_fit = (e_ev >= ef1) & (e_ev <= ef2)
+    n_fit = int(np.sum(m_fit))
+    if n_fit < 2 or np.unique(e_ev[m_fit]).size < 2 or float(np.ptp(e_ev[m_fit])) <= 1e-12:
+        return {
+            "eg": np.nan,
+            "lambda_onset": np.nan,
+            "r2": np.nan,
+            "slope": np.nan,
+            "intercept": np.nan,
+            "ef1": float(ef1),
+            "ef2": float(ef2),
+            "m0": 0.0,
+            "b0": 0.0,
+            "y_int": 0.0,
+            "makula_aplicada": False,
+            "e_arr": e_ev,
+            "y_efetivo": y_val,
+            "valido": False,
+        }
+
+    ef = e_ev[m_fit]
+    yf = y_val[m_fit]
+    slope, intercept = np.polyfit(ef, yf, 1)
+    slope = float(slope)
+    intercept = float(intercept)
+    y_hat = slope * ef + intercept
+    ss_res = float(np.sum((yf - y_hat) ** 2))
+    ss_tot = float(np.sum((yf - float(np.mean(yf))) ** 2))
+    r2 = (1.0 - (ss_res / ss_tot)) if ss_tot > 1e-15 else 1.0
+
+    if not np.isfinite(slope) or slope <= 1e-12 or not np.isfinite(intercept):
+        return {
+            "eg": np.nan,
+            "lambda_onset": np.nan,
+            "r2": float(r2) if np.isfinite(r2) else np.nan,
+            "slope": slope,
+            "intercept": intercept,
+            "ef1": float(ef1),
+            "ef2": float(ef2),
+            "m0": 0.0,
+            "b0": 0.0,
+            "y_int": 0.0,
+            "makula_aplicada": False,
+            "e_arr": e_ev,
+            "y_efetivo": y_val,
+            "valido": False,
+        }
+
+    m0, b0 = 0.0, 0.0
+    makula_aplicada = False
+    if usar_makula:
+        eb1, eb2 = float(min(e_base_1, e_base_2)), float(max(e_base_1, e_base_2))
+        m_bs = (e_ev >= eb1) & (e_ev <= eb2)
+        if int(np.sum(m_bs)) >= 2 and np.unique(e_ev[m_bs]).size >= 2 and float(np.ptp(e_ev[m_bs])) > 1e-12:
+            m0_raw, b0_raw = np.polyfit(e_ev[m_bs], y_val[m_bs], 1)
+            m0, b0 = float(m0_raw), float(b0_raw)
+            makula_aplicada = True
+        eg = float((b0 - intercept) / (slope - m0)) if abs(slope - m0) > 1e-12 else np.nan
+        y_int = float(m0 * eg + b0) if np.isfinite(eg) else 0.0
+    else:
+        eg = float(-intercept / slope)
+        y_int = 0.0
+
+    lambda_onset = (HC_EV_NM / eg) if (np.isfinite(eg) and eg > 0.0) else np.nan
+    return {
+        "eg": float(eg) if np.isfinite(eg) else np.nan,
+        "lambda_onset": float(lambda_onset) if np.isfinite(lambda_onset) else np.nan,
+        "r2": float(r2) if np.isfinite(r2) else np.nan,
+        "slope": slope,
+        "intercept": intercept,
+        "ef1": float(ef1),
+        "ef2": float(ef2),
+        "m0": float(m0),
+        "b0": float(b0),
+        "y_int": float(y_int) if np.isfinite(y_int) else 0.0,
+        "makula_aplicada": makula_aplicada,
+        "e_arr": e_ev,
+        "y_efetivo": y_val,
+        "valido": bool(np.isfinite(eg) and eg > 0.0),
+    }
+
+
+def desambiguar_rotulos_uvvis(rotulos: Sequence[str], origens: Sequence[str]) -> List[str]:
+    """Garante rótulos únicos preservando nomes já distintos para evitar sobrescrita no relatório."""
+    bases: List[str] = []
+    stems: List[str] = []
+    for i, r in enumerate(rotulos):
+        orig = origens[i] if i < len(origens) else f"Espectro {i + 1}"
+        stem = _extrair_stem_arquivo(orig)
+        stems.append(stem)
+        txt = str(r or "").strip()
+        bases.append(txt or stem)
+
+    contagem_base: Dict[str, int] = {}
+    for b in bases:
+        contagem_base[b] = contagem_base.get(b, 0) + 1
+
+    candidatos: List[str] = []
+    for b, st_nome in zip(bases, stems):
+        if contagem_base[b] > 1 and st_nome and st_nome != b:
+            candidatos.append(f"{b} ({st_nome})")
+        else:
+            candidatos.append(b)
+
+    contagem_cand: Dict[str, int] = {}
+    for c in candidatos:
+        contagem_cand[c] = contagem_cand.get(c, 0) + 1
+
+    vistos: Dict[str, int] = {}
+    unicos: List[str] = []
+    for c in candidatos:
+        if contagem_cand[c] == 1:
+            unicos.append(c)
+        else:
+            k = vistos.get(c, 0) + 1
+            vistos[c] = k
+            unicos.append(f"{c} (#{k})")
+    return unicos
 
 
 def _plotar_espectros_uv(
@@ -162,36 +761,367 @@ def _plotar_espectros_uv(
         "Comprimento de Onda, λ (nm)",
         ylabel_abs,
     )
-    lw, _ = estilo_serie_cfg(cfg_efetivo)
-    for sp in espectros_proc:
-        ax_uv.plot(sp["wl"], sp["abs_plot"], linewidth=max(1.4, lw), color=sp["color"], label=sp["label"], zorder=3)
-
-    if marcar_vibronicas:
-        if wl_min <= wl_00 <= wl_max:
-            ax_uv.axvline(wl_00, color="#555555", lw=0.9, ls="--", zorder=2)
-            ax_uv.text(
-                wl_00 + 3.0,
-                0.92,
-                "A$_{0-0}$",
-                transform=ax_uv.get_xaxis_transform(),
-                fontsize=max(8, cfg_efetivo["font_ticks"] - 1),
-                color="#333333",
-            )
-        if wl_min <= wl_01 <= wl_max:
-            ax_uv.axvline(wl_01, color="#555555", lw=0.9, ls=":", zorder=2)
-            ax_uv.text(
-                wl_01 + 3.0,
-                0.92,
-                "A$_{0-1}$",
-                transform=ax_uv.get_xaxis_transform(),
-                fontsize=max(8, cfg_efetivo["font_ticks"] - 1),
-                color="#333333",
+    try:
+        lw, _ = estilo_serie_cfg(cfg_efetivo)
+        for sp in espectros_proc:
+            ax_uv.plot(
+                sp["wl"],
+                sp["abs_plot"],
+                linewidth=max(1.4, lw),
+                color=sp["color"],
+                label=sp["label"],
+                zorder=3,
             )
 
-    ax_uv.set_xlim(wl_min, wl_max)
-    legenda_origin(ax_uv, cfg_efetivo, loc="upper right")
-    plt.tight_layout()
-    return fig_uv
+        x_lo = float(min(wl_min, wl_max))
+        x_hi = float(max(wl_min, wl_max))
+        if x_hi <= x_lo:
+            x_hi = x_lo + 1.0
+
+        if marcar_vibronicas:
+            if x_lo <= wl_00 <= x_hi:
+                ax_uv.axvline(wl_00, color="#555555", lw=0.9, ls="--", zorder=2)
+                ax_uv.text(
+                    wl_00 + 3.0,
+                    0.92,
+                    "A$_{0-0}$",
+                    transform=ax_uv.get_xaxis_transform(),
+                    fontsize=max(8, cfg_efetivo["font_ticks"] - 1),
+                    color="#333333",
+                )
+            if x_lo <= wl_01 <= x_hi:
+                ax_uv.axvline(wl_01, color="#555555", lw=0.9, ls=":", zorder=2)
+                ax_uv.text(
+                    wl_01 + 3.0,
+                    0.92,
+                    "A$_{0-1}$",
+                    transform=ax_uv.get_xaxis_transform(),
+                    fontsize=max(8, cfg_efetivo["font_ticks"] - 1),
+                    color="#333333",
+                )
+
+        ax_uv.set_xlim(x_lo, x_hi)
+        legenda_origin(ax_uv, cfg_efetivo, loc="upper right")
+        plt.tight_layout()
+        return fig_uv
+    except Exception:
+        plt.close(fig_uv)
+        raise
+
+
+def _plotar_tauc_uvvis(
+    e_arr: np.ndarray,
+    y_efetivo: np.ndarray,
+    res_eg: Dict[str, Any],
+    cfg_efetivo: Dict[str, Any],
+    *,
+    rotulo_alvo: str,
+    cor_alvo: str,
+    gamma_exp: float,
+    usar_espessura: bool,
+    e_plot_min: float,
+    e_plot_max: float,
+    sobrepor_todas_tauc: bool = False,
+    curvas_sobrepostas: Optional[List[Dict[str, Any]]] = None,
+    usar_makula: bool = False,
+    e_base_1: float = 0.0,
+    e_base_2: float = 0.0,
+    usar_virgula: bool = False,
+) -> Figure:
+    if np.isclose(gamma_exp, 2.0):
+        lbl_y_tauc = (
+            r"$(\alpha h\nu)^2$ $(\mathrm{cm}^{-1}\cdot\mathrm{eV})^2$"
+            if usar_espessura
+            else r"$(A \cdot h\nu)^2$ $(\mathrm{u.a.}\cdot\mathrm{eV})^2$"
+        )
+    elif np.isclose(gamma_exp, 0.5):
+        lbl_y_tauc = (
+            r"$(\alpha h\nu)^{1/2}$ $(\mathrm{cm}^{-1}\cdot\mathrm{eV})^{1/2}$"
+            if usar_espessura
+            else r"$(A \cdot h\nu)^{1/2}$ $(\mathrm{u.a.}\cdot\mathrm{eV})^{1/2}$"
+        )
+    elif np.isclose(gamma_exp, 1.0):
+        lbl_y_tauc = r"Coeficiente $\alpha$ $(\mathrm{cm}^{-1})$" if usar_espessura else "Absorbância, A (u.a.)"
+    else:
+        lbl_y_tauc = r"$(\alpha h\nu)^{2/3}$" if usar_espessura else r"$(A \cdot h\nu)^{2/3}$"
+
+    fig_t, ax_t = nova_figura_origin(cfg_efetivo, r"Energia do Fóton, $h\nu$ (eV)", lbl_y_tauc)
+    try:
+        lw_t, _ = estilo_serie_cfg(cfg_efetivo)
+        x_lo = float(min(e_plot_min, e_plot_max))
+        x_hi = float(max(e_plot_min, e_plot_max))
+        if x_hi <= x_lo:
+            x_hi = x_lo + 0.1
+
+        ax_t.axhline(0.0, color="black", lw=0.8, zorder=1)
+
+        m_vis = (e_arr >= x_lo) & (e_arr <= x_hi) & np.isfinite(y_efetivo)
+        e_vis = e_arr[m_vis]
+        y_vis = y_efetivo[m_vis]
+
+        if sobrepor_todas_tauc and curvas_sobrepostas:
+            for item in curvas_sobrepostas:
+                ei = np.asarray(item.get("e", []), dtype=float)
+                yi = np.asarray(item.get("y", []), dtype=float)
+                mi = (ei >= x_lo) & (ei <= x_hi) & np.isfinite(yi)
+                if not np.any(mi):
+                    continue
+                ax_t.plot(
+                    ei[mi],
+                    yi[mi],
+                    "-",
+                    linewidth=max(1.6, lw_t) if item.get("is_alvo") else 1.2,
+                    color=item["color"],
+                    alpha=1.0 if item.get("is_alvo") else 0.72,
+                    label=item["label"],
+                    zorder=4 if item.get("is_alvo") else 2,
+                )
+        else:
+            ax_t.plot(
+                e_vis,
+                y_vis,
+                "-",
+                linewidth=max(1.6, lw_t),
+                color=cor_alvo,
+                label=f"Curva Tauc — {rotulo_alvo}",
+                zorder=3,
+            )
+
+        ef1 = float(res_eg.get("ef1", x_lo))
+        ef2 = float(res_eg.get("ef2", x_hi))
+        m_fit_pts = (e_arr >= ef1) & (e_arr <= ef2) & np.isfinite(y_efetivo)
+        if np.any(m_fit_pts):
+            ax_t.plot(
+                e_arr[m_fit_pts],
+                y_efetivo[m_fit_pts],
+                "o",
+                color="#E60000",
+                markersize=4.5,
+                label=f"Trecho Ajustado ({fmt_num(ef1, 2, usar_virgula)}–{fmt_num(ef2, 2, usar_virgula)} eV)",
+                zorder=5,
+            )
+
+        y_vals_vis: List[float] = []
+        if np.any(m_vis):
+            y_vals_vis.append(float(np.max(y_vis)))
+        elif len(y_efetivo) > 0 and np.any(np.isfinite(y_efetivo)):
+            y_vals_vis.append(float(np.nanmax(y_efetivo)))
+        if sobrepor_todas_tauc and curvas_sobrepostas:
+            for item in curvas_sobrepostas:
+                ei = np.asarray(item.get("e", []), dtype=float)
+                yi = np.asarray(item.get("y", []), dtype=float)
+                mi = (ei >= x_lo) & (ei <= x_hi) & np.isfinite(yi)
+                if np.any(mi):
+                    y_vals_vis.append(float(np.max(yi[mi])))
+
+        y_max_vis = max(y_vals_vis) if y_vals_vis else 1.0
+        if not np.isfinite(y_max_vis) or y_max_vis <= 1e-15:
+            y_max_vis = 1.0
+
+        eg_f = res_eg.get("eg", np.nan)
+        slope_f = res_eg.get("slope", np.nan)
+        inter_f = res_eg.get("intercept", np.nan)
+        m0_f = float(res_eg.get("m0", 0.0))
+        b0_f = float(res_eg.get("b0", 0.0))
+        y_int_f = float(res_eg.get("y_int", 0.0))
+
+        e_min_all = float(np.min(e_arr)) if len(e_arr) > 0 else x_lo
+        e_max_all = float(np.max(e_arr)) if len(e_arr) > 0 else x_hi
+
+        if (
+            res_eg.get("valido")
+            and np.isfinite(eg_f)
+            and eg_f > 0.0
+            and (e_min_all - 0.5 <= eg_f <= e_max_all + 0.5)
+            and np.isfinite(slope_f)
+            and np.isfinite(inter_f)
+        ):
+            e_tan_ini = min(float(eg_f), ef1)
+            e_tan_fim = ef2 + 0.05 * (x_hi - x_lo)
+            if e_tan_fim > e_tan_ini:
+                e_reta = np.linspace(e_tan_ini, e_tan_fim, 100)
+                y_reta = slope_f * e_reta + inter_f
+                ax_t.plot(
+                    e_reta,
+                    y_reta,
+                    "--",
+                    color="#E60000",
+                    linewidth=1.8,
+                    label=f"Tangente ($E_g$ = {fmt_num(eg_f, 3, usar_virgula)} eV)",
+                    zorder=5,
+                )
+
+            if usar_makula and res_eg.get("makula_aplicada"):
+                e_b_fim = min(x_hi, max(x_lo + 0.05, ef2))
+                if e_b_fim > x_lo:
+                    e_b_reta = np.linspace(x_lo, e_b_fim, 100)
+                    y_b_reta = m0_f * e_b_reta + b0_f
+                    ax_t.plot(
+                        e_b_reta,
+                        y_b_reta,
+                        ":",
+                        color="#1F618D",
+                        lw=1.5,
+                        label="Linha de Base Sub-gap",
+                        zorder=4,
+                    )
+
+            ax_t.plot(
+                eg_f,
+                y_int_f,
+                marker="D",
+                markersize=6.5,
+                color="#E60000",
+                markeredgecolor="black",
+                zorder=6,
+            )
+
+            lambda_onset = HC_EV_NM / eg_f
+            r2_val = res_eg.get("r2", np.nan)
+            txt_eg_box = (
+                f"$E_g$ = {fmt_num(eg_f, 3, usar_virgula)} eV\n"
+                f"$\\lambda_{{onset}}$ = {fmt_num(lambda_onset, 1, usar_virgula)} nm\n"
+                f"$R^2$ = {fmt_num(r2_val, 4, usar_virgula) if np.isfinite(r2_val) else '—'}"
+            )
+            ax_t.text(
+                0.05,
+                0.92,
+                txt_eg_box,
+                transform=ax_t.transAxes,
+                fontsize=max(8, cfg_efetivo["font_labels"] - 1),
+                verticalalignment="top",
+            )
+
+        if usar_makula and res_eg.get("makula_aplicada"):
+            ax_t.axvspan(min(e_base_1, e_base_2), max(e_base_1, e_base_2), color="#E5E7EB", alpha=0.35, zorder=1)
+
+        ax_t.axvspan(ef1, ef2, color="#FEF3C7", alpha=0.4, zorder=1)
+        ax_t.set_xlim(x_lo, x_hi)
+        ax_t.set_ylim(-0.04 * y_max_vis, 1.12 * y_max_vis)
+        loc_leg = "upper left" if (np.isfinite(eg_f) and eg_f > (x_lo + x_hi) / 2.0) else "lower right"
+        legenda_origin(ax_t, cfg_efetivo, loc=loc_leg)
+        plt.tight_layout()
+        return fig_t
+    except Exception:
+        plt.close(fig_t)
+        raise
+
+
+def _normalizar_cor_hex(cor: Any, fallback: str = "#1f77b4") -> str:
+    txt = str(cor or "").strip()
+    if re.fullmatch(r"#[0-9a-fA-F]{6}", txt):
+        return txt.lower()
+    if re.fullmatch(r"#[0-9a-fA-F]{3}", txt):
+        return "#" + "".join(c * 2 for c in txt[1:]).lower()
+    return fallback
+
+
+def _id_espectro_uv(esp: Dict[str, Any], ocorr: int) -> str:
+    df_e = esp["df"]
+    wl0 = float(df_e["wl"].iloc[0]) if not df_e.empty else 0.0
+    wl1 = float(df_e["wl"].iloc[-1]) if not df_e.empty else 0.0
+    raw = f"{esp.get('origem', '')}|{esp.get('nome', '')}|{len(df_e)}|{wl0:.4f}|{wl1:.4f}|{ocorr}"
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:10]
+
+
+def _slider_intervalo_seguro(
+    container: Any,
+    label: str,
+    *,
+    min_value: float,
+    max_value: float,
+    default_value: Tuple[float, float],
+    step: float,
+    key: str,
+    tol_min: float = 1e-3,
+) -> Tuple[float, float]:
+    lo = float(min_value)
+    hi = float(max_value)
+    if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo + tol_min:
+        container.caption(f"{label}: {lo:.2f}")
+        return lo, max(lo, hi)
+
+    step_ef = min(float(step), max((hi - lo) / 2.0, tol_min))
+    d0 = float(min(max(default_value[0], lo), hi))
+    d1 = float(min(max(default_value[1], lo), hi))
+    if d1 <= d0 + step_ef * 0.5:
+        d0, d1 = lo, hi
+
+    if key in st.session_state:
+        prev = st.session_state[key]
+        val_clamped = (d0, d1)
+        if isinstance(prev, (tuple, list)) and len(prev) == 2:
+            try:
+                p0, p1 = float(prev[0]), float(prev[1])
+                if np.isfinite(p0) and np.isfinite(p1):
+                    c0 = float(min(max(p0, lo), hi))
+                    c1 = float(min(max(p1, lo), hi))
+                    if c1 > c0 + step_ef * 0.5:
+                        val_clamped = (c0, c1)
+            except (TypeError, ValueError):
+                pass
+        st.session_state[key] = val_clamped
+        val = container.slider(
+            label,
+            min_value=lo,
+            max_value=hi,
+            step=step_ef,
+            key=key,
+        )
+    else:
+        val = container.slider(
+            label,
+            min_value=lo,
+            max_value=hi,
+            value=(d0, d1),
+            step=step_ef,
+            key=key,
+        )
+    return float(val[0]), float(val[1])
+
+
+def _number_input_seguro(
+    container: Any,
+    label: str,
+    *,
+    min_value: float,
+    max_value: float,
+    default_value: float,
+    step: float,
+    key: str,
+    format: Optional[str] = None,
+    help: Optional[str] = None,
+    disabled: bool = False,
+) -> float:
+    lo = float(min_value)
+    hi = float(max_value)
+    if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo:
+        hi = lo + max(float(step), 1.0)
+        disabled = True
+
+    val_def = float(min(max(default_value, lo), hi))
+    kwargs_ni: Dict[str, Any] = {
+        "min_value": lo,
+        "max_value": hi,
+        "step": float(step),
+        "key": key,
+        "disabled": disabled,
+    }
+    if format is not None:
+        kwargs_ni["format"] = format
+    if help is not None:
+        kwargs_ni["help"] = help
+
+    if key in st.session_state:
+        try:
+            prev = float(st.session_state[key])
+            st.session_state[key] = float(min(max(prev, lo), hi)) if np.isfinite(prev) else val_def
+        except (TypeError, ValueError):
+            st.session_state[key] = val_def
+    else:
+        kwargs_ni["value"] = val_def
+
+    return float(container.number_input(label, **kwargs_ni))
 
 
 def _render_aba_derivada_uv(
@@ -275,36 +1205,46 @@ def _render_aba_derivada_uv(
             wl_max=wl_max,
         )
 
-    fig_d = _gerar_fig_deriv()
+    fig_d = executar_com_aviso_ui(
+        _gerar_fig_deriv,
+        contexto="gráfico da derivada espectral",
+        fallback=None,
+    )
+    if fig_d is None:
+        return None
+
     df_res_d = pd.DataFrame(linhas_resumo)
     df_csv_d = pd.concat(frames_csv, ignore_index=True)
 
-    cg, cm = st.columns([1.95, 1.35])
-    with cg:
-        st.pyplot(fig_d)
-        botao_download_figura(fig_d, "Derivada_Espectral_UVVis", cfg_efetivo, estado.key("deriv_fig"))
-    with cm:
-        st.dataframe(df_res_d, use_container_width=True, hide_index=True)
-        if series_deriv and linhas_resumo:
-            r0 = linhas_resumo[0]
-            st.caption(
-                f"Primeiro espectro (`{r0['Amostra']}`): máximo de subida em "
-                f"**{fmt_num(r0['λ inflexão + (nm)'], 1, usar_virgula)} nm**, descida em "
-                f"**{fmt_num(r0['λ inflexão - (nm)'], 1, usar_virgula)} nm**."
+    try:
+        cg, cm = st.columns([1.95, 1.35])
+        with cg:
+            st.pyplot(fig_d)
+            botao_download_figura(fig_d, "Derivada_Espectral_UVVis", cfg_efetivo, estado.key("deriv_fig"))
+        with cm:
+            st.dataframe(df_res_d, use_container_width=True, hide_index=True)
+            if series_deriv and linhas_resumo:
+                r0 = linhas_resumo[0]
+                st.caption(
+                    f"Primeiro espectro (`{r0['Amostra']}`): máximo de subida em "
+                    f"**{fmt_num(r0['λ inflexão + (nm)'], 1, usar_virgula)} nm**, descida em "
+                    f"**{fmt_num(r0['λ inflexão - (nm)'], 1, usar_virgula)} nm**."
+                )
+            botao_download_csv(
+                df_csv_d,
+                "Derivada_Espectral_dA_dlambda",
+                cfg_efetivo,
+                estado.key("deriv_csv"),
+                label="📊 Baixar Derivadas dA/dλ (.CSV)",
             )
-        botao_download_csv(
-            df_csv_d,
-            "Derivada_Espectral_dA_dlambda",
-            cfg_efetivo,
-            estado.key("deriv_csv"),
-            label="📊 Baixar Derivadas dA/dλ (.CSV)",
-        )
-    plt.close(fig_d)
+    finally:
+        plt.close(fig_d)
 
     return {
         "construtor_fig": _gerar_fig_deriv,
         "df_curva": df_csv_d,
         "df_resumo": df_res_d,
+        "suav_janela": suav_janela,
     }
 
 
@@ -331,16 +1271,15 @@ def _render_aba_beer_lambert_uv(
         key=estado.key("bl_modo_wl"),
     )
     wl_ref_default = float(espectros_proc[0]["metricas_registro"]["lambda_max"])
-    wl_ref_bl = float(
-        bc2.number_input(
-            "λ_ref (nm)",
-            min_value=float(wl_min),
-            max_value=float(wl_max),
-            value=float(min(max(wl_ref_default, wl_min), wl_max)),
-            step=1.0,
-            disabled=modo_wl_bl.startswith("Pico máximo"),
-            key=estado.key("bl_wl_ref"),
-        )
+    wl_ref_bl = _number_input_seguro(
+        bc2,
+        "λ_ref (nm)",
+        min_value=float(wl_min),
+        max_value=float(wl_max),
+        default_value=wl_ref_default,
+        step=1.0,
+        disabled=modo_wl_bl.startswith("Pico máximo"),
+        key=estado.key("bl_wl_ref"),
     )
     caminho_cm = float(
         bc3.number_input(
@@ -365,18 +1304,29 @@ def _render_aba_beer_lambert_uv(
     linhas_iniciais = []
     for sp in espectros_proc:
         val_inf, _ = inferir_valor_serie_uvvis(sp["label"])
+        wl_sp = np.asarray(sp["wl"], dtype=float)
+        ab_sp = np.asarray(sp["abs_real"], dtype=float)
         if modo_wl_bl.startswith("Pico máximo"):
-            abs_val = float(np.max(sp["abs_real"]))
+            abs_val = float(np.max(ab_sp))
+        elif len(wl_sp) >= 1 and float(wl_sp[0]) <= wl_ref_bl <= float(wl_sp[-1]):
+            abs_val = float(np.interp(wl_ref_bl, wl_sp, ab_sp))
         else:
-            abs_val = float(np.interp(wl_ref_bl, sp["wl"], sp["abs_real"]))
+            abs_val = np.nan
         linhas_iniciais.append(
             {
                 "Incluir": True,
                 "Amostra": sp["label"],
                 "Valor_Serie": float(val_inf) if val_inf is not None else np.nan,
-                "Absorbancia": round(abs_val, 5),
+                "Absorbancia": round(abs_val, 5) if np.isfinite(abs_val) else np.nan,
             }
         )
+
+    sig_bl = hashlib.sha1(
+        "|".join(
+            [sp["label"] for sp in espectros_proc]
+            + [modo_wl_bl, f"{wl_ref_bl:.3f}", f"{wl_min:.2f}", f"{wl_max:.2f}"]
+        ).encode("utf-8")
+    ).hexdigest()[:10]
 
     df_bl_edit = st.data_editor(
         pd.DataFrame(linhas_iniciais),
@@ -388,7 +1338,7 @@ def _render_aba_beer_lambert_uv(
             "Valor_Serie": st.column_config.NumberColumn("Valor da Série (opcional)", format="%.6g"),
             "Absorbancia": st.column_config.NumberColumn("Absorbância (u.a.)", format="%.5f"),
         },
-        key=estado.key("bl_editor"),
+        key=estado.key("bl_editor", sig_bl),
     )
 
     df_validos = df_bl_edit[df_bl_edit["Incluir"]].copy()
@@ -425,7 +1375,14 @@ def _render_aba_beer_lambert_uv(
             wl_ref_label=wl_rot,
         )
 
-    fig_bl = _gerar_fig_bl()
+    fig_bl = executar_com_aviso_ui(
+        _gerar_fig_bl,
+        contexto="gráfico Beer–Lambert",
+        fallback=None,
+    )
+    if fig_bl is None:
+        return None
+
     df_bl_csv = pd.DataFrame(
         {
             f"Valor_Serie ({unid_conc or 'u.a.'})": res_bl["c_ordenado"],
@@ -435,29 +1392,33 @@ def _render_aba_beer_lambert_uv(
         }
     )
 
-    cg, cm = st.columns([1.85, 1.35])
-    with cg:
-        st.pyplot(fig_bl)
-        botao_download_figura(fig_bl, "Beer_Lambert_UVVis", cfg_efetivo, estado.key("bl_fig"))
-    with cm:
-        st.metric("Inclinação (ε·ℓ)", fmt_cientifico(res_bl["slope"], 3, None, usar_virgula))
-        st.metric("Coef. Efetivo (ε = slope / ℓ)", fmt_cientifico(res_bl["eps_efetivo"], 3, None, usar_virgula))
-        st.metric("Linearidade (R²)", fmt_num(res_bl["r2"], 5, usar_virgula))
-        st.metric("RMSE (u.a.)", fmt_cientifico(res_bl["rmse"], 3, None, usar_virgula))
-        st.dataframe(df_bl_csv, use_container_width=True, hide_index=True)
-        botao_download_csv(
-            df_bl_csv,
-            "Beer_Lambert_UVVis",
-            cfg_efetivo,
-            estado.key("bl_csv"),
-            label="📊 Baixar Dados Beer–Lambert (.CSV)",
-        )
-    plt.close(fig_bl)
+    try:
+        cg, cm = st.columns([1.85, 1.35])
+        with cg:
+            st.pyplot(fig_bl)
+            botao_download_figura(fig_bl, "Beer_Lambert_UVVis", cfg_efetivo, estado.key("bl_fig"))
+        with cm:
+            st.metric("Inclinação (ε·ℓ)", fmt_cientifico(res_bl["slope"], 3, None, usar_virgula))
+            st.metric("Coef. Efetivo (ε = slope / ℓ)", fmt_cientifico(res_bl["eps_efetivo"], 3, None, usar_virgula))
+            st.metric("Linearidade (R²)", fmt_num(res_bl["r2"], 5, usar_virgula))
+            st.metric("RMSE (u.a.)", fmt_cientifico(res_bl["rmse"], 3, None, usar_virgula))
+            st.dataframe(df_bl_csv, use_container_width=True, hide_index=True)
+            botao_download_csv(
+                df_bl_csv,
+                "Beer_Lambert_UVVis",
+                cfg_efetivo,
+                estado.key("bl_csv"),
+                label="📊 Baixar Dados Beer–Lambert (.CSV)",
+            )
+    finally:
+        plt.close(fig_bl)
 
+    assinatura_bl = f"{sig_bl}|{caminho_cm:.4f}|{forcar_orig}|{unid_conc}|{res_bl['slope']:.6g}|{res_bl['r2']:.6g}"
     return {
         "construtor_fig": _gerar_fig_bl,
         "df_curva": df_bl_csv,
         "res_bl": res_bl,
+        "assinatura_bl": assinatura_bl,
     }
 
 
@@ -479,12 +1440,28 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         return
 
     catalogo_espectros: List[Dict[str, Any]] = []
-    for lido in ler_arquivos(entrada, extrair_cary_uvvis, nome_kwarg="nome_arquivo"):
+    for lido in ler_arquivos(entrada, carregar_espectros_uvvis_seguro, nome_kwarg="nome_arquivo"):
         lista_esp, _meta_uv = lido.resultado
         catalogo_espectros.extend(lista_esp)
 
     if not catalogo_espectros:
         return
+
+    vistos_cat: Dict[Tuple[str, str], int] = {}
+    ids_catalogo: List[str] = []
+    for esp_raw in catalogo_espectros:
+        chave_cat = (str(esp_raw.get("origem", "")), str(esp_raw.get("nome", "")))
+        ocorr = vistos_cat.get(chave_cat, 0) + 1
+        vistos_cat[chave_cat] = ocorr
+        ids_catalogo.append(_id_espectro_uv(esp_raw, ocorr))
+    sig_cat = hashlib.sha1("|".join(ids_catalogo).encode("utf-8")).hexdigest()[:10]
+
+    wl_cat_min = float(np.floor(min(float(e["df"]["wl"].min()) for e in catalogo_espectros)))
+    wl_cat_max = float(np.ceil(max(float(e["df"]["wl"].max()) for e in catalogo_espectros)))
+    wl_def_min = max(wl_cat_min, 350.0)
+    wl_def_max = min(wl_cat_max, 900.0)
+    if wl_def_max <= wl_def_min + 1.0:
+        wl_def_min, wl_def_max = wl_cat_min, wl_cat_max
 
     with st.expander("🎛️ Seleção de Amostras, Correção de Base, Bandas Vibrônicas e Estilo Visual", expanded=True):
         nomes_originais = [
@@ -495,16 +1472,24 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             options=list(range(len(catalogo_espectros))),
             default=list(range(len(catalogo_espectros))),
             format_func=lambda i: nomes_originais[i],
-            key="uv_sel_specs",
+            key=estado.key("sel_specs", sig_cat),
         )
 
         u1, u2, u3, u4 = st.columns(4)
-        wl_min, wl_max = u1.slider("Janela Espectral λ (nm)", 200, 1100, (350, 900), key="uv_wl_range")
+        wl_min, wl_max = _slider_intervalo_seguro(
+            u1,
+            "Janela Espectral λ (nm)",
+            min_value=wl_cat_min,
+            max_value=wl_cat_max,
+            default_value=(wl_def_min, wl_def_max),
+            step=1.0,
+            key=estado.key("wl_range"),
+        )
         subtrair_offset = u2.checkbox(
             "Zerar espalhamento em λ longo (800–850 nm)",
             value=False,
             help="Subtrai a absorbância residual média na região transparente acima do bandgap antes de calcular A0-0/A0-1 e Tauc.",
-            key="uv_sub_off",
+            key=estado.key("sub_off"),
         )
         modo_norm_label = u3.selectbox(
             "Normalização (Opcional)",
@@ -513,36 +1498,40 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             key=estado.key("modo_norm"),
         )
         modo_norm_id = _OPCOES_NORM_UV[modo_norm_label]
-        marcar_vibronicas = u4.checkbox("Marcar linhas guias A₀₋₀ e A₀₋₁ no gráfico", value=True, key="uv_mk_vib")
+        marcar_vibronicas = u4.checkbox(
+            "Marcar linhas guias A₀₋₀ e A₀₋₁ no gráfico",
+            value=True,
+            key=estado.key("mk_vib"),
+        )
 
         u5, u6, u7, u8 = st.columns(4)
         wl_00 = float(
             u5.number_input(
                 "Posição A₀₋₀ (nm)",
-                540.0,
-                670.0,
+                400.0,
+                1200.0,
                 605.0,
                 step=1.0,
                 help="Transição vibrônica 0–0 associada a cadeias agregadas π-π (~600–610 nm em P3HT/P3DT).",
-                key="uv_wl00",
+                key=estado.key("wl00"),
             )
         )
         wl_01 = float(
             u6.number_input(
                 "Posição A₀₋₁ (nm)",
-                480.0,
-                610.0,
+                350.0,
+                1100.0,
                 555.0,
                 step=1.0,
                 help="Transição vibrônica 0–1 (~550–560 nm em politiofenos regiorregulares).",
-                key="uv_wl01",
+                key=estado.key("wl01"),
             )
         )
         busca_local_vib = u7.selectbox(
             "Leitura de A₀₋₀ e A₀₋₁",
             ["Valor exato nos λ informados", "Máximo local (±6 nm) em torno de λ"],
             index=0,
-            key="uv_modo_vib",
+            key=estado.key("modo_vib"),
         )
         ep_spano_ev = float(
             u8.number_input(
@@ -553,7 +1542,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 step=0.005,
                 format="%.3f",
                 help="Modo de estiramento simétrico C=C aromático usado no modelo de Spano (padrão politiofenos = 0,180 eV).",
-                key="uv_ep_ev",
+                key=estado.key("ep_ev"),
             )
         )
 
@@ -571,27 +1560,41 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
 
         cfg_efetivo = seletor_preset_ui(cfg_plot, estado, mostrar_paleta=True)
+        pal_id = str(cfg_efetivo.get("palette_id", "default"))
 
-        # Personalização rápida de rótulos e cores das curvas selecionadas
+        cfg_curvas_uv: Dict[int, Dict[str, str]] = {}
         if indices_sel:
             st.markdown("**Rótulos na Legenda e Cores Individuais:**")
             cols_pers = st.columns(min(len(indices_sel), 4))
-            cfg_curvas_uv: Dict[int, Dict[str, str]] = {}
+            rotulos_brutos: List[str] = []
+            origens_sel: List[str] = []
+            cores_sel: List[str] = []
             for pos_i, idx_esp in enumerate(indices_sel):
                 col_c = cols_pers[pos_i % len(cols_pers)]
                 esp_item = catalogo_espectros[idx_esp]
+                uid = ids_catalogo[idx_esp]
+                cor_padrao = _normalizar_cor_hex(cor_da_paleta(pos_i, cfg_efetivo))
                 with col_c:
                     lbl_edit = st.text_input(
                         f"Legenda #{pos_i + 1}",
                         value=esp_item["nome"],
-                        key=f"uv_lbl_{idx_esp}",
+                        key=estado.key("lbl", uid),
                     )
                     cor_edit = st.color_picker(
                         f"Cor #{pos_i + 1}",
-                        value=cor_da_paleta(pos_i, cfg_efetivo),
-                        key=f"uv_cor_{idx_esp}",
+                        value=cor_padrao,
+                        key=estado.key("cor", uid, pal_id),
                     )
-                cfg_curvas_uv[idx_esp] = {"label": lbl_edit.strip() or esp_item["nome"], "color": cor_edit}
+                rotulos_brutos.append(lbl_edit.strip() or esp_item["nome"])
+                origens_sel.append(str(esp_item["origem"]))
+                cores_sel.append(_normalizar_cor_hex(cor_edit, fallback=cor_padrao))
+
+            rotulos_unicos = desambiguar_rotulos_uvvis(rotulos_brutos, origens_sel)
+            for pos_i, idx_esp in enumerate(indices_sel):
+                cfg_curvas_uv[idx_esp] = {
+                    "label": rotulos_unicos[pos_i],
+                    "color": cores_sel[pos_i],
+                }
 
     usar_virgula = bool(cfg_efetivo.get("usar_virgula", True))
 
@@ -608,9 +1611,9 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         esp_raw = catalogo_espectros[idx_esp]
         df_full = esp_raw["df"].copy()
 
-        # Subtração opcional de offset de espalhamento na cauda transparente (800-850 nm ou últimos 5% de λ)
-        y_full = df_full["abs"].values.astype(float)
-        wl_full = df_full["wl"].values.astype(float)
+        # Subtração opcional de offset de espalhamento na cauda transparente (780-880 nm ou últimos 5% de λ)
+        y_full = df_full["abs"].to_numpy(dtype=float)
+        wl_full = df_full["wl"].to_numpy(dtype=float)
         if subtrair_offset:
             mask_tail = (wl_full >= 780.0) & (wl_full <= 880.0)
             if np.any(mask_tail):
@@ -620,30 +1623,37 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             y_full = y_full - offset_val
 
         df_full["abs_corr"] = y_full
-        df_win = df_full[(df_full["wl"] >= wl_min) & (df_full["wl"] <= wl_max)].sort_values("wl").reset_index(drop=True)
-        if df_win.empty:
+        df_win = (
+            df_full[(df_full["wl"] >= wl_min) & (df_full["wl"] <= wl_max)]
+            .sort_values("wl", kind="mergesort")
+            .reset_index(drop=True)
+        )
+        if len(df_win) < 2:
             continue
 
-        x_w = df_win["wl"].values
-        y_abs_real = df_win["abs_corr"].values.copy()
+        x_w = df_win["wl"].to_numpy(dtype=float)
+        y_abs_real = df_win["abs_corr"].to_numpy(dtype=float).copy()
         y_plot, ylabel_abs = normalizar_espectro_uvvis(y_abs_real, modo_norm_id)
 
         # Extrair λ_máx, A0-0, A0-1 e largura de banda de éxcitons W de Spano sobre absorbância física real
         idx_max = int(np.argmax(y_abs_real))
         l_max = float(x_w[idx_max])
-        e_pico_ev = HC_EV_NM / l_max if l_max > 0 else np.nan
+        e_pico_ev = HC_EV_NM / l_max if l_max > 0.0 else np.nan
 
-        if busca_local_vib.startswith("Máximo local"):
-            m00 = (x_w >= wl_00 - 6.0) & (x_w <= wl_00 + 6.0)
-            m01 = (x_w >= wl_01 - 6.0) & (x_w <= wl_01 + 6.0)
-            a_00 = float(np.max(y_abs_real[m00])) if np.any(m00) else float(np.interp(wl_00, x_w, y_abs_real))
-            a_01 = float(np.max(y_abs_real[m01])) if np.any(m01) else float(np.interp(wl_01, x_w, y_abs_real))
-        else:
-            a_00 = float(np.interp(wl_00, x_w, y_abs_real))
-            a_01 = float(np.interp(wl_01, x_w, y_abs_real))
-
-        razao_vib = (a_00 / a_01) if a_01 > 1e-9 else np.nan
-        w_spano_mev, status_spano = _calcular_w_spano_mev(razao_vib, ep_ev=ep_spano_ev)
+        met_vib = extrair_metricas_vibronicas_uvvis(
+            x_w,
+            y_abs_real,
+            wl_00=wl_00,
+            wl_01=wl_01,
+            busca_local=busca_local_vib.startswith("Máximo local"),
+            tol_nm=6.0,
+            ep_ev=ep_spano_ev,
+        )
+        a_00 = float(met_vib["a_00"])
+        a_01 = float(met_vib["a_01"])
+        razao_vib = float(met_vib["razao_00_01"])
+        w_spano_mev = float(met_vib["w_spano"])
+        status_spano = str(met_vib["regime"])
 
         lbl_curva = cfg_curvas_uv[idx_esp]["label"]
         cor_curva = cfg_curvas_uv[idx_esp]["color"]
@@ -673,8 +1683,8 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 "Amostra": lbl_curva,
                 "λ_máx (nm)": round(l_max, 1),
                 "E_máx (eV)": round(e_pico_ev, 3) if np.isfinite(e_pico_ev) else np.nan,
-                f"A₀₋₀ ({wl_00:.0f} nm)": round(a_00, 4),
-                f"A₀₋₁ ({wl_01:.0f} nm)": round(a_01, 4),
+                f"A₀₋₀ ({wl_00:.0f} nm)": round(a_00, 4) if np.isfinite(a_00) else np.nan,
+                f"A₀₋₁ ({wl_01:.0f} nm)": round(a_01, 4) if np.isfinite(a_01) else np.nan,
                 "Razão A₀₋₀ / A₀₋₁": round(razao_vib, 3) if np.isfinite(razao_vib) else np.nan,
                 "W Spano (meV)": round(w_spano_mev, 1) if np.isfinite(w_spano_mev) else np.nan,
                 "Regime Excitônico": status_spano,
@@ -715,14 +1725,27 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 marcar_vibronicas=marcar_vibronicas,
             )
 
-        fig_uv = _gerar_fig_abs()
+        fig_uv = executar_com_aviso_ui(
+            _gerar_fig_abs,
+            contexto="gráfico de espectros UV-Vis",
+            fallback=None,
+        )
+        df_res_uv = pd.DataFrame(resumo_uv)
         cu1, cu2 = st.columns([1.95, 1.35])
-        with cu1:
-            st.pyplot(fig_uv)
-            botao_download_figura(fig_uv, "Espectro_UV_Vis_Politiofenos", cfg_efetivo, "uv_spec")
+        if fig_uv is not None:
+            try:
+                with cu1:
+                    st.pyplot(fig_uv)
+                    botao_download_figura(
+                        fig_uv,
+                        "Espectro_UV_Vis_Politiofenos",
+                        cfg_efetivo,
+                        estado.key("spec_fig"),
+                    )
+            finally:
+                plt.close(fig_uv)
         with cu2:
             st.markdown("#### Ordem Cristalina & Largura de Banda $W$ (Spano)")
-            df_res_uv = pd.DataFrame(resumo_uv)
             st.dataframe(df_res_uv, use_container_width=True, hide_index=True)
             st.caption(
                 "📌 **Interpretação Física (Spano):** Maior razão $A_{0-0}/A_{0-1}$ corresponde a **menor largura "
@@ -733,25 +1756,44 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 df_res_uv,
                 "Parametros_Vibronicos_Spano_UVVis",
                 cfg_efetivo,
-                "uv_vib_csv",
+                estado.key("vib_csv"),
                 label="📊 Baixar Tabela Vibrônica + Spano (.CSV)",
             )
-        plt.close(fig_uv)
 
     # ==========================================================================
     # SUB-ABA 2: TAUC PLOT COMPLETO E AJUSTE DE RETA TANGENTE PARA Eg (eV)
     # ==========================================================================
+    rotulos_ativos = [sp["label"] for sp in espectros_proc]
+    idx_amostra_tauc = 0
+    tipo_transicao = "Direta Permitida — (αhν)² [Padrão P3HT/P3DT]"
+    modo_ajuste_eg = "Automático (Máxima Inflexão na Borda)"
+    modo_base_tauc = "Interseção com eixo Y = 0 (Tauc Clássico)"
+    usar_espessura = False
+    espessura_nm: Optional[float] = None
+    sobrepor_todas_tauc = len(espectros_proc) > 1
+    gamma_exp = 2.0
+    e_plot_min, e_plot_max = 1.45, 3.20
+    e_busca_min, e_busca_max = 1.75, 2.25
+    e_fit_1, e_fit_2 = 1.92, 2.06
+    e_base_1, e_base_2 = 1.45, 1.45
+    df_tauc_csv = pd.DataFrame(columns=["Wavelength_nm", "Photon_Energy_eV", "Tauc_Y"])
+    df_eg_all: Optional[pd.DataFrame] = None
+    sp_alvo = espectros_proc[0]
+    _gerar_fig_tauc: Optional[Any] = None
+
     with sub_tauc:
         st.markdown("#### Determinação do Bandgap Óptico ($E_g$) via Extrapolação de Tauc")
 
         tc1, tc2, tc3, tc4 = st.columns(4)
-        idx_amostra_tauc = tc1.selectbox(
+        lbl_alvo_sel = tc1.selectbox(
             "Amostra Principal (Ajuste da Tangente)",
-            options=list(range(len(espectros_proc))),
-            format_func=lambda i: espectros_proc[i]["label"],
+            options=rotulos_ativos,
             index=0,
-            key="tauc_sample_sel",
+            key=estado.key("tauc_sample_lbl"),
         )
+        idx_amostra_tauc = rotulos_ativos.index(lbl_alvo_sel)
+        sp_alvo = espectros_proc[idx_amostra_tauc]
+
         tipo_transicao = tc2.selectbox(
             "Natureza da Transição Eletrônica",
             options=[
@@ -761,7 +1803,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 "Onset Linear Direto — Absorbância (γ = 1)",
             ],
             index=0,
-            key="tauc_trans_type",
+            key=estado.key("tauc_trans_type"),
         )
         modo_ajuste_eg = tc3.selectbox(
             "Seleção da Região Linear da Tangente",
@@ -770,7 +1812,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 "Janela Manual de Energia [E₁, E₂]",
             ],
             index=0,
-            key="tauc_fit_mode",
+            key=estado.key("tauc_fit_mode"),
         )
         modo_base_tauc = tc4.selectbox(
             "Critério de Extrapolação de Eg",
@@ -780,258 +1822,164 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             ],
             index=0,
             help="O método de Makuła corrige caudas de espalhamento/pólarons abaixo do bandgap intersectando a tangente principal com a linha de base pré-borda.",
-            key="tauc_base_mode",
+            key=estado.key("tauc_base_mode"),
         )
 
         tc5, tc6, tc7 = st.columns([1.4, 1.3, 1.3])
         usar_espessura = tc5.checkbox(
             "Informar espessura do filme d (nm — Perfilometria) para α real em cm⁻¹",
             value=False,
-            key="tauc_use_d",
+            key=estado.key("tauc_use_d"),
         )
         espessura_nm = (
-            float(tc6.number_input("Espessura d (nm)", 5.0, 50000.0, 150.0, step=10.0, key="tauc_d_nm"))
+            _number_input_seguro(
+                tc6,
+                "Espessura d (nm)",
+                min_value=5.0,
+                max_value=50000.0,
+                default_value=150.0,
+                step=10.0,
+                key=estado.key("tauc_d_nm"),
+            )
             if usar_espessura
             else None
         )
         sobrepor_todas_tauc = tc7.checkbox(
             "Comparar Eg de todas as amostras ativas em tabela",
             value=len(espectros_proc) > 1,
-            key="tauc_all_tbl",
+            key=estado.key("tauc_all_tbl"),
         )
 
         if "Direta Permitida" in tipo_transicao:
             gamma_exp = 2.0
-            rot_y_tauc = r"$(\alpha h\nu)^2$ $(\mathrm{cm}^{-1}\cdot\mathrm{eV})^2$" if usar_espessura else r"$(A \cdot h\nu)^2$ $(\mathrm{u.a.}\cdot\mathrm{eV})^2$"
         elif "Indireta Permitida" in tipo_transicao:
             gamma_exp = 0.5
-            rot_y_tauc = r"$(\alpha h\nu)^{1/2}$ $(\mathrm{cm}^{-1}\cdot\mathrm{eV})^{1/2}$" if usar_espessura else r"$(A \cdot h\nu)^{1/2}$ $(\mathrm{u.a.}\cdot\mathrm{eV})^{1/2}$"
         elif "Direta Proibida" in tipo_transicao:
             gamma_exp = 2.0 / 3.0
-            rot_y_tauc = r"$(\alpha h\nu)^{2/3}$"
         else:
             gamma_exp = 1.0
-            rot_y_tauc = r"Coeficiente $\alpha$ $(\mathrm{cm}^{-1})$" if usar_espessura else "Absorbância, A (u.a.)"
 
-        def _converter_para_tauc(wl_arr: np.ndarray, abs_arr: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-            e_arr = HC_EV_NM / wl_arr
-            ordem = np.argsort(e_arr)
-            e_ord = e_arr[ordem]
-            a_ord = np.maximum(0.0, abs_arr[ordem])
-            if usar_espessura and espessura_nm is not None and espessura_nm > 0:
-                d_cm = espessura_nm * 1e-7
-                alpha = (2.302585093 * a_ord) / d_cm
-                base_prod = alpha if gamma_exp == 1.0 else (alpha * e_ord)
-            else:
-                base_prod = a_ord if gamma_exp == 1.0 else (a_ord * e_ord)
-            y_t = np.power(base_prod, gamma_exp)
-            return e_ord, y_t
-
-        sp_alvo = espectros_proc[idx_amostra_tauc]
-        e_alvo, y_alvo = _converter_para_tauc(sp_alvo["wl"], sp_alvo["abs_real"])
-
-        e_min_disp = float(np.round(np.min(e_alvo), 2))
-        e_max_disp = float(np.round(np.max(e_alvo), 2))
-        e_view_min_def = max(e_min_disp, 1.45)
-        e_view_max_def = min(e_max_disp, 3.20)
-        if e_view_max_def <= e_view_min_def:
-            e_view_min_def, e_view_max_def = e_min_disp, e_max_disp
-
-        sc1, sc2 = st.columns(2)
-        e_plot_min, e_plot_max = sc1.slider(
-            "Janela de Energia Exibida no Eixo X — hν (eV)",
-            min_value=e_min_disp,
-            max_value=e_max_disp,
-            value=(round(e_view_min_def, 2), round(e_view_max_def, 2)),
-            step=0.02,
-            key="tauc_e_view",
+        e_alvo, y_alvo = converter_para_tauc_uvvis(
+            sp_alvo["wl"],
+            sp_alvo["abs_real"],
+            gamma_exp=gamma_exp,
+            espessura_nm=espessura_nm,
         )
 
-        if modo_ajuste_eg.startswith("Automático"):
-            eb_min_def = max(e_plot_min, 1.75)
-            eb_max_def = min(e_plot_max, 2.25)
-            if eb_max_def <= eb_min_def + 0.08:
-                eb_min_def, eb_max_def = e_plot_min, e_plot_max
-            e_busca_min, e_busca_max = sc2.slider(
-                "Região de Busca Automática da Borda Fundamental (eV)",
-                min_value=e_plot_min,
-                max_value=e_plot_max,
-                value=(round(eb_min_def, 2), round(eb_max_def, 2)),
-                step=0.01,
-                key="tauc_auto_win",
-            )
-            e_fit_1, e_fit_2 = _encontrar_janela_linear_tauc(e_alvo, y_alvo, e_busca_min, e_busca_max)
+        if len(e_alvo) < 2 or float(np.ptp(e_alvo)) <= 1e-6:
+            msg_aviso("Amostra selecionada não possui faixa espectral suficiente para construir o gráfico de Tauc.")
         else:
-            em_1 = max(e_plot_min, 1.92)
-            em_2 = min(e_plot_max, 2.06)
-            if em_2 <= em_1 + 0.02:
-                em_1 = e_plot_min + 0.3 * (e_plot_max - e_plot_min)
-                em_2 = e_plot_min + 0.5 * (e_plot_max - e_plot_min)
-            e_fit_1, e_fit_2 = sc2.slider(
-                "Intervalo Manual Exato da Reta Tangente [E₁, E₂] (eV)",
-                min_value=e_plot_min,
-                max_value=e_plot_max,
-                value=(round(em_1, 3), round(em_2, 3)),
-                step=0.005,
-                key="tauc_man_win",
+            e_min_disp = float(np.round(np.min(e_alvo), 2))
+            e_max_disp = float(np.round(np.max(e_alvo), 2))
+            e_view_min_def = max(e_min_disp, 1.45)
+            e_view_max_def = min(e_max_disp, 3.20)
+            if e_view_max_def <= e_view_min_def + 0.02:
+                e_view_min_def, e_view_max_def = e_min_disp, e_max_disp
+
+            sc1, sc2 = st.columns(2)
+            e_plot_min, e_plot_max = _slider_intervalo_seguro(
+                sc1,
+                "Janela de Energia Exibida no Eixo X — hν (eV)",
+                min_value=e_min_disp,
+                max_value=e_max_disp,
+                default_value=(round(e_view_min_def, 2), round(e_view_max_def, 2)),
+                step=0.02,
+                key=estado.key("tauc_e_view"),
             )
 
-        if modo_base_tauc.startswith("Interseção com Reta de Base"):
-            b_def1 = max(e_plot_min, min(e_fit_1 - 0.28, e_plot_max - 0.15))
-            b_def2 = max(b_def1 + 0.05, e_fit_1 - 0.05)
-            e_base_1, e_base_2 = st.slider(
-                "Intervalo da Reta de Base Sub-gap (Makuła) antes da borda [E_b1, E_b2] (eV)",
-                min_value=e_plot_min,
-                max_value=max(e_plot_min + 0.05, round(e_fit_1, 2)),
-                value=(round(b_def1, 2), round(b_def2, 2)),
-                step=0.01,
-                key="tauc_makula_win",
+            usar_auto_tauc = modo_ajuste_eg.startswith("Automático")
+            if usar_auto_tauc:
+                eb_min_def = max(e_plot_min, 1.75)
+                eb_max_def = min(e_plot_max, 2.25)
+                if eb_max_def <= eb_min_def + 0.08:
+                    eb_min_def, eb_max_def = e_plot_min, e_plot_max
+                e_busca_min, e_busca_max = _slider_intervalo_seguro(
+                    sc2,
+                    "Região de Busca Automática da Borda Fundamental (eV)",
+                    min_value=e_plot_min,
+                    max_value=e_plot_max,
+                    default_value=(round(eb_min_def, 2), round(eb_max_def, 2)),
+                    step=0.01,
+                    key=estado.key("tauc_auto_win"),
+                )
+                e_fit_1, e_fit_2 = _encontrar_janela_linear_tauc(e_alvo, y_alvo, e_busca_min, e_busca_max)
+            else:
+                em_1 = max(e_plot_min, 1.92)
+                em_2 = min(e_plot_max, 2.06)
+                if em_2 <= em_1 + 0.02:
+                    em_1 = e_plot_min + 0.3 * (e_plot_max - e_plot_min)
+                    em_2 = e_plot_min + 0.5 * (e_plot_max - e_plot_min)
+                e_fit_1, e_fit_2 = _slider_intervalo_seguro(
+                    sc2,
+                    "Intervalo Manual Exato da Reta Tangente [E₁, E₂] (eV)",
+                    min_value=e_plot_min,
+                    max_value=e_plot_max,
+                    default_value=(round(em_1, 3), round(em_2, 3)),
+                    step=0.005,
+                    key=estado.key("tauc_man_win"),
+                )
+                e_busca_min, e_busca_max = e_fit_1, e_fit_2
+
+            usar_makula_tauc = modo_base_tauc.startswith("Interseção com Reta de Base")
+            if usar_makula_tauc:
+                lim_mak_sup = max(e_plot_min + 0.05, min(e_plot_max, round(e_fit_1, 2)))
+                b_def1 = max(e_plot_min, min(e_fit_1 - 0.28, lim_mak_sup - 0.08))
+                b_def2 = min(lim_mak_sup, max(b_def1 + 0.05, e_fit_1 - 0.05))
+                e_base_1, e_base_2 = _slider_intervalo_seguro(
+                    st,
+                    "Intervalo da Reta de Base Sub-gap (Makuła) antes da borda [E_b1, E_b2] (eV)",
+                    min_value=e_plot_min,
+                    max_value=lim_mak_sup,
+                    default_value=(round(b_def1, 2), round(b_def2, 2)),
+                    step=0.01,
+                    key=estado.key("tauc_makula_win"),
+                )
+            else:
+                e_base_1, e_base_2 = (e_plot_min, e_plot_min)
+
+            res_eg_alvo = ajustar_eg_tauc_uvvis(
+                e_alvo,
+                y_alvo,
+                usar_auto=usar_auto_tauc,
+                e_busca_min=e_busca_min,
+                e_busca_max=e_busca_max,
+                e_fit_1=e_fit_1,
+                e_fit_2=e_fit_2,
+                usar_makula=usar_makula_tauc,
+                e_base_1=e_base_1,
+                e_base_2=e_base_2,
             )
-        else:
-            e_base_1, e_base_2 = (e_plot_min, e_plot_min)
 
-        def _ajustar_eg_amostra(
-            e_arr: np.ndarray,
-            y_arr: np.ndarray,
-            usar_auto: bool,
-        ) -> Dict[str, float]:
-            if usar_auto:
-                ef1, ef2 = _encontrar_janela_linear_tauc(e_arr, y_arr, e_busca_min, e_busca_max)
-            else:
-                ef1, ef2 = e_fit_1, e_fit_2
+            mask_vis = (e_alvo >= e_plot_min) & (e_alvo <= e_plot_max)
+            e_vis = e_alvo[mask_vis]
+            y_vis = y_alvo[mask_vis]
+            eg_f = float(res_eg_alvo["eg"])
 
-            m_seg = (e_arr >= ef1) & (e_arr <= ef2)
-            if int(np.sum(m_seg)) < 2:
-                return {"eg": np.nan, "r2": np.nan, "m": np.nan, "b": np.nan, "ef1": ef1, "ef2": ef2, "m0": 0.0, "b0": 0.0, "y_int": 0.0}
-
-            es, ys = e_arr[m_seg], y_arr[m_seg]
-            m_tan, b_tan = np.polyfit(es, ys, 1)
-            y_hat = m_tan * es + b_tan
-            ss_r = float(np.sum((ys - y_hat) ** 2))
-            ss_t = float(np.sum((ys - np.mean(ys)) ** 2))
-            r2_tan = 1.0 - (ss_r / ss_t) if ss_t > 0 else 1.0
-
-            if m_tan <= 0:
-                return {"eg": np.nan, "r2": r2_tan, "m": float(m_tan), "b": float(b_tan), "ef1": ef1, "ef2": ef2, "m0": 0.0, "b0": 0.0, "y_int": 0.0}
-
-            if modo_base_tauc.startswith("Interseção com Reta de Base"):
-                m_bs = (e_arr >= e_base_1) & (e_arr <= e_base_2)
-                if int(np.sum(m_bs)) >= 2:
-                    m0, b0 = np.polyfit(e_arr[m_bs], y_arr[m_bs], 1)
-                else:
-                    m0, b0 = 0.0, 0.0
-                eg_val = float((b0 - b_tan) / (m_tan - m0)) if abs(m_tan - m0) > 1e-12 else np.nan
-                y_int = float(m0 * eg_val + b0) if np.isfinite(eg_val) else 0.0
-            else:
-                m0, b0 = 0.0, 0.0
-                eg_val = float(-b_tan / m_tan)
-                y_int = 0.0
-
-            return {
-                "eg": eg_val,
-                "r2": float(r2_tan),
-                "m": float(m_tan),
-                "b": float(b_tan),
-                "ef1": float(ef1),
-                "ef2": float(ef2),
-                "m0": float(m0),
-                "b0": float(b0),
-                "y_int": y_int,
-            }
-
-        res_eg_alvo = _ajustar_eg_amostra(e_alvo, y_alvo, usar_auto=modo_ajuste_eg.startswith("Automático"))
-
-        mask_vis = (e_alvo >= e_plot_min) & (e_alvo <= e_plot_max)
-        e_vis = e_alvo[mask_vis]
-        y_vis = y_alvo[mask_vis]
-        eg_f = res_eg_alvo["eg"]
-
-        def _gerar_fig_tauc() -> Figure:
-            fig_t, ax_t = nova_figura_origin(cfg_efetivo, r"Energia do Fóton, $h\nu$ (eV)", rot_y_tauc)
-            ax_t.axhline(0, color="black", lw=0.8, zorder=1)
-            ax_t.plot(e_vis, y_vis, "-", color=sp_alvo["color"], linewidth=1.8, label=f"Curva Tauc — {sp_alvo['label']}", zorder=3)
-
-            mask_fit_pts = (e_alvo >= res_eg_alvo["ef1"]) & (e_alvo <= res_eg_alvo["ef2"])
-            if np.any(mask_fit_pts):
-                ax_t.plot(
-                    e_alvo[mask_fit_pts],
-                    y_alvo[mask_fit_pts],
-                    "o",
-                    color="#E60000",
-                    markersize=4.5,
-                    label=f"Trecho Ajustado ({fmt_num(res_eg_alvo['ef1'], 2, usar_virgula)}–{fmt_num(res_eg_alvo['ef2'], 2, usar_virgula)} eV)",
-                    zorder=4,
+            def _gerar_fig_tauc_impl() -> Figure:
+                return _plotar_tauc_uvvis(
+                    e_alvo,
+                    y_alvo,
+                    res_eg_alvo,
+                    cfg_efetivo,
+                    rotulo_alvo=sp_alvo["label"],
+                    cor_alvo=sp_alvo["color"],
+                    gamma_exp=gamma_exp,
+                    usar_espessura=usar_espessura,
+                    e_plot_min=e_plot_min,
+                    e_plot_max=e_plot_max,
+                    sobrepor_todas_tauc=False,
+                    usar_makula=usar_makula_tauc,
+                    e_base_1=e_base_1,
+                    e_base_2=e_base_2,
+                    usar_virgula=usar_virgula,
                 )
 
-            if np.isfinite(eg_f) and e_min_disp - 0.5 <= eg_f <= e_max_disp + 0.5:
-                e_tan_ini = min(eg_f, res_eg_alvo["ef1"])
-                e_tan_fim = res_eg_alvo["ef2"] + 0.05 * (e_plot_max - e_plot_min)
-                e_reta = np.linspace(e_tan_ini, e_tan_fim, 100)
-                y_reta = res_eg_alvo["m"] * e_reta + res_eg_alvo["b"]
-
-                ax_t.plot(
-                    e_reta,
-                    y_reta,
-                    "--",
-                    color="#E60000",
-                    linewidth=1.8,
-                    label=f"Tangente ($E_g$ = {fmt_num(eg_f, 3, usar_virgula)} eV)",
-                    zorder=5,
-                )
-
-                if modo_base_tauc.startswith("Interseção com Reta de Base"):
-                    e_b_reta = np.linspace(e_plot_min, min(e_plot_max, res_eg_alvo["ef2"]), 100)
-                    y_b_reta = res_eg_alvo["m0"] * e_b_reta + res_eg_alvo["b0"]
-                    ax_t.plot(e_b_reta, y_b_reta, ":", color="#1F618D", lw=1.5, label="Linha de Base Sub-gap", zorder=4)
-
-                ax_t.plot(
-                    eg_f,
-                    res_eg_alvo["y_int"],
-                    marker="D",
-                    markersize=6.5,
-                    color="#E60000",
-                    markeredgecolor="black",
-                    zorder=6,
-                )
-
-                lambda_onset = HC_EV_NM / eg_f if eg_f > 0 else np.nan
-                txt_eg_box = (
-                    f"$E_g$ = {fmt_num(eg_f, 3, usar_virgula)} eV\n"
-                    f"$\\lambda_{{onset}}$ = {fmt_num(lambda_onset, 1, usar_virgula)} nm\n"
-                    f"$R^2$ = {fmt_num(res_eg_alvo['r2'], 4, usar_virgula)}"
-                )
-                ax_t.text(
-                    0.05,
-                    0.92,
-                    txt_eg_box,
-                    transform=ax_t.transAxes,
-                    fontsize=cfg_efetivo["font_labels"] - 1,
-                    verticalalignment="top",
-                )
-
-            y_max_v = float(np.max(y_vis)) if len(y_vis) > 0 else 1.0
-            ax_t.set_xlim(e_plot_min, e_plot_max)
-            ax_t.set_ylim(-0.04 * y_max_v, 1.12 * y_max_v)
-
-            legenda_origin(ax_t, cfg_efetivo, loc="upper left" if eg_f > (e_plot_min + e_plot_max) / 2 else "lower right")
-            plt.tight_layout()
-            return fig_t
-
-        fig_tauc = _gerar_fig_tauc()
-
-        ct_g, ct_m = st.columns([2.05, 1.25])
-        with ct_g:
-            st.pyplot(fig_tauc)
-        with ct_m:
-            st.markdown(f"#### Bandgap Extraído — {sp_alvo['label']}")
-            if np.isfinite(eg_f) and eg_f > 0:
-                st.metric("Bandgap Óptico (Eg)", f"{fmt_num(eg_f, 3, usar_virgula)} eV")
-                st.metric("Borda de Absorção (λ_onset)", f"{fmt_num(HC_EV_NM / eg_f, 1, usar_virgula)} nm")
-                st.metric("Linearidade da Tangente (R²)", f"{res_eg_alvo['r2']:.5f}")
-            else:
-                msg_aviso("Ajuste a janela de energia para capturar uma subida linear positiva da borda de absorção.")
-
-            botao_download_figura(fig_tauc, f"Tauc_Plot_{sp_alvo['label']}", cfg_efetivo, "tauc_fig")
+            _gerar_fig_tauc = _gerar_fig_tauc_impl
+            fig_tauc = executar_com_aviso_ui(
+                _gerar_fig_tauc_impl,
+                contexto="gráfico Tauc Plot",
+                fallback=None,
+            )
 
             df_tauc_csv = pd.DataFrame(
                 {
@@ -1040,42 +1988,95 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                     "Tauc_Y": y_vis,
                 }
             )
-            botao_download_csv(
-                df_tauc_csv,
-                f"Dados_Tauc_{sp_alvo['label']}",
-                cfg_efetivo,
-                "tauc_csv",
-                label="📊 Baixar Curva Tauc (.CSV)",
-            )
 
-        plt.close(fig_tauc)
+            ct_g, ct_m = st.columns([2.05, 1.25])
+            if fig_tauc is not None:
+                try:
+                    with ct_g:
+                        st.pyplot(fig_tauc)
+                    with ct_m:
+                        st.markdown(f"#### Bandgap Extraído — {sp_alvo['label']}")
+                        if res_eg_alvo["valido"] and np.isfinite(eg_f) and eg_f > 0.0:
+                            st.metric("Bandgap Óptico (Eg)", f"{fmt_num(eg_f, 3, usar_virgula)} eV")
+                            st.metric("Borda de Absorção (λ_onset)", f"{fmt_num(HC_EV_NM / eg_f, 1, usar_virgula)} nm")
+                            r2_disp = res_eg_alvo["r2"]
+                            st.metric(
+                                "Linearidade da Tangente (R²)",
+                                fmt_num(r2_disp, 5, usar_virgula) if np.isfinite(r2_disp) else "—",
+                            )
+                        else:
+                            msg_aviso(
+                                "Ajuste a janela de energia para capturar uma subida linear positiva da borda de absorção."
+                            )
 
-        df_eg_all: Optional[pd.DataFrame] = None
-        if sobrepor_todas_tauc and len(espectros_proc) >= 1:
-            linhas_eg_lote = []
-            for sp_item in espectros_proc:
-                e_it, y_it = _converter_para_tauc(sp_item["wl"], sp_item["abs_real"])
-                r_it = _ajustar_eg_amostra(e_it, y_it, usar_auto=modo_ajuste_eg.startswith("Automático"))
-                eg_i = r_it["eg"]
-                linhas_eg_lote.append(
-                    {
-                        "Amostra": sp_item["label"],
-                        "Bandgap Eg (eV)": round(eg_i, 3) if (np.isfinite(eg_i) and eg_i > 0) else np.nan,
-                        "λ_onset (nm)": round(HC_EV_NM / eg_i, 1) if (np.isfinite(eg_i) and eg_i > 0) else np.nan,
-                        "Janela Ajustada (eV)": f"{r_it['ef1']:.2f} – {r_it['ef2']:.2f}",
-                        "R² Tangente": round(r_it["r2"], 5) if np.isfinite(r_it["r2"]) else np.nan,
-                    }
+                        botao_download_figura(
+                            fig_tauc,
+                            f"Tauc_Plot_{sp_alvo['label']}",
+                            cfg_efetivo,
+                            estado.key("tauc_fig"),
+                        )
+                        botao_download_csv(
+                            df_tauc_csv,
+                            f"Dados_Tauc_{sp_alvo['label']}",
+                            cfg_efetivo,
+                            estado.key("tauc_csv"),
+                            label="📊 Baixar Curva Tauc (.CSV)",
+                        )
+                finally:
+                    plt.close(fig_tauc)
+            else:
+                with ct_m:
+                    botao_download_csv(
+                        df_tauc_csv,
+                        f"Dados_Tauc_{sp_alvo['label']}",
+                        cfg_efetivo,
+                        estado.key("tauc_csv"),
+                        label="📊 Baixar Curva Tauc (.CSV)",
+                    )
+
+            if sobrepor_todas_tauc and len(espectros_proc) >= 1:
+                linhas_eg_lote = []
+                for sp_item in espectros_proc:
+                    e_it, y_it = converter_para_tauc_uvvis(
+                        sp_item["wl"],
+                        sp_item["abs_real"],
+                        gamma_exp=gamma_exp,
+                        espessura_nm=espessura_nm,
+                    )
+                    r_it = ajustar_eg_tauc_uvvis(
+                        e_it,
+                        y_it,
+                        usar_auto=usar_auto_tauc,
+                        e_busca_min=e_busca_min,
+                        e_busca_max=e_busca_max,
+                        e_fit_1=e_fit_1,
+                        e_fit_2=e_fit_2,
+                        usar_makula=usar_makula_tauc,
+                        e_base_1=e_base_1,
+                        e_base_2=e_base_2,
+                    )
+                    eg_i = float(r_it["eg"])
+                    r2_i = float(r_it["r2"])
+                    eg_ok = bool(r_it["valido"] and np.isfinite(eg_i) and eg_i > 0.0)
+                    linhas_eg_lote.append(
+                        {
+                            "Amostra": sp_item["label"],
+                            "Bandgap Eg (eV)": round(eg_i, 3) if eg_ok else np.nan,
+                            "λ_onset (nm)": round(HC_EV_NM / eg_i, 1) if eg_ok else np.nan,
+                            "Janela Ajustada (eV)": f"{r_it['ef1']:.2f} – {r_it['ef2']:.2f}",
+                            "R² Tangente": round(r2_i, 5) if np.isfinite(r2_i) else np.nan,
+                        }
+                    )
+                st.markdown("##### Comparativo Consolidado de Bandgap Óptico ($E_g$) entre Amostras")
+                df_eg_all = pd.DataFrame(linhas_eg_lote)
+                st.dataframe(df_eg_all, use_container_width=True, hide_index=True)
+                botao_download_csv(
+                    df_eg_all,
+                    "Comparativo_Bandgap_Tauc_Politiofenos",
+                    cfg_efetivo,
+                    estado.key("tauc_all_csv"),
+                    label="📊 Baixar Tabela Comparativa de Eg (.CSV)",
                 )
-            st.markdown("##### Comparativo Consolidado de Bandgap Óptico ($E_g$) entre Amostras")
-            df_eg_all = pd.DataFrame(linhas_eg_lote)
-            st.dataframe(df_eg_all, use_container_width=True, hide_index=True)
-            botao_download_csv(
-                df_eg_all,
-                "Comparativo_Bandgap_Tauc_Politiofenos",
-                cfg_efetivo,
-                "tauc_all_csv",
-                label="📊 Baixar Tabela Comparativa de Eg (.CSV)",
-            )
 
     res_deriv: Optional[Dict[str, Any]] = None
     if ativar_derivada:
@@ -1103,17 +2104,37 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     # Registro central: métricas vibrônicas/Spano de cada espectro ativo + Eg pelo Tauc na configuração atual da tela
     nan = float("nan")
+    usar_auto_reg = modo_ajuste_eg.startswith("Automático")
+    usar_makula_reg = modo_base_tauc.startswith("Interseção com Reta de Base")
     for sp_item in espectros_proc:
         eg_i, r2_i = nan, nan
         try:
-            e_it, y_it = _converter_para_tauc(sp_item["wl"], sp_item["abs_real"])
-            r_it = _ajustar_eg_amostra(e_it, y_it, usar_auto=modo_ajuste_eg.startswith("Automático"))
-            eg_i = float(r_it["eg"])
-            r2_i = float(r_it["r2"])
+            e_it, y_it = converter_para_tauc_uvvis(
+                sp_item["wl"],
+                sp_item["abs_real"],
+                gamma_exp=gamma_exp,
+                espessura_nm=espessura_nm,
+            )
+            r_it = ajustar_eg_tauc_uvvis(
+                e_it,
+                y_it,
+                usar_auto=usar_auto_reg,
+                e_busca_min=e_busca_min,
+                e_busca_max=e_busca_max,
+                e_fit_1=e_fit_1,
+                e_fit_2=e_fit_2,
+                usar_makula=usar_makula_reg,
+                e_base_1=e_base_1,
+                e_base_2=e_base_2,
+            )
+            if r_it["valido"]:
+                eg_i = float(r_it["eg"])
+            if np.isfinite(r_it["r2"]):
+                r2_i = float(r_it["r2"])
         except Exception:
             pass  # o registro nunca derruba a aba: Eg fica indefinido (NaN) para esta amostra
 
-        eg_valido = bool(np.isfinite(eg_i) and eg_i > 0)
+        eg_valido = bool(np.isfinite(eg_i) and eg_i > 0.0)
         metricas_uv = dict(sp_item["metricas_registro"])
         metricas_uv["Eg"] = eg_i if eg_valido else nan
         metricas_uv["lambda_onset"] = HC_EV_NM / eg_i if eg_valido else nan
@@ -1144,12 +2165,14 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     st.divider()
     assinatura_zip = hashlib.sha1(
         "|".join(
-            [sp["label"] for sp in espectros_proc]
+            [f"{sp['label']}={sp['color']}" for sp in espectros_proc]
             + [
                 str(wl_min),
                 str(wl_max),
                 str(subtrair_offset),
                 modo_norm_id,
+                str(marcar_vibronicas),
+                busca_local_vib,
                 str(wl_00),
                 str(wl_01),
                 str(ep_spano_ev),
@@ -1157,13 +2180,23 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 tipo_transicao,
                 modo_ajuste_eg,
                 modo_base_tauc,
+                str(usar_espessura),
+                str(espessura_nm),
+                str(sobrepor_todas_tauc),
+                f"{e_plot_min:.3f}_{e_plot_max:.3f}",
+                f"{e_busca_min:.3f}_{e_busca_max:.3f}",
+                f"{e_fit_1:.3f}_{e_fit_2:.3f}",
+                f"{e_base_1:.3f}_{e_base_2:.3f}",
                 str(ativar_derivada),
+                str(res_deriv["suav_janela"]) if res_deriv is not None else "none",
                 str(ativar_beer_lambert),
+                str(res_bl_aba["assinatura_bl"]) if res_bl_aba is not None else "none",
                 str(cfg_efetivo.get("preset_id")),
                 str(cfg_efetivo.get("palette_id")),
                 str(cfg_efetivo.get("export_fmt")),
                 str(cfg_efetivo.get("export_dpi")),
                 str(cfg_efetivo.get("csv_br")),
+                str(cfg_efetivo.get("usar_virgula")),
             ]
         ).encode("utf-8")
     ).hexdigest()[:12]
@@ -1186,22 +2219,28 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         tabelas_zip: Dict[str, pd.DataFrame] = {
             "tabelas/resumo_vibronico_spano.csv": pd.DataFrame(resumo_uv),
             "dados/espectros_processados.csv": df_espectros,
-            "dados/curva_tauc_principal.csv": df_tauc_csv,
         }
+        if not df_tauc_csv.empty:
+            tabelas_zip["dados/curva_tauc_principal.csv"] = df_tauc_csv
         if df_eg_all is not None and not df_eg_all.empty:
             tabelas_zip["tabelas/comparativo_eg_tauc.csv"] = df_eg_all
 
-        figuras_zip: Dict[str, Figure] = {
-            "figuras/espectros_uvvis": _gerar_fig_abs(),
-            f"figuras/tauc_{nome_seguro_arquivo(sp_alvo['label'])}": _gerar_fig_tauc(),
-        }
-        if res_deriv is not None:
-            figuras_zip["figuras/derivada_espectral_dA_dl"] = res_deriv["construtor_fig"]()
-            tabelas_zip["dados/derivada_espectral_dA_dl.csv"] = res_deriv["df_curva"]
-            tabelas_zip["tabelas/resumo_derivada_dA_dl.csv"] = res_deriv["df_resumo"]
-        if res_bl_aba is not None:
-            figuras_zip["figuras/beer_lambert"] = res_bl_aba["construtor_fig"]()
-            tabelas_zip["tabelas/beer_lambert.csv"] = res_bl_aba["df_curva"]
+        figuras_zip: Dict[str, Figure] = {}
+        try:
+            figuras_zip["figuras/espectros_uvvis"] = _gerar_fig_abs()
+            if _gerar_fig_tauc is not None:
+                figuras_zip[f"figuras/tauc_{nome_seguro_arquivo(sp_alvo['label'])}"] = _gerar_fig_tauc()
+            if res_deriv is not None:
+                figuras_zip["figuras/derivada_espectral_dA_dl"] = res_deriv["construtor_fig"]()
+                tabelas_zip["dados/derivada_espectral_dA_dl.csv"] = res_deriv["df_curva"]
+                tabelas_zip["tabelas/resumo_derivada_dA_dl.csv"] = res_deriv["df_resumo"]
+            if res_bl_aba is not None:
+                figuras_zip["figuras/beer_lambert"] = res_bl_aba["construtor_fig"]()
+                tabelas_zip["tabelas/beer_lambert.csv"] = res_bl_aba["df_curva"]
+        except Exception:
+            for fg in figuras_zip.values():
+                plt.close(fg)
+            raise
 
         return exportar_resultados_zip(
             cfg_efetivo,

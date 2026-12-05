@@ -18,6 +18,8 @@ RAIZ_PROJETO = Path(__file__).resolve().parents[1]
 if str(RAIZ_PROJETO) not in sys.path:
     sys.path.insert(0, str(RAIZ_PROJETO))
 
+from addons import addon_uvvis as addon_uv  # noqa: E402
+from core import lote_tecnicas as lote_tec  # noqa: E402
 from core.parsers import extrair_cary_uvvis  # noqa: E402
 from core.uvvis_core import (  # noqa: E402
     analisar_beer_lambert,
@@ -175,3 +177,154 @@ class TestUVVisCoreAnalises:
         fig_bl = plotar_beer_lambert(res_bl, cfg, unidade_conc="µM", wl_ref_label="550 nm")
         assert len(fig_bl.axes) == 1
         plt.close(fig_bl)
+
+
+class TestAddonUVVisAuditoriaERegressao:
+    def test_leitura_colunas_invertidas_extras_transmitancia_e_wl_invalido(self):
+        csv_inv = (
+            "Index;Absorbance;Wavelength (nm);Status\n"
+            "1;0,10;-10;BAD\n"
+            "2;0,20;500;OK\n"
+            "3;0,40;500;DUP\n"
+            "4;0,80;550;OK\n"
+            "5;0,60;600;OK\n"
+        ).encode("utf-8")
+        esps_inv, _ = addon_uv.carregar_espectros_uvvis_seguro(
+            csv_inv, nome_arquivo="P3HT.filme.01.csv"
+        )
+        assert len(esps_inv) == 1
+        sp = esps_inv[0]
+        assert sp["nome"] == "P3HT.filme.01"
+        df = sp["df"]
+        assert (df["wl"] > 0).all()
+        assert df["wl"].is_unique
+        assert list(df["wl"]) == [500.0, 550.0, 600.0]
+        # λ = 500 nm duplicado deve consolidar para média (0.20 + 0.40) / 2 = 0.30
+        assert df["abs"].iloc[0] == pytest.approx(0.30, rel=1e-9)
+
+        # Tabela em transmitância (%T) deve converter A = -log10(%T / 100) descartando %T <= 0
+        csv_trans = (
+            "Wavelength (nm),%T\n"
+            "400,0.0\n"
+            "450,100.0\n"
+            "500,10.0\n"
+            "550,1.0\n"
+        ).encode("utf-8")
+        esps_t, _ = addon_uv.carregar_espectros_uvvis_seguro(
+            csv_trans, nome_arquivo="Filme_Trans.csv"
+        )
+        assert len(esps_t) == 1
+        df_t = esps_t[0]["df"]
+        assert list(df_t["wl"]) == [450.0, 500.0, 550.0]
+        assert np.allclose(df_t["abs"].to_numpy(), [0.0, 1.0, 2.0], atol=1e-9)
+
+    def test_vibronica_fora_da_faixa_e_absorbancia_negativa_nao_geram_falso_regime_j(self):
+        # Espectro cobre apenas 400..570 nm: wl_00 = 605 nm está fora da faixa medida
+        wl_curto = np.linspace(400.0, 570.0, 50)
+        abs_curto = np.exp(-0.5 * ((wl_curto - 520.0) / 30.0) ** 2)
+        met_fora = addon_uv.extrair_metricas_vibronicas_uvvis(
+            wl_curto, abs_curto, wl_00=605.0, wl_01=555.0, busca_local=False
+        )
+        assert met_fora["regime"] == "Fora da faixa espectral"
+        assert np.isnan(met_fora["razao_00_01"])
+        assert np.isnan(met_fora["w_spano"])
+
+        met_fora_local = addon_uv.extrair_metricas_vibronicas_uvvis(
+            wl_curto, abs_curto, wl_00=605.0, wl_01=555.0, busca_local=True, tol_nm=6.0
+        )
+        assert met_fora_local["regime"] == "Fora da faixa espectral"
+        assert np.isnan(met_fora_local["w_spano"])
+
+        # Absorbância negativa ou nula não deve inventar razão/regime excitônico
+        wl_full = np.linspace(450.0, 700.0, 51)
+        abs_neg = np.full_like(wl_full, -0.05)
+        met_neg = addon_uv.extrair_metricas_vibronicas_uvvis(
+            wl_full, abs_neg, wl_00=605.0, wl_01=555.0
+        )
+        assert met_neg["regime"] == "Sinal insuficiente"
+        assert np.isnan(met_neg["razao_00_01"])
+        assert np.isnan(met_neg["w_spano"])
+
+    def test_tauc_nan_energias_duplicadas_makula_e_plot_zero_sem_warnings_ou_leak(self):
+        import warnings
+
+        # Energias repetidas + NaN não devem gerar RankWarning nem falhar janela automática
+        e_dup = np.array([1.5, 1.5, 1.6, 1.7, 1.8, 1.8, 1.9, 2.0, 2.1, 2.2, 2.3])
+        y_dup = np.array([0.05, 0.05, 0.06, np.nan, 0.12, 0.13, 0.35, 0.70, 1.05, 1.40, 1.75])
+        with warnings.catch_warnings(record=True) as wrec:
+            warnings.simplefilter("always")
+            ef1, ef2 = addon_uv._encontrar_janela_linear_tauc(e_dup, y_dup, 1.6, 2.3)
+        assert ef2 >= ef1
+        rank_warns = [w for w in wrec if "RankWarning" in w.category.__name__ or "poorly conditioned" in str(w.message).lower()]
+        assert not rank_warns
+
+        # Curva sintética com sub-gap linear para testar Tauc + Makuła e conversão direta (gamma = 2)
+        wl = np.linspace(400.0, 800.0, 201)
+        e_true = addon_uv.HC_EV_NM / wl
+        abs_raw = 0.05 + np.where(e_true > 1.90, 0.8 * (e_true - 1.90), 0.0)
+        e_arr, y_arr = addon_uv.converter_para_tauc_uvvis(wl, abs_raw, gamma_exp=2.0)
+        assert len(e_arr) == len(wl)
+        assert np.all(np.diff(e_arr) >= 0)
+
+        res_mak = addon_uv.ajustar_eg_tauc_uvvis(
+            e_arr,
+            y_arr,
+            usar_auto=True,
+            e_busca_min=1.92,
+            e_busca_max=2.50,
+            e_fit_1=2.0,
+            e_fit_2=2.3,
+            usar_makula=True,
+            e_base_1=1.55,
+            e_base_2=1.80,
+        )
+        assert res_mak["valido"]
+        assert res_mak["makula_aplicada"]
+        assert 1.80 <= res_mak["eg"] <= 2.30
+
+        # Plotagem com valores todos nulos não pode quebrar por ylim(0, 0)
+        cfg = _cfg_teste()
+        e_zero = np.linspace(1.5, 3.0, 50)
+        y_zero = np.zeros_like(e_zero)
+        res_zero = addon_uv.ajustar_eg_tauc_uvvis(
+            e_zero,
+            y_zero,
+            usar_auto=True,
+            e_busca_min=1.6,
+            e_busca_max=2.5,
+            e_fit_1=1.8,
+            e_fit_2=2.2,
+        )
+        assert not res_zero["valido"]
+        fig_z = addon_uv._plotar_tauc_uvvis(
+            e_zero,
+            y_zero,
+            res_zero,
+            cfg,
+            rotulo_alvo="Zero",
+            cor_alvo="#1f77b4",
+            gamma_exp=2.0,
+            usar_espessura=False,
+            e_plot_min=1.5,
+            e_plot_max=3.0,
+        )
+        y0, y1 = fig_z.axes[0].get_ylim()
+        assert y1 > y0
+        plt.close(fig_z)
+
+    def test_desambiguacao_rotulos_uvvis_e_paridade_lote(self):
+        rotulos = addon_uv.desambiguar_rotulos_uvvis(
+            ["P3HT", "P3HT", "P3HT", "Unico"],
+            ["amostra_A.csv", "amostra_B.csv", "amostra_A.csv", "outro.csv"],
+        )
+        assert len(set(rotulos)) == 4
+        assert rotulos[3] == "Unico"
+
+        # Paridade matemática entre addon_uv.converter_para_tauc_uvvis e core.lote_tecnicas._uv_para_tauc
+        wl = np.linspace(380.0, 820.0, 111)
+        ab = np.exp(-0.5 * ((wl - 555.0) / 45.0) ** 2)
+        for gamma in (2.0, 0.5, 1.0):
+            e_a, y_a = addon_uv.converter_para_tauc_uvvis(wl, ab, gamma_exp=gamma, espessura_nm=120.0)
+            e_l, y_l = lote_tec._uv_para_tauc(wl, ab, gamma=gamma, espessura_nm=120.0)
+            assert np.allclose(e_a, e_l, rtol=1e-12)
+            assert np.allclose(y_a, y_l, rtol=1e-12)
