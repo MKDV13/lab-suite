@@ -1,111 +1,117 @@
 # Suíte Analítica Modular (`lab-suite`)
 
-Aplicação modular em Streamlit para análise, visualização e exportação de dados experimentais em Ciência de Materiais, com arquitetura desacoplada entre núcleo (`core/`) e extensões (`addons/`).
+Aplicação web local em **Streamlit** para leitura, análise científica, plotagem no padrão **OriginPro** e exportação de dados experimentais em Ciência de Materiais. Projetada para pesquisadores analisarem curvas elétricas, espectros de impedância e absorção óptica diretamente no navegador, com arquitetura modular separada entre motor compartilhado (`core/`) e abas independentes (`addons/`).
 
-## Pré-requisitos obrigatórios
+---
 
-**Antes de rodar qualquer coisa** — incluindo `Instalar_Suite.bat`, `Iniciar_Suite.bat`, `atualizar.bat` ou comandos manuais — **você precisa ter o Python instalado na máquina**.
+## Módulos e técnicas disponíveis
 
-1. Baixe e instale o Python (versão 3.10 ou superior recomendada) no site oficial ([python.org](https://www.python.org/downloads/)).
-2. No Windows, durante a instalação, **marque a opção `"Add python.exe to PATH"`** antes de concluir.
-3. Para usar atualizações via script `.bat` sem baixar `.zip` manualmente, também é necessário ter o **Git** instalado ([git-scm.com](https://git-scm.com/downloads)).
+Cada arquivo válido em [`addons/`](addons/) é carregado automaticamente como uma aba isolada (ordenada pela constante `ORDER`, podendo ser exibida/ocultada na barra lateral em **Instalar / Gerenciar Add-ons**):
 
-## Estrutura do Projeto
+| Módulo | Técnica / Finalidade | Ordem (`ORDER`) |
+| :--- | :--- | :---: |
+| [`addons/addon_iv_dc.py`](addons/addon_iv_dc.py) | **Curvas I × V DC (Universal / Keithley)** — regime ôhmico, semilog/retificação, histerese e densidade de corrente ($J \times V$) | 10 |
+| [`addons/addon_it_transiente.py`](addons/addon_it_transiente.py) | **Sensoriamento I × t (Ciclos)** — deriva de linha de base, sensibilidade ($\Delta I/I_0$), $t_{90}$, $t_{\text{rec}90}$ e CoV entre ciclos | 20 |
+| [`addons/addon_eis_solartron.py`](addons/addon_eis_solartron.py) | **Gráficos EIS (Bode & Nyquist)** — sobreposição de espectros Solartron e integração com o preditor ZView | 30 |
+| [`addons/addon_zview_preditor.py`](addons/addon_zview_preditor.py) | **Preditor Circuito ZView** — teste Kramers-Kronig (Lin-KK), seleção AIC/BIC, circuito equivalente com $L_1$ e exportação `.z` | 40 |
+| [`addons/addon_uvvis.py`](addons/addon_uvvis.py) | **Espectroscopia UV-Vis & Tauc** — Cary WinUV/CSV, bandas vibrônicas e modelo de Spano ($W$), Tauc ($E_g$, clássico e Makuła), derivada $dA/d\lambda$ e Beer–Lambert | 50 |
+| [`addons/addon_eis_quantitativo.py`](addons/addon_eis_quantitativo.py) | **EIS Quantitativo (EEC & KK)** — validação Lin-KK, ajuste CNLS ($R_s + R\|C$, $R\|\text{CPE}$, $2 \times R\|\text{CPE}$) e pacote `.zip` | 60 |
+| [`addons/addon_impedancia_solartron.py`](addons/addon_impedancia_solartron.py) | **Impedância & Capacitância (Solartron)** — $Z'$, $Z''$, $|Z|$, fase, admitância ($Y$, $\sigma_{\text{AC}}$), capacitância complexa ($C'$, $C''$, $\tan\delta$) e normalização geométrica para filmes e dispositivos | 80 |
+| [`addons/addon_lote_amostras.py`](addons/addon_lote_amostras.py) | **Processamento em Lote** — análise em massa por amostra canônica em todas as técnicas, gráficos conjuntos e exportação `.zip` com `MANIFEST.json` | 980 |
+| [`addons/addon_relatorio_consolidado.py`](addons/addon_relatorio_consolidado.py) | **Relatório Consolidado** — tabela única cruzando métricas entre técnicas, sessão JSON e execução de [`report_extensions/`](report_extensions/) | 990 |
 
-- `app.py`: aplicação principal em Streamlit, carregamento dinâmico de *add-ons* com cache por `mtime`, ordenação por `ORDER`, isolamento de abas via `@st.fragment`, barra lateral global de padronização gráfica e instalador de módulos `.py`.
-- `core/`: motor compartilhado da aplicação:
-  - `core/parsers.py`: leitor tabular multi-dialeto (`,`, `;`, `\t`, espaços), decimais `.`/`,` e múltiplos encodings.
-  - `core/plotting.py`, `core/ui.py` e `core/addon_utils.py`: padrão visual OriginPro, helpers compartilhados de UI, namespace de estado e leitura/validação flexível para novos add-ons.
-  - `core/eis_core.py`: leitura/normalização de EIS (`.csv`), inferência de metadados, validação Kramers-Kronig (Voigt linearizado), ajuste de circuito equivalente (`scipy.optimize.least_squares`) e gráficos Nyquist por amostra / Bode comparativo / Resíduos.
-  - `core/presets_export.py`: presets de estilo (incluindo paletas adequadas a daltonismo como Okabe-Ito e Paul Tol) e empacotamento consolidado em `.zip` em memória (`io.BytesIO`).
-  - `core/lote.py`, `core/lote_tecnicas.py` e `core/resultados.py`: processamento em lote por amostra canônica e registro central de métricas.
-- `addons/`: módulos de análise e visualização carregados dinamicamente como abas (ordenados exclusivamente pela constante `ORDER`, sem numeração fixa nos nomes de arquivo), incluindo:
-  - `addons/addon_iv_dc.py`: **Curvas I×V DC (Universal / Keithley)** — análise ôhmica, semilog/retificação, histerese cíclica e densidade de corrente ($J \times V$).
-  - `addons/addon_eis_quantitativo.py`: **EIS Quantitativo (EEC & KK)** — análise espectral, validação Kramers-Kronig, ajuste nas topologias `R_s + (R_1 || C_1)`, `R_s + (R_1 || CPE_1)` e `R_s + (R_1 || CPE_1) + (R_2 || CPE_2)`, presets visuais e exportação completa em `.zip`.
-  - `addons/addon_lote_amostras.py`: **Processamento em Lote** — integra todas as técnicas (incluindo `EIS Quantitativo (EEC & KK)`) com geração de gráficos por amostra/grupo e download consolidado em `.zip` com `MANIFEST.json`.
-  - `addons/addon_relatorio_consolidado.py`: consolidação das métricas entre técnicas e extensões de pesquisa (`report_extensions/`).
-- `addons/_template_addon.py`: contrato base copiável com metadados (`TITLE`, `ICON`, `ORDER`), funções puras separadas da UI e exportação `.zip`.
-- `community_addons/`: biblioteca opcional de add-ons da comunidade (`community_addons/README.md`), não carregada automaticamente pelo `app.py` (instalação sob demanda pelo usuário), mas validada pelo contrato e pelo CI.
-- `.github/`: workflow de CI automatizado (`.github/workflows/tests.yml`) para `push`/`pull_request` em `main` e template de Pull Request (`.github/PULL_REQUEST_TEMPLATE.md`).
-- `AGENTS.md`: regras técnicas concisas de arquitetura e contrato para agentes de IA criarem add-ons no padrão do `lab-suite`.
-- `docs/CRIANDO_ADDONS.md`: guia rápido técnico para pesquisadores e desenvolvedores criarem novos add-ons a partir do template.
-- `docs/CRIAR_ADDON_COM_IA.md`: guia prático para pesquisadores criarem novos add-ons com ajuda de IA (IDE ou Chat na Web).
-- `requirements.txt`: dependências Python de execução (`streamlit`, `numpy`, `pandas`, `matplotlib`, `scipy`).
-- `requirements-dev.txt`: dependências adicionais para execução dos testes automatizados (`pytest`).
-- `Instalar_Suite.bat`: script de instalação para Windows (verifica/prepara o ambiente `.venv` e instala os pacotes de `requirements.txt` — requer Python já instalado).
-- `Iniciar_Suite.bat` e `Parar_Suite.bat`: scripts auxiliares para iniciar e encerrar a suíte no Windows.
-- `atualizar.bat`: script de atualização rápida via Git para quem clonou o repositório.
+### Add-ons opcionais da comunidade (`community_addons/`)
 
-## Exportação Consolidada em `.zip` e Presets de Visualização
+Módulos em [`community_addons/`](community_addons/) **não são carregados automaticamente** ao iniciar a suíte. Atualmente o catálogo inclui:
 
-Tanto o módulo **6. EIS Quantitativo (`addons/addon_eis_quantitativo.py`)** quanto o **98. Processamento em Lote (`addons/addon_lote_amostras.py`)** oferecem presets de estilo (`core/presets_export.py`) e geração de pacote `.zip` em memória (compatível com `st.download_button`, sem caminhos locais hardcoded), contendo:
+- [`community_addons/addon_egt_transferencia.py`](community_addons/addon_egt_transferencia.py) — **Transferência (EGTs)** (`ORDER = 70`): leitura de planilhas `.xls` do Keithley 4200 (usando `xlrd`), gráficos Double-Y, segmentação Ida/Volta, histerese e extração de $I_{\text{on}}/I_{\text{off}}$, $SS$, $V_{\text{th}}$ e $g_{m,\max}$.
 
-- Tabelas consolidadas de parâmetros ajustados, incertezas (Jacobiana) e métricas espectrais/lote (`.csv`, respeitando o padrão Internacional ou Excel Brasil da barra lateral).
-- Dados experimentais normalizados e curvas ajustadas contínuas (`.csv`).
-- Figuras em alta resolução (Nyquist separado por amostra, Bode comparativo, resíduos KK/ajuste e gráficos conjuntos do lote) no formato e DPI do preset/barra lateral.
-- `MANIFEST.json` (e `LEIAME.txt` caso haja avisos isolados de processamento).
+Para usar um módulo da comunidade, envie o `.py` pela opção **Instalar / Gerenciar Add-ons** na barra lateral ou copie-o para `addons/`. Veja o catálogo completo em [`community_addons/README.md`](community_addons/README.md).
 
-## Como Instalar e Rodar
+---
 
-1. Certifique-se de que o **Python** já está instalado (veja a seção **Pré-requisitos obrigatórios**).
-2. Clone ou baixe o repositório:
-   ```bash
-   git clone https://github.com/MKDV13/lab-suite.git
-   cd lab-suite
-   ```
-3. Prepare o ambiente e instale as dependências:
-   - **Windows (forma mais simples):** com o Python já instalado, dê dois cliques em `Instalar_Suite.bat` para criar a `.venv` e instalar `requirements.txt`.
-   - **Manual (Windows / Linux / macOS):** crie e ative um ambiente virtual e instala as dependências:
-     ```bash
-     python -m venv .venv
-     # Windows:
-     .venv\Scripts\activate
-     # Linux/macOS:
-     source .venv/bin/activate
+## Instalação e uso no Windows (recomendado)
 
-     pip install -r requirements.txt
-     ```
-4. Inicie a aplicação:
-   - **Windows:** execute `Iniciar_Suite.bat` (ou rode `streamlit run app.py`).
-   - **Outros sistemas:** rode `streamlit run app.py`.
+Fluxo pensado para quem quer apenas baixar e usar a suíte sem configurar terminal manualmente:
 
-## Como Atualizar a Suíte
+1. Baixe o repositório como `.zip` no GitHub (**Code → Download ZIP**) ou clone com Git.
+2. Extraia a pasta para um local permanente fora do OneDrive (por exemplo, `C:\lab-suite`).
+3. Dentro da pasta extraída, dê duplo clique em **`Preparar_LabSuite.bat`** (mantenha `Preparar_LabSuite.ps1` na mesma pasta).
 
-### Se você clonou o repositório com `git clone`
-1. Abra a pasta `lab-suite`.
-2. Dê dois cliques em `atualizar.bat` (ou rode `git pull` no terminal).
-3. Se houver alterações em dependências, atualize o ambiente (`pip install -r requirements.txt` dentro da `.venv`). Caso existam alterações locais conflitantes, o script avisará para você resolver antes de atualizar.
+### O que o `Preparar_LabSuite.bat` faz automaticamente
 
-### Se você baixou o projeto como `.zip`
-O `atualizar.bat` **não funciona** em cópias baixadas como `.zip`, pois a pasta não contém o histórico/vínculo do Git (`.git`). Para atualizar:
-1. Baixe o `.zip` mais recente do repositório no GitHub.
-2. Extraia e substitua os arquivos da versão antiga (preservando dados ou configurações locais que você queira manter).
-3. Se quiser usar `atualizar.bat` nas próximas atualizações, passe a usar `git clone` em vez de baixar `.zip`.
+- Verifica se há **Git** e **Python 3.10+** reais instalados (ignorando atalhos falsos da Microsoft Store); se faltar algum, tenta instalar via `winget` em escopo de usuário (ou exibe o link oficial de download caso `winget` não esteja disponível).
+- Se você baixou como `.zip` (sem histórico `.git`), clona o repositório oficial no mesmo local para habilitar atualizações futuras, encerra instâncias abertas da suíte, reaproveita um `.venv` existente, copia add-ons locais extras para a nova pasta `addons/` e **mantém um backup da pasta anterior** (`*_backup_*` ao lado da pasta principal, sem apagar seus dados).
+- Se a pasta já for um clone Git, executa `git pull --ff-only`.
+- Cria/valida o ambiente virtual `.venv`, instala as dependências de [`requirements.txt`](requirements.txt) (`streamlit`, `numpy`, `pandas`, `matplotlib`, `scipy`, `xlrd`) e valida a importação das bibliotecas.
+- Cria três atalhos na Área de Trabalho (sem falhar caso a Área de Trabalho tenha restrições): **Lab Suite**, **Parar Lab Suite** e **Atualizar Lab Suite**.
 
-## Como Criar ou Instalar um Add-on
+### Uso no dia a dia (Windows)
 
-- **Instalar um add-on da comunidade:** consulte o catálogo em [community_addons/README.md](community_addons/README.md) e copie o `.py` desejado para `addons/` (ou envie-o pela opção **🧩 Instalar / Gerenciar Add-ons** na barra lateral da aplicação). Os módulos de `community_addons/` não são carregados automaticamente na inicialização padrão.
-- **Uso privado / experimental (local):** mantenha o seu `.py` apenas localmente dentro de `addons/` (sem numeração no nome, ex.: `addon_ofet_transistores.py`, ordenando a aba via `ORDER`).
-- **Criando com IA (recomendado para pesquisadores):** siga o passo a passo em [docs/CRIAR_ADDON_COM_IA.md](docs/CRIAR_ADDON_COM_IA.md) (o que anexar na IDE ou no chat web, prompt-molde e validação). Se estiver usando um agente de código na IDE, instrua-o a seguir [AGENTS.md](AGENTS.md).
-- **Criando manualmente a partir do template:**
-  1. Leia o guia rápido em [docs/CRIANDO_ADDONS.md](docs/CRIANDO_ADDONS.md) e use `addons/_template_addon.py` como ponto de partida (arquivos iniciados por `_` são ignorados automaticamente pelo carregador).
-  2. Use um nome descritivo em `snake_case` **sem numeração fixa no nome do arquivo** (`addon_<tecnica>.py`), defina `TITLE`, `ICON`, `ORDER` e implemente `render(cfg_plot)`.
-  3. Para testar localmente, coloque o arquivo `.py` em `addons/` ou envie-o diretamente pela opção **Instalar / Gerenciar Add-ons** na barra lateral da aplicação.
+- **Abrir a suíte:** dê duplo clique no atalho **Lab Suite** ou em [`Iniciar_Suite.bat`](Iniciar_Suite.bat). O launcher verifica `requirements.txt`, inicia o Streamlit em segundo plano gravando logs em `suite.log` (com `suite.pid`) e abre a interface em modo aplicativo no Chrome/Edge (ou no navegador padrão).
+- **Encerrar o servidor:** dê duplo clique em **Parar Lab Suite** ou em [`Parar_Suite.bat`](Parar_Suite.bat) para encerrar com segurança apenas o processo da suíte na porta `8501`.
+- **Atualizar para a versão mais recente:** dê duplo clique em **Atualizar Lab Suite** ou em [`atualizar.bat`](atualizar.bat) (executa `git pull --ff-only`).
 
-## Contribuindo com a Comunidade (Pull Request)
+> **Alternativa leve:** se você já clonou com `git clone` e já tem Python no `PATH`, pode usar [`Instalar_Suite.bat`](Instalar_Suite.bat) para apenas criar o `.venv` e instalar `requirements.txt` sem criar atalhos.
 
-- **Não faça commits diretos na branch `main`:** trabalhe em uma branch separada e abra um **Pull Request** direcionado à `main` (protegida por CI em `.github/workflows/tests.yml`).
-- **Add-ons da comunidade devem ser enviados em `community_addons/`** (e nunca direto em `addons/`, mantendo o núcleo padrão enxuto).
-- Ao abrir o Pull Request (usando [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md)):
-  1. Salve o add-on em `community_addons/` (sem `_` no início do nome).
-  2. Atualize a tabela-catálogo em [community_addons/README.md](community_addons/README.md).
-  3. Garanta que `.venv\Scripts\python.exe -m pytest tests -v` passe localmente (incluindo `tests/test_addon_contract.py`).
+---
 
-## Testes Automatizados (`pytest`)
+## Instalação rápida no Linux / macOS
 
-Para executar a suíte de testes unitários e de integração (parsers, núcleo EIS/KK/EEC, presets e exportação `.zip`):
+Os scripts `.bat` e `.ps1` são exclusivos para Windows. No Linux ou macOS, execute no terminal:
 
 ```bash
+git clone https://github.com/MKDV13/lab-suite.git
+cd lab-suite
+python3 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+Para atualizar posteriormente, execute `git pull --ff-only` dentro da pasta do projeto (e `pip install -r requirements.txt` caso [`requirements.txt`](requirements.txt) tenha mudado).
+
+---
+
+## Estrutura do projeto e desenvolvimento
+
+```text
+lab-suite/
+├── app.py                   # Carregador dinâmico de add-ons (@st.fragment) e barra lateral global
+├── core/                    # Motor compartilhado: parsers, plotting, presets/ZIP, registro central, lote e cálculos puros
+├── addons/                  # Abas ativas carregadas na inicialização + addons/_template_addon.py
+├── community_addons/        # Biblioteca opcional validada em CI, instalada sob demanda
+├── report_extensions/       # Scripts de cálculo derivado acopláveis ao Relatório Consolidado
+├── tests/                   # Suíte pytest (contratos, parsers, núcleos científicos, presets e scripts Windows)
+├── docs/                    # Guias de criação de add-ons (manual e com ajuda de IA)
+├── Preparar_LabSuite.bat    # Preparador completo para Windows (chama Preparar_LabSuite.ps1)
+├── Preparar_LabSuite.ps1    # Lógica PowerShell 5.1 de instalação/migração para Git + atalhos
+├── Instalar_Suite.bat       # Instalador simples do .venv no Windows (requer Python prévio)
+├── Iniciar_Suite.bat        # Launcher em segundo plano com checagem de dependências e suite.log
+├── Parar_Suite.bat          # Encerramento seguro do servidor iniciado pelo launcher
+├── atualizar.bat            # Atualização rápida via git pull --ff-only
+├── requirements.txt         # Dependências de execução
+├── requirements-dev.txt     # Dependências de testes (inclui requirements.txt + pytest)
+└── AGENTS.md                # Regras de arquitetura e contrato para agentes e contribuidores
+```
+
+### Executando os testes (`pytest`)
+
+Instale as dependências de desenvolvimento e rode a suíte completa:
+
+```bash
+# Windows:
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 .venv\Scripts\python.exe -m pytest tests -v
+
+# Linux / macOS:
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python -m pytest tests -v
 ```
+
+### Criando add-ons, extensões e contribuindo
+
+- **Novo add-on:** comece copiando [`addons/_template_addon.py`](addons/_template_addon.py) e consulte [`docs/CRIANDO_ADDONS.md`](docs/CRIANDO_ADDONS.md) ou [`docs/CRIAR_ADDON_COM_IA.md`](docs/CRIAR_ADDON_COM_IA.md). Todo agente de código deve seguir estritamente [`AGENTS.md`](AGENTS.md) (arquitetura em duas camadas, zero `st.sidebar`, uso de `core/addon_utils.py`, fechamento de figuras Matplotlib e testes unitários).
+- **Extensão no Relatório Consolidado:** duplique e adapte [`report_extensions/exemplo_extensao_pesquisa.py`](report_extensions/exemplo_extensao_pesquisa.py).
+- **Pull Requests:** não faça commits diretos na `main`. Contribuições de novos add-ons devem ir em uma branch separada dentro de `community_addons/` (atualizando [`community_addons/README.md`](community_addons/README.md) e o checklist de [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md)). Todo push e Pull Request é validado pelo workflow [`.github/workflows/tests.yml`](.github/workflows/tests.yml).

@@ -20,7 +20,9 @@ SCRIPTS_BAT = (
     "Instalar_Suite.bat",
     "Iniciar_Suite.bat",
     "Parar_Suite.bat",
+    "Preparar_LabSuite.bat",
 )
+SCRIPTS_BAT_SEM_CD_ORIGEM = {"Preparar_LabSuite.bat"}
 
 
 def _porcao_batch(caminho: Path) -> list[str]:
@@ -43,6 +45,7 @@ class TestScriptsBatch:
             if ln.strip() and not ln.strip().startswith("#")
         ]
         assert "*.bat text eol=crlf" in linhas_ativas
+        assert "*.ps1 text eol=crlf" in linhas_ativas
 
     def test_todos_bat_sem_bom_ascii_e_crlf(self):
         encontrados = sorted(p.name for p in RAIZ_PROJETO.glob("*.bat"))
@@ -63,7 +66,11 @@ class TestScriptsBatch:
             linhas = _porcao_batch(caminho)
             texto_batch = "\n".join(linhas)
 
-            assert 'cd /d "%~dp0"' in texto_batch, f"{nome} deve fazer cd /d \"%~dp0\""
+            if nome in SCRIPTS_BAT_SEM_CD_ORIGEM:
+                assert 'cd /d "%TEMP%"' in texto_batch, f"{nome} deve fazer cd /d \"%TEMP%\" para evitar lock"
+                assert 'cd /d "%~dp0"' not in texto_batch, f"{nome} nao deve travar CWD em %~dp0"
+            else:
+                assert 'cd /d "%~dp0"' in texto_batch, f"{nome} deve fazer cd /d \"%~dp0\""
 
             rotulos_definidos: set[str] = set()
             gotos: list[str] = []
@@ -136,3 +143,45 @@ class TestScriptsBatch:
         # Sem git no PATH ou sem .git na pasta: deve retornar 1 de forma controlada (ou 1 em :sem_git / :sem_repo)
         assert proc.returncode == 1
         assert ("[ERRO]" in proc.stdout)
+
+    def test_preparar_ps1_ascii_sem_bom_crlf_e_boas_praticas(self):
+        ps1 = RAIZ_PROJETO / "Preparar_LabSuite.ps1"
+        raw = ps1.read_bytes()
+        assert not raw.startswith((b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")), "Preparar_LabSuite.ps1 contem BOM"
+        txt = raw.decode("ascii")
+        crlf = raw.count(b"\r\n")
+        lf_total = raw.count(b"\n")
+        assert crlf > 0 and crlf == lf_total, "Preparar_LabSuite.ps1 deve usar CRLF puro"
+
+        assert "-LiteralPath" in txt
+        assert "$LASTEXITCODE" in txt
+        assert "WindowsApps" in txt
+        assert "xlrd" in txt
+        assert "Remove-Item -LiteralPath $BackupDir" not in txt
+        assert "Remove-Item -Path $BackupDir" not in txt
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Execucao real do cmd.exe aplicavel apenas ao Windows.")
+    def test_preparar_bat_sem_ps1_falha_controlada(self, tmp_path):
+        import os
+
+        destino = tmp_path / "pasta [com espacos]"
+        destino.mkdir()
+        bat = destino / "Preparar_LabSuite.bat"
+        shutil.copy2(RAIZ_PROJETO / "Preparar_LabSuite.bat", bat)
+
+        env = os.environ.copy()
+        env["LABSUITE_NO_PAUSE"] = "1"
+        proc = subprocess.run(
+            ["cmd.exe", "/c", str(bat)],
+            cwd=str(destino),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=15,
+        )
+        assert proc.returncode == 1
+        assert "[ERRO]" in proc.stdout
+        assert "nao foi esperada neste momento" not in (proc.stdout + proc.stderr).casefold()
+        assert "was unexpected at this time" not in (proc.stdout + proc.stderr).casefold()

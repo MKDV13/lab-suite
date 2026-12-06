@@ -1,3 +1,4 @@
-# Garante CRLF no checkout de scripts Windows (.bat/.cmd), inclusive no CI Linux
+# Garante CRLF no checkout de scripts Windows (.bat/.cmd/.ps1), inclusive no CI Linux
 *.bat text eol=crlf
 *.cmd text eol=crlf
+*.ps1 text eol=crlf
