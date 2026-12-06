@@ -24,7 +24,7 @@ import importlib.util
 import io
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import matplotlib.pyplot as plt
@@ -1974,6 +1974,309 @@ def construir_pacote_zip_egt(
     )
 
 
+def _metricas_e_unidades_egt(
+    res_curva: ResultadoCurvaEGT,
+) -> Tuple[Dict[str, Any], Dict[str, str], Dict[str, Any]]:
+    """Extrai métricas escalares, unidades e metadados para `core/resultados.py` e lote."""
+    m_reg: Dict[str, Any] = {
+        "Ion_A": res_curva.ida.ion,
+        "Ioff_A": res_curva.ida.ioff,
+        "Ion_Ioff": res_curva.ida.ion_ioff,
+        "gm_max_ida_uS": res_curva.ida.gm_max_uS,
+    }
+    if res_curva.curva.vds is not None:
+        m_reg["VDS_V"] = float(res_curva.curva.vds)
+    if res_curva.ida.ss_ajuste and np.isfinite(res_curva.ida.ss_ajuste.valor_parametro):
+        m_reg["SS_ida_mV_dec"] = res_curva.ida.ss_ajuste.valor_parametro
+    if res_curva.ida.vth_ajuste and np.isfinite(res_curva.ida.vth_ajuste.valor_parametro):
+        m_reg["Vth_ida_V"] = res_curva.ida.vth_ajuste.valor_parametro
+    if res_curva.volta:
+        m_reg["gm_max_volta_uS"] = res_curva.volta.gm_max_uS
+        if res_curva.volta.ss_ajuste and np.isfinite(res_curva.volta.ss_ajuste.valor_parametro):
+            m_reg["SS_volta_mV_dec"] = res_curva.volta.ss_ajuste.valor_parametro
+        if res_curva.volta.vth_ajuste and np.isfinite(res_curva.volta.vth_ajuste.valor_parametro):
+            m_reg["Vth_volta_V"] = res_curva.volta.vth_ajuste.valor_parametro
+    if res_curva.histerese:
+        if np.isfinite(res_curva.histerese.delta_vth_V):
+            m_reg["Delta_Vth_V"] = res_curva.histerese.delta_vth_V
+        if np.isfinite(res_curva.histerese.delta_v_meia_V):
+            m_reg["Delta_Vmeia_V"] = res_curva.histerese.delta_v_meia_V
+        m_reg["Histerese_sentido"] = res_curva.histerese.sentido
+
+    unidades = {
+        "VDS_V": "V",
+        "Ion_A": "A",
+        "Ioff_A": "A",
+        "SS_ida_mV_dec": "mV/dec",
+        "SS_volta_mV_dec": "mV/dec",
+        "Vth_ida_V": "V",
+        "Vth_volta_V": "V",
+        "Delta_Vth_V": "V",
+        "Delta_Vmeia_V": "V",
+        "gm_max_ida_uS": "µS",
+        "gm_max_volta_uS": "µS",
+    }
+    meta = {
+        "arquivo": res_curva.curva.arquivo,
+        "aba": res_curva.curva.aba,
+        "tipo_canal": res_curva.tipo_canal,
+    }
+    return m_reg, unidades, meta
+
+
+def _egt_lote_parsear(
+    conteudo: bytes,
+    nome: str,
+    opcoes: OpcoesParser,
+    params: Dict[str, Any],
+) -> ArquivoEGTCarregado:
+    del params
+    return ler_arquivo_egt(conteudo, nome_arquivo=nome, opcoes=opcoes)
+
+
+def _egt_lote_calcular(grupo: Sequence[Any], params: Dict[str, Any]) -> List[Any]:
+    from core.lote import SubResultado  # noqa: PLC0415 - import tardio sobrevive ao hot-reload de core/
+
+    curvas = [c for item in grupo for c in item.dados.curvas]
+    if not curvas:
+        raise ValueError("Nenhuma curva EGT válida encontrada no grupo.")
+
+    tipo_canal = str(params.get("tipo_canal", "n"))
+    janela_ss = int(params.get("janela_ss", 6))
+    r2_min_ss = float(params.get("r2_min_ss", 0.98))
+    janela_vth = int(params.get("janela_vth", 8))
+    r2_min_vth = float(params.get("r2_min_vth", 0.99))
+    suavizar_gm = bool(params.get("suavizar_gm", False))
+    savgol_window = int(params.get("savgol_window", 7))
+    ignorar_bordas_gm = int(params.get("ignorar_bordas_gm", 0))
+
+    resultados_grupo: List[ResultadoCurvaEGT] = [
+        analisar_curva_egt(
+            curva,
+            tipo_canal=tipo_canal,
+            janela_ss=janela_ss,
+            r2_min_ss=r2_min_ss,
+            janela_vth=janela_vth,
+            r2_min_vth=r2_min_vth,
+            suavizar_gm=suavizar_gm,
+            savgol_window=savgol_window,
+            ignorar_bordas_gm=ignorar_bordas_gm,
+        )
+        for curva in curvas
+    ]
+
+    multi = len(resultados_grupo) > 1
+    sufixos_vistos: Dict[str, int] = {}
+    subs: List[SubResultado] = []
+    for res in resultados_grupo:
+        if not multi:
+            sufixo = ""
+        else:
+            base_suf = (
+                f"VDS={res.curva.vds:g}V"
+                if res.curva.vds is not None and np.isfinite(res.curva.vds)
+                else str(res.curva.aba)
+            )
+            cont = sufixos_vistos.get(base_suf, 0) + 1
+            sufixos_vistos[base_suf] = cont
+            sufixo = base_suf if cont == 1 else f"{base_suf} #{cont}"
+
+        metricas, unidades, meta = _metricas_e_unidades_egt(res)
+        subs.append(
+            SubResultado(
+                sufixo=sufixo,
+                metricas=metricas,
+                unidades=unidades,
+                meta=meta,
+                dados={
+                    "resultado": res,
+                    "resultados_grupo": resultados_grupo,
+                    "params": dict(params),
+                },
+                avisos=list(res.avisos),
+            )
+        )
+    return subs
+
+
+def _egt_lote_figura(sub: Any, id_saida: str, cfg_plot: dict) -> Figure:
+    res: ResultadoCurvaEGT = sub.dados["resultado"]
+    params = sub.dados.get("params", {})
+    trechos = str(params.get("mostrar_trechos", "ida_volta"))
+    mostrar_igs = bool(params.get("mostrar_igs", True))
+
+    if id_saida == "transferencia_double_y":
+        return plotar_transferencia_double_y(
+            [res],
+            cfg_plot,
+            mostrar_trechos=trechos,
+            mostrar_igs=mostrar_igs,
+        )
+    if id_saida == "auditoria_ajustes":
+        return plotar_auditoria_ajustes(
+            res,
+            cfg_plot,
+            mostrar_volta=(trechos != "ida"),
+        )
+    if id_saida == "evolucao_vds":
+        lista_vds = sub.dados.get("resultados_grupo") or [res]
+        return plotar_evolucao_vds(lista_vds, cfg_plot)
+    raise ValueError(f"Saída EGT desconhecida no lote: '{id_saida}'.")
+
+
+def _egt_lote_figura_grupo(
+    series: Sequence[Tuple[str, Any]],
+    id_saida: str,
+    cfg_plot: dict,
+    *,
+    rotulos_custom: Optional[Dict[str, str]] = None,
+    titulo_custom: Optional[str] = None,
+) -> Figure:
+    if not series:
+        raise ValueError("Nenhuma série EGT disponível para o gráfico conjunto.")
+
+    rot_map = rotulos_custom or {}
+    lista_res: List[ResultadoCurvaEGT] = []
+    for amostra, sub in series:
+        res: ResultadoCurvaEGT = sub.dados["resultado"]
+        base_rot = str(rot_map.get(amostra, "")).strip() or amostra
+        rot_final = f"{base_rot} · {sub.sufixo}" if sub.sufixo else base_rot
+        lista_res.append(replace(res, rotulo=rot_final))
+
+    params0 = series[0][1].dados.get("params", {})
+    trechos = str(params0.get("mostrar_trechos", "ida_volta"))
+    mostrar_igs = bool(params0.get("mostrar_igs", True))
+
+    if id_saida == "transferencia_double_y":
+        fig = plotar_transferencia_double_y(
+            lista_res,
+            cfg_plot,
+            mostrar_trechos=trechos,
+            mostrar_igs=mostrar_igs,
+        )
+        if titulo_custom and fig.axes:
+            fig.axes[0].set_title(titulo_custom, fontsize=int(cfg_plot.get("font_labels", 12)), pad=8)
+            fig.tight_layout()
+        return fig
+    if id_saida == "evolucao_vds":
+        fig = plotar_evolucao_vds(lista_res, cfg_plot)
+        if titulo_custom:
+            fig.suptitle(titulo_custom, fontsize=int(cfg_plot.get("font_labels", 12)) + 1, fontweight="bold")
+            fig.tight_layout()
+        return fig
+    if id_saida == "auditoria_ajustes":
+        fig = plotar_auditoria_ajustes(lista_res[0], cfg_plot, mostrar_volta=(trechos != "ida"))
+        if titulo_custom:
+            fig.suptitle(titulo_custom, fontsize=int(cfg_plot.get("font_labels", 12)) + 1, fontweight="bold")
+            fig.tight_layout()
+        return fig
+    raise ValueError(f"Saída EGT desconhecida no gráfico conjunto: '{id_saida}'.")
+
+
+def _egt_lote_zip_extra(
+    pacote: Any,
+    itens_subs: Sequence[Tuple[str, List[Any]]],
+    cfg_plot: Mapping[str, Any],
+    params: Mapping[str, Any],
+) -> None:
+    del params
+    resultados: List[ResultadoCurvaEGT] = []
+    nomes_usados: Dict[str, int] = {}
+    for amostra, subs in itens_subs:
+        for sub in subs:
+            res: ResultadoCurvaEGT = sub.dados["resultado"]
+            rot = f"{amostra} · {sub.sufixo}" if sub.sufixo else amostra
+            resultados.append(replace(res, rotulo=rot))
+            if not res.df_tratada.empty:
+                base_slug = nome_seguro_arquivo(f"{amostra}_{res.curva.aba}")
+                cont = nomes_usados.get(base_slug, 0) + 1
+                nomes_usados[base_slug] = cont
+                slug = base_slug if cont == 1 else f"{base_slug}_{cont}"
+                pacote.adicionar_csv(f"dados/egt/{slug}_tratada.csv", res.df_tratada)
+
+    if resultados:
+        df_resumo = montar_tabela_resumo_egt(
+            resultados,
+            usar_virgula=bool(cfg_plot.get("usar_virgula", True)),
+        )
+        pacote.adicionar_csv("tabelas/egt_resumo_lote.csv", df_resumo)
+
+
+def get_batch_spec() -> Any:
+    """Contrato opcional de integração dinâmica com o Processamento em Lote (`core/lote.py`)."""
+    from core.lote import ParametroLote, SaidaLote, TecnicaLote  # noqa: PLC0415
+
+    return TecnicaLote(
+        id="egt",
+        rotulo="Transferência EGT (Keithley 4200)",
+        tecnica_resultados=TEC_EGT,
+        extensoes=(".xls", ".xlsx", ".csv", ".txt", ".dat"),
+        palavras_chave=("egt", "transfer", "transferencia", "k4200", "4200", "fet", "ofet"),
+        saidas=(
+            SaidaLote("transferencia_double_y", "Transferência Double-Y (|IDS| e |IGS|)"),
+            SaidaLote("auditoria_ajustes", "Auditoria 1×3 (SS, Vth, gm)"),
+            SaidaLote("evolucao_vds", "Evolução vs. VDS (grupos multi-VDS)"),
+        ),
+        saidas_padrao=("transferencia_double_y",),
+        parametros_padrao={
+            "tipo_canal": "n",
+            "janela_ss": 6,
+            "r2_min_ss": 0.98,
+            "janela_vth": 8,
+            "r2_min_vth": 0.99,
+            "suavizar_gm": False,
+            "savgol_window": 7,
+            "ignorar_bordas_gm": 0,
+            "mostrar_trechos": "ida_volta",
+            "mostrar_igs": True,
+        },
+        parametros_schema=(
+            ParametroLote(
+                chave="tipo_canal",
+                rotulo="Tipo de canal",
+                tipo="select",
+                padrao="n",
+                opcoes=("n", "p"),
+                rotulos_opcoes={"n": "Tipo-n (VGS crescente liga)", "p": "Tipo-p (VGS decrescente liga)"},
+            ),
+            ParametroLote("janela_ss", "Janela SS (pts)", "int", 6, min_val=3, max_val=20, step=1),
+            ParametroLote("r2_min_ss", "R² mínimo (SS)", "float", 0.98, min_val=0.80, max_val=0.9999, step=0.005, formato="%.4f"),
+            ParametroLote("janela_vth", "Janela Vth (pts)", "int", 8, min_val=3, max_val=30, step=1),
+            ParametroLote("r2_min_vth", "R² mínimo (Vth)", "float", 0.99, min_val=0.80, max_val=0.9999, step=0.005, formato="%.4f"),
+            ParametroLote("suavizar_gm", "Suavizar gm (Savitzky-Golay)", "bool", False),
+            ParametroLote(
+                "savgol_window",
+                "Janela Savitzky-Golay",
+                "int",
+                7,
+                min_val=5,
+                max_val=21,
+                step=2,
+                visivel_se=("suavizar_gm", True),
+            ),
+            ParametroLote("ignorar_bordas_gm", "Ignorar bordas em gm (pts)", "int", 0, min_val=0, max_val=5, step=1),
+            ParametroLote(
+                chave="mostrar_trechos",
+                rotulo="Trechos exibidos no gráfico",
+                tipo="select",
+                padrao="ida_volta",
+                opcoes=("ida_volta", "ida", "volta"),
+                rotulos_opcoes={"ida_volta": "Ida + Volta", "ida": "Apenas Ida", "volta": "Apenas Volta"},
+            ),
+            ParametroLote("mostrar_igs", "Exibir |IGS| no eixo direito", "bool", True),
+        ),
+        parsear=_egt_lote_parsear,
+        calcular=_egt_lote_calcular,
+        gerar_saida=_egt_lote_figura,
+        gerar_figura_grupo=_egt_lote_figura_grupo,
+        exportar_zip_extra=_egt_lote_zip_extra,
+        substitui_zip_figuras_padrao=False,
+        permite_replicas=True,
+        ordem=float(ORDER),
+        descricao="Extrai Ion/Ioff, SS, Vth, gm,max e histerese; arquivos .xls multi-aba geram '<amostra> · VDS=...'.",
+    )
+
+
 # ==============================================================================
 # CAMADA 2: INTERFACE STREAMLIT (executa isolada dentro de @st.fragment)
 # ==============================================================================
@@ -2262,52 +2565,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         avisos_globais.extend(res_curva.avisos)
 
         # Publica métricas escalares no Relatório Consolidado
-        m_reg: Dict[str, Any] = {
-            "Ion_A": res_curva.ida.ion,
-            "Ioff_A": res_curva.ida.ioff,
-            "Ion_Ioff": res_curva.ida.ion_ioff,
-            "gm_max_ida_uS": res_curva.ida.gm_max_uS,
-        }
-        if res_curva.curva.vds is not None:
-            m_reg["VDS_V"] = float(res_curva.curva.vds)
-        if res_curva.ida.ss_ajuste and np.isfinite(res_curva.ida.ss_ajuste.valor_parametro):
-            m_reg["SS_ida_mV_dec"] = res_curva.ida.ss_ajuste.valor_parametro
-        if res_curva.ida.vth_ajuste and np.isfinite(res_curva.ida.vth_ajuste.valor_parametro):
-            m_reg["Vth_ida_V"] = res_curva.ida.vth_ajuste.valor_parametro
-        if res_curva.volta:
-            m_reg["gm_max_volta_uS"] = res_curva.volta.gm_max_uS
-            if res_curva.volta.ss_ajuste and np.isfinite(res_curva.volta.ss_ajuste.valor_parametro):
-                m_reg["SS_volta_mV_dec"] = res_curva.volta.ss_ajuste.valor_parametro
-            if res_curva.volta.vth_ajuste and np.isfinite(res_curva.volta.vth_ajuste.valor_parametro):
-                m_reg["Vth_volta_V"] = res_curva.volta.vth_ajuste.valor_parametro
-        if res_curva.histerese:
-            if np.isfinite(res_curva.histerese.delta_vth_V):
-                m_reg["Delta_Vth_V"] = res_curva.histerese.delta_vth_V
-            if np.isfinite(res_curva.histerese.delta_v_meia_V):
-                m_reg["Delta_Vmeia_V"] = res_curva.histerese.delta_v_meia_V
-            m_reg["Histerese_sentido"] = res_curva.histerese.sentido
+        m_reg, unid_reg, meta_reg = _metricas_e_unidades_egt(res_curva)
 
         coletor.adicionar(
             res_curva.rotulo,
             m_reg,
-            unidades={
-                "VDS_V": "V",
-                "Ion_A": "A",
-                "Ioff_A": "A",
-                "SS_ida_mV_dec": "mV/dec",
-                "SS_volta_mV_dec": "mV/dec",
-                "Vth_ida_V": "V",
-                "Vth_volta_V": "V",
-                "Delta_Vth_V": "V",
-                "Delta_Vmeia_V": "V",
-                "gm_max_ida_uS": "µS",
-                "gm_max_volta_uS": "µS",
-            },
-            meta={
-                "arquivo": res_curva.curva.arquivo,
-                "aba": res_curva.curva.aba,
-                "tipo_canal": res_curva.tipo_canal,
-            },
+            unidades=unid_reg,
+            meta=meta_reg,
             desambiguar=f"{res_curva.curva.arquivo}:{res_curva.curva.aba}",
         )
 
