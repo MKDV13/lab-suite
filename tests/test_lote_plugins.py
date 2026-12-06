@@ -420,3 +420,55 @@ class TestNormalizacaoEDescobertaLote:
             assert "addon_egt_transferencia" not in conteudo
             assert "TEC_EGT" not in conteudo
             assert '"egt"' not in conteudo and "'egt'" not in conteudo
+
+    def test_fase3_lote_tecnicas_enxuto_sem_widgets_hardcoded_e_hot_reload_oficiais(self):
+        lt_src = (RAIZ_PROJETO / "core" / "lote_tecnicas.py").read_text(encoding="utf-8")
+        assert "_simbolo_addon" not in lt_src
+        assert "FIGURAS_GRUPO_POR_TECNICA" not in lt_src
+
+        lote_src = (RAIZ_PROJETO / "addons" / "addon_lote_amostras.py").read_text(encoding="utf-8")
+        assert "WIDGETS_TECNICA" not in lote_src
+        assert "from core import eis_core" not in lote_src
+
+        cat = LT.construir_tecnicas()
+        assert set(cat.keys()) == {"iv", "it", "eis", "eis_eec", "zview", "uvvis", "impedancia_solartron"}
+        assert "egt" not in cat
+        for tid, tec in cat.items():
+            assert tec.parametros_schema, f"Técnica oficial '{tid}' deve declarar parametros_schema"
+
+        # Hot-reload de core.lote não quebra nenhum dos 7 add-ons oficiais
+        for nome_mod in list(sys.modules):
+            if nome_mod == "core.lote" or nome_mod.startswith("core.lote."):
+                sys.modules.pop(nome_mod, None)
+        lote_novo = importlib.import_module("core.lote")
+        try:
+            for tid, tec in cat.items():
+                mod = importlib.import_module(f"addons.{getattr(LT, 'ADDON_IMPEDANCIA') if tid == 'impedancia_solartron' else tec.origem_modulo.split('.')[-1]}")
+                spec = mod.get_batch_spec()
+                assert isinstance(spec, lote_novo.TecnicaLote)
+                assert isinstance(lote_novo.normalizar_spec_lote(spec), lote_novo.TecnicaLote)
+        finally:
+            globals()["L"] = lote_novo
+
+    def test_uvvis_lote_retrocompatibilidade_espessura_nm_sem_usar_espessura(self):
+        import numpy as np
+
+        cat = LT.construir_tecnicas()
+        tec_uv = cat["uvvis"]
+        assert tec_uv.parametros_padrao["espessura_nm"] is None
+        assert tec_uv.parametros_padrao["usar_espessura"] is None
+
+        wl = np.linspace(380.0, 820.0, 90)
+        ab = np.exp(-0.5 * ((wl - 555.0) / 45.0) ** 2)
+        csv_uv = "\n".join(["wl,abs"] + [f"{w:.2f},{a:.6f}" for w, a in zip(wl, ab)]).encode("utf-8")
+        linhas = [L.LinhaPlano(arquivo="S1_uv.csv", hash="huv1", amostra="S1", tecnica="uvvis")]
+
+        subs_legado = L.calcular_grupo(
+            linhas, tec_uv, lambda _: csv_uv, {"espessura_nm": 120.0}
+        )
+        assert subs_legado[0].meta["espessura_nm"] == pytest.approx(120.0)
+
+        subs_desligado = L.calcular_grupo(
+            linhas, tec_uv, lambda _: csv_uv, {"usar_espessura": False, "espessura_nm": 120.0}
+        )
+        assert subs_desligado[0].meta["espessura_nm"] is None

@@ -28,7 +28,6 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
 
-from core import eis_core
 from core import lote as nucleo
 from core import lote_tecnicas as tec_mod
 from core import resultados as registro_central
@@ -127,170 +126,23 @@ def _faixa(
     return [float(lo), float(hi)]
 
 
-def _opcao(tid: str, nome: str, rotulo: str, opcoes: List[Any], padrao: Any, formato=None) -> Any:
-    atual = _val(tid, nome, padrao)
-    indice = opcoes.index(atual) if atual in opcoes else 0
-    kw = {"format_func": formato} if formato else {}
-    return st.selectbox(rotulo, opcoes, index=indice, key=_chave_p(tid, nome), **kw)
-
-
-def _widgets_iv(tid: str) -> Dict[str, Any]:
-    rotulos = {
-        "consolidada": "Curva média consolidada (ida + volta)",
-        "ida": "Apenas ramo de ida (ΔV > 0)",
-        "volta": "Apenas ramo de volta (ΔV < 0)",
-        "histerese": "Separar ida e volta (histerese)",
-    }
-    p: Dict[str, Any] = {}
-    p["modo"] = _opcao(tid, "modo", "Modo da análise", list(tec_mod.IV_MODOS), "consolidada", lambda x: rotulos[x])
-    c1, c2 = st.columns(2)
-    p["fator_geom"] = float(c1.number_input("Fator geométrico k (m⁻¹): σ = k / R", min_value=1e-6, value=float(_val(tid, "fator_geom", 5.1)), step=0.1, format="%.4f", key=_chave_p(tid, "fator_geom")))
-    p["n_pontos"] = int(c2.number_input("Pontos da grade de tensão", min_value=20, max_value=5000, value=int(_val(tid, "n_pontos", 100)), step=10, key=_chave_p(tid, "n_pontos")))
-    v_min_salvo, v_max_salvo = _val(tid, "v_min", None), _val(tid, "v_max", None)
-    faixa = _faixa(tid, "faixa de tensão (V)", -1.0, 1.0, "faixa_v", [v_min_salvo, v_max_salvo] if v_min_salvo is not None and v_max_salvo is not None else None)
-    p["v_min"], p["v_max"] = (faixa[0], faixa[1]) if faixa else (None, None)
-    return p
-
-
-def _widgets_it(tid: str) -> Dict[str, Any]:
-    p: Dict[str, Any] = {}
-    c1, c2, c3 = st.columns(3)
-    with c1:
-        p["unid_i_bruta"] = _opcao(tid, "unid_i_bruta", "Unidade da corrente no arquivo", list(tec_mod.IT_UNIDADES_I), "A")
-    with c2:
-        p["unid_tempo_entrada"] = _opcao(tid, "unid_tempo_entrada", "Unidade do tempo no arquivo", list(tec_mod.IT_UNIDADES_T), "s")
-    with c3:
-        p["unid_tempo_plot"] = _opcao(tid, "unid_tempo_plot", "Unidade do eixo de tempo / janelas", list(tec_mod.IT_UNIDADES_T), "min")
-    p["modo_drift"] = _opcao(tid, "modo_drift", "Correção de deriva (drift)", list(tec_mod.IT_DRIFTS), tec_mod.IT_DRIFTS[0])
-    p["criterio_trec"] = _opcao(tid, "criterio_trec", "Critério do t_rec90", list(tec_mod.IT_CRITERIOS_TREC), tec_mod.IT_CRITERIOS_TREC[0])
-    c4, c5 = st.columns(2)
-    p["zerar_t0"] = bool(c4.checkbox("Zerar o tempo no 1º ponto (t₀ = 0)", value=bool(_val(tid, "zerar_t0", True)), key=_chave_p(tid, "zerar_t0")))
-    p["descartar_ultimo"] = bool(c5.checkbox("Descartar o último ponto", value=bool(_val(tid, "descartar_ultimo", True)), key=_chave_p(tid, "descartar_ultimo")))
-    rotulos_ciclos = {"lista": "Lista manual de janelas de gás", "periodico": "Periódico automático", "sem_faixas": "Sem faixas (só I₀)"}
-    p["modo_ciclos"] = _opcao(tid, "modo_ciclos", "Janelas de exposição ao gás", list(tec_mod.IT_MODOS_CICLOS), "lista", lambda x: rotulos_ciclos[x])
-    p["janelas"] = st.text_input("Janelas 'início-fim' separadas por vírgula (na unidade do eixo)", value=str(_val(tid, "janelas", tec_mod.IT_PARAMETROS["janelas"])), key=_chave_p(tid, "janelas"), disabled=p["modo_ciclos"] != "lista")
-    d1, d2, d3, d4 = st.columns(4)
-    disabled = p["modo_ciclos"] != "periodico"
-    p["periodico_t_ini"] = float(d1.number_input("Início do 1º ciclo", value=float(_val(tid, "periodico_t_ini", 2.0)), step=0.5, key=_chave_p(tid, "periodico_t_ini"), disabled=disabled))
-    p["periodico_dur_gas"] = float(d2.number_input("Duração do gás", min_value=0.01, value=float(_val(tid, "periodico_dur_gas", 1.0)), step=0.5, key=_chave_p(tid, "periodico_dur_gas"), disabled=disabled))
-    p["periodico_dur_purga"] = float(d3.number_input("Duração da purga", min_value=0.01, value=float(_val(tid, "periodico_dur_purga", 2.0)), step=0.5, key=_chave_p(tid, "periodico_dur_purga"), disabled=disabled))
-    p["periodico_n_ciclos"] = int(d4.number_input("Nº de ciclos", min_value=1, max_value=100, value=int(_val(tid, "periodico_n_ciclos", 5)), step=1, key=_chave_p(tid, "periodico_n_ciclos"), disabled=disabled))
-    p["janela_tempo"] = _faixa(tid, "janela de tempo analisada (unidade do eixo)", 0.0, 17.0, "janela_tempo", _val(tid, "janela_tempo", None))
-    return p
-
-
-def _widgets_eis(tid: str) -> Dict[str, Any]:
-    rotulos = {None: "Automático (detecta pela maioria dos pontos)", True: "Inverter o sinal de Z''", False: "Manter o sinal bruto"}
-    p: Dict[str, Any] = {}
-    p["inverter_sinal_zim"] = _opcao(tid, "inverter_sinal_zim", "Convenção do sinal de Z''", [None, True, False], None, lambda x: rotulos[x])
-    p["faixa_log_f"] = _faixa(tid, "faixa de frequência (log₁₀ f)", -1.0, 6.0, "faixa_log_f", _val(tid, "faixa_log_f", None))
-    return p
-
-
-def _widgets_eis_eec(tid: str) -> Dict[str, Any]:
-    rotulos_zim = {None: "Automático (mantém -Z'' > 0)", True: "Inverter o sinal de Z''", False: "Manter o sinal bruto"}
-    p: Dict[str, Any] = {}
-    c1, c2 = st.columns(2)
-    with c1:
-        p["modelo"] = _opcao(
-            tid,
-            "modelo",
-            "Topologia do circuito equivalente (EEC)",
-            list(eis_core.MODELOS_EEC.keys()),
-            "randles_cpe",
-            lambda k: eis_core.MODELOS_EEC[k]["rotulo"],
-        )
-    with c2:
-        p["modo_peso"] = _opcao(
-            tid,
-            "modo_peso",
-            "Ponderação do ajuste (CNLS)",
-            list(eis_core.MODOS_PESO_EEC),
-            "modulus",
-            lambda k: eis_core.ROTULOS_PESO_EEC[k],
-        )
-    c3, c4 = st.columns(2)
-    p["tolerancia_kk_pct"] = float(
-        c3.number_input(
-            "Tolerância Kramers-Kronig (%)",
-            min_value=0.1,
-            max_value=25.0,
-            value=float(_val(tid, "tolerancia_kk_pct", 2.0)),
-            step=0.5,
-            format="%.1f",
-            key=_chave_p(tid, "tolerancia_kk_pct"),
-        )
-    )
-    with c4:
-        p["inverter_sinal_zim"] = _opcao(
-            tid,
-            "inverter_sinal_zim",
-            "Convenção do sinal de Z''",
-            [None, True, False],
-            None,
-            lambda x: rotulos_zim[x],
-        )
-    c5, c6, c7 = st.columns(3)
-    p["aspecto_1_1"] = bool(
-        c5.checkbox("Nyquist aspect ratio 1:1", value=bool(_val(tid, "aspecto_1_1", True)), key=_chave_p(tid, "aspecto_1_1"))
-    )
-    p["incluir_indutancia_kk"] = bool(
-        c6.checkbox("Termo L no KK", value=bool(_val(tid, "incluir_indutancia_kk", True)), key=_chave_p(tid, "incluir_indutancia_kk"))
-    )
-    p["incluir_capacitancia_kk"] = bool(
-        c7.checkbox("Termo 1/(jωC) no KK", value=bool(_val(tid, "incluir_capacitancia_kk", True)), key=_chave_p(tid, "incluir_capacitancia_kk"))
-    )
-    p["faixa_log_f"] = _faixa(tid, "faixa de frequência (log₁₀ f)", -2.0, 6.0, "faixa_log_f", _val(tid, "faixa_log_f", None))
-    return p
-
-
-def _widgets_zview(tid: str) -> Dict[str, Any]:
-    p: Dict[str, Any] = {}
-    p["modo_peso"] = _opcao(tid, "modo_peso", "Ponderação do CNLS", list(tec_mod.ZV_PESOS), tec_mod.ZV_PESOS[0])
-    p["modo_indutor"] = _opcao(tid, "modo_indutor", "Indutor L1 em série", list(tec_mod.ZV_INDUTORES), tec_mod.ZV_INDUTORES[0])
-    p["faixa_log_f"] = _faixa(tid, "faixa de frequência do ajuste (log₁₀ f)", -1.0, 6.0, "faixa_log_f", _val(tid, "faixa_log_f", None))
-    return p
-
-
-def _widgets_uvvis(tid: str) -> Dict[str, Any]:
-    p: Dict[str, Any] = {}
-    c1, c2 = st.columns(2)
-    p["wl_min"] = float(c1.number_input("λ mínimo (nm)", value=float(_val(tid, "wl_min", 350.0)), step=10.0, key=_chave_p(tid, "wl_min")))
-    p["wl_max"] = float(c2.number_input("λ máximo (nm)", value=float(_val(tid, "wl_max", 900.0)), step=10.0, key=_chave_p(tid, "wl_max")))
-    p["subtrair_offset"] = bool(st.checkbox("Zerar o espalhamento (offset em 780–880 nm)", value=bool(_val(tid, "subtrair_offset", False)), key=_chave_p(tid, "subtrair_offset")))
-    c3, c4, c5 = st.columns(3)
-    p["wl_00"] = float(c3.number_input("Posição A₀₋₀ (nm)", value=float(_val(tid, "wl_00", 605.0)), step=1.0, key=_chave_p(tid, "wl_00")))
-    p["wl_01"] = float(c4.number_input("Posição A₀₋₁ (nm)", value=float(_val(tid, "wl_01", 555.0)), step=1.0, key=_chave_p(tid, "wl_01")))
-    p["ep_ev"] = float(c5.number_input("Ep de Spano (eV)", min_value=0.01, value=float(_val(tid, "ep_ev", 0.18)), step=0.01, format="%.3f", key=_chave_p(tid, "ep_ev")))
-    p["leitura_a0"] = _opcao(tid, "leitura_a0", "Leitura de A₀₋₀ e A₀₋₁", ["exato", "maximo_local"], "exato", lambda x: "Valor exato nos λ informados" if x == "exato" else "Máximo local (±6 nm)")
-    p["transicao"] = _opcao(tid, "transicao", "Transição do Tauc plot", list(tec_mod.UV_ROTULO_TRANSICAO), "direta_permitida", lambda x: tec_mod.UV_ROTULO_TRANSICAO[x])
-    c6, c7 = st.columns(2)
-    with c6:
-        p["modo_ajuste"] = _opcao(tid, "modo_ajuste", "Janela do ajuste linear", list(tec_mod.UV_ROTULO_AJUSTE), "automatico", lambda x: tec_mod.UV_ROTULO_AJUSTE[x])
-    with c7:
-        p["modo_base"] = _opcao(tid, "modo_base", "Extrapolação do Eg", list(tec_mod.UV_ROTULO_BASE), "classico", lambda x: tec_mod.UV_ROTULO_BASE[x])
-    usar_d = st.checkbox("Informar a espessura do filme (α em cm⁻¹)", value=_val(tid, "espessura_nm", None) is not None, key=_chave_p(tid, "usar_espessura"))
-    p["espessura_nm"] = float(st.number_input("Espessura (nm)", min_value=1.0, value=float(_val(tid, "espessura_nm", 100.0) or 100.0), step=5.0, key=_chave_p(tid, "espessura_nm"))) if usar_d else None
-    return p
-
-
-WIDGETS_TECNICA = {
-    "iv": _widgets_iv,
-    "it": _widgets_it,
-    "eis": _widgets_eis,
-    "eis_eec": _widgets_eis_eec,
-    "zview": _widgets_zview,
-    "uvvis": _widgets_uvvis,
-}
-
-
 def _carregar_tecnicas_ativas() -> Tuple[Dict[str, nucleo.TecnicaLote], List[str]]:
-    """Descobre plug-ins de lote dos add-ons ativos e faz fallback para técnicas legadas."""
+    """Descobre plug-ins de lote dos add-ons ativos ou do catálogo oficial dinâmico."""
     descritores = st.session_state.get(nucleo.CHAVE_MODULOS_ATIVOS)
+    if descritores is not None:
+        return nucleo.descobrir_tecnicas_lote(descritores)
     return nucleo.descobrir_tecnicas_lote(
-        descritores,
+        None,
         tecnicas_legado=tec_mod.construir_tecnicas(),
     )
+
+
+def _igual_opcao(a: Any, b: Any) -> bool:
+    if a is None or b is None:
+        return a is b
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a is b
+    return a == b
 
 
 def _render_parametros_schema(tid: str, tec: nucleo.TecnicaLote) -> Dict[str, Any]:
@@ -301,7 +153,7 @@ def _render_parametros_schema(tid: str, tec: nucleo.TecnicaLote) -> Dict[str, An
         if campo.visivel_se is not None:
             dep_chave, dep_val = campo.visivel_se
             dep_atual = p[dep_chave] if dep_chave in p else _val(tid, dep_chave, None)
-            disabled = dep_atual != dep_val
+            disabled = not _igual_opcao(dep_atual, dep_val)
 
         chave_w = _chave_p(tid, campo.chave)
         ajuda = campo.ajuda or None
@@ -312,38 +164,49 @@ def _render_parametros_schema(tid: str, tec: nucleo.TecnicaLote) -> Dict[str, An
                 st.checkbox(campo.rotulo, value=bool(atual), key=chave_w, disabled=disabled, help=ajuda)
             )
         elif campo.tipo == "int":
+            val_int = int(atual if atual is not None else (campo.padrao if campo.padrao is not None else (campo.min_val if campo.min_val is not None else 0)))
             kw: Dict[str, Any] = {"step": int(campo.step) if campo.step is not None else 1}
             if campo.min_val is not None:
                 kw["min_value"] = int(campo.min_val)
+                val_int = max(val_int, kw["min_value"])
             if campo.max_val is not None:
                 kw["max_value"] = int(campo.max_val)
+                val_int = min(val_int, kw["max_value"])
             p[campo.chave] = int(
-                st.number_input(campo.rotulo, value=int(atual), key=chave_w, disabled=disabled, help=ajuda, **kw)
+                st.number_input(campo.rotulo, value=val_int, key=chave_w, disabled=disabled, help=ajuda, **kw)
             )
         elif campo.tipo == "float":
+            val_flt = float(atual if atual is not None else (campo.padrao if campo.padrao is not None else (campo.min_val if campo.min_val is not None else 0.0)))
             kw_f: Dict[str, Any] = {"step": float(campo.step) if campo.step is not None else 0.1}
             if campo.min_val is not None:
                 kw_f["min_value"] = float(campo.min_val)
+                val_flt = max(val_flt, kw_f["min_value"])
             if campo.max_val is not None:
                 kw_f["max_value"] = float(campo.max_val)
+                val_flt = min(val_flt, kw_f["max_value"])
             if campo.formato:
                 kw_f["format"] = campo.formato
             p[campo.chave] = float(
-                st.number_input(campo.rotulo, value=float(atual), key=chave_w, disabled=disabled, help=ajuda, **kw_f)
+                st.number_input(campo.rotulo, value=val_flt, key=chave_w, disabled=disabled, help=ajuda, **kw_f)
             )
         elif campo.tipo == "select":
             opcoes = list(campo.opcoes)
-            idx = opcoes.index(atual) if atual in opcoes else 0
+            idx = next((i for i, opt in enumerate(opcoes) if _igual_opcao(opt, atual)), 0)
             rot_map = dict(campo.rotulos_opcoes)
-            kw_s: Dict[str, Any] = (
-                {"format_func": lambda x, r=rot_map: r.get(x, str(x))} if rot_map else {}
-            )
+
+            def _fmt_opt(x: Any, r: Dict[Any, str] = rot_map) -> str:
+                for k, v in r.items():
+                    if _igual_opcao(x, k):
+                        return v
+                return str(x)
+
+            kw_s: Dict[str, Any] = {"format_func": _fmt_opt} if rot_map else {}
             p[campo.chave] = st.selectbox(
                 campo.rotulo, opcoes, index=idx, key=chave_w, disabled=disabled, help=ajuda, **kw_s
             )
         elif campo.tipo == "text":
             p[campo.chave] = str(
-                st.text_input(campo.rotulo, value=str(atual or ""), key=chave_w, disabled=disabled, help=ajuda)
+                st.text_input(campo.rotulo, value=str(atual if atual is not None else ""), key=chave_w, disabled=disabled, help=ajuda)
             )
         elif campo.tipo == "range_optional":
             if disabled:
@@ -454,8 +317,6 @@ def _secao_parametros(tecnicas: Dict[str, nucleo.TecnicaLote], linhas: List[nucl
                 novos_p = tec.render_parametros(tid, atuais_tid, lambda nome, _t=tid: _chave_p(_t, nome))
             elif tec.parametros_schema:
                 novos_p = _render_parametros_schema(tid, tec)
-            elif tid in WIDGETS_TECNICA:
-                novos_p = WIDGETS_TECNICA[tid](tid)
             else:
                 novos_p = {}
             parametros[tid] = {**tec.parametros_padrao, **dict(novos_p or {})}

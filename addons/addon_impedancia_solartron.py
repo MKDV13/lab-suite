@@ -2195,6 +2195,381 @@ def construir_pacote_zip_impedancia(
 
 
 # ==============================================================================
+# INTEGRAÇÃO COM PROCESSAMENTO EM LOTE (CAMADA 1 PURA — SEM CHAMADAS st.*)
+# ==============================================================================
+IMPEDANCIA_LOTE_PARAMETROS: Dict[str, Any] = {
+    "inverter_sinal_zim": None,
+    "excluir_duvidosos": False,
+    "aspecto_1_1": True,
+    "marcar_duvidosos": True,
+    "faixa_log_f": None,
+    "usar_area": False,
+    "area_cm2": 1.0,
+    "usar_espessura": False,
+    "espessura_nm": 100.0,
+    "usar_freq_refs": False,
+    "f_ref_bf_hz": 1.0,
+    "f_ref_mf_hz": 100.0,
+    "f_ref_af_hz": 10000.0,
+}
+
+
+def _imp_resolver_geometria(params: Mapping[str, Any]) -> GeometriaDispositivo:
+    if not bool(params.get("usar_area", False)):
+        return GeometriaDispositivo(area_cm2=None, espessura_nm=None)
+    area = params.get("area_cm2")
+    area_val = float(area) if area is not None and float(area) > 0.0 else None
+    if area_val is None:
+        return GeometriaDispositivo(area_cm2=None, espessura_nm=None)
+    if bool(params.get("usar_espessura", False)):
+        esp = params.get("espessura_nm")
+        esp_val = float(esp) if esp is not None and float(esp) > 0.0 else None
+    else:
+        esp_val = None
+    return GeometriaDispositivo(area_cm2=area_val, espessura_nm=esp_val)
+
+
+def _imp_lote_parsear(
+    conteudo: bytes,
+    nome: str,
+    opcoes: OpcoesParser,
+    params: Dict[str, Any],
+) -> EspectroImpedanciaCarregado:
+    return ler_espectro_impedancia(
+        conteudo,
+        nome,
+        opcoes=opcoes,
+        inverter_sinal_zim=params.get("inverter_sinal_zim"),
+        geometria=_imp_resolver_geometria(params),
+    )
+
+
+def _imp_lote_calcular_um(arq: Any, params: Dict[str, Any]) -> List[Any]:
+    from core.lote import SubResultado  # noqa: PLC0415
+
+    esp: EspectroImpedanciaCarregado = arq.dados
+    geom = _imp_resolver_geometria(params)
+    faixa = params.get("faixa_log_f")
+    if isinstance(faixa, (list, tuple)) and len(faixa) == 2:
+        esp_uso = recortar_espectro_por_frequencia(esp, (float(faixa[0]), float(faixa[1])))
+        if esp_uso is None or len(esp_uso.df) < 3:
+            raise ValueError("A faixa log₁₀(f) selecionada deixou menos de 3 pontos.")
+    else:
+        esp_uso = esp
+
+    freq_refs: Optional[Tuple[float, float, float]] = None
+    if bool(params.get("usar_freq_refs", False)):
+        refs_ord = sorted(
+            [
+                max(1e-6, float(params.get("f_ref_bf_hz", 1.0))),
+                max(1e-6, float(params.get("f_ref_mf_hz", 100.0))),
+                max(1e-6, float(params.get("f_ref_af_hz", 10000.0))),
+            ]
+        )
+        freq_refs = (refs_ord[0], refs_ord[1], refs_ord[2])
+
+    excluir_duv = bool(params.get("excluir_duvidosos", False))
+    met = extrair_metricas_impedancia(
+        esp_uso,
+        freq_refs=freq_refs,
+        geometria=geom,
+        excluir_duvidosos=excluir_duv,
+    )
+    payload_reg, unid_reg = metricas_para_registro_impedancia(met)
+    if not payload_reg:
+        raise ValueError(f"Nenhuma métrica escalar válida extraída de '{arq.nome}'.")
+
+    avisos = list(esp_uso.avisos)
+    if esp_uso.qualidade.n_duvidosos > 0:
+        avisos.append(
+            f"{arq.nome}: {esp_uso.qualidade.n_duvidosos} ponto(s) sinalizado(s) com qualidade duvidosa "
+            f"({esp_uso.qualidade.frac_duvidosos_pct:.1f}%)."
+        )
+
+    meta = {
+        "arquivo": arq.nome,
+        "condicao": esp_uso.metadados.condicao,
+        "f_min_Hz": float(met.get("f_min_Hz", esp_uso.df["Freq"].min())),
+        "f_max_Hz": float(met.get("f_max_Hz", esp_uso.df["Freq"].max())),
+        "n_pontos": int(met.get("n_pontos", len(esp_uso.df))),
+        "excluir_duvidosos": excluir_duv,
+        "area_cm2": geom.area_cm2,
+        "espessura_nm": geom.espessura_nm,
+    }
+    dados = {
+        "df": esp_uso.df,
+        "arquivo": arq.nome,
+        "aspecto_1_1": bool(params.get("aspecto_1_1", True)),
+        "marcar_duvidosos": bool(params.get("marcar_duvidosos", True)),
+    }
+    return [
+        SubResultado(
+            metricas=payload_reg,
+            unidades=unid_reg,
+            meta=meta,
+            dados=dados,
+            avisos=avisos,
+        )
+    ]
+
+
+def _imp_lote_calcular(grupo: List[Any], params: Dict[str, Any]) -> List[Any]:
+    from core.lote import por_arquivo_e_media  # noqa: PLC0415
+
+    return por_arquivo_e_media(grupo, lambda a: _imp_lote_calcular_um(a, params))
+
+
+def _imp_lote_plotar_series(
+    series_plot: Sequence[Mapping[str, Any]],
+    id_saida: str,
+    cfg_plot: dict,
+    *,
+    aspecto_1_1: bool = True,
+    marcar_duvidosos: bool = True,
+    titulo: Optional[str] = None,
+) -> Figure:
+    if id_saida == "nyquist_imp":
+        fig = plotar_nyquist_impedancia(
+            series_plot,
+            cfg_plot,
+            aspecto_1_1=aspecto_1_1,
+            marcar_duvidosos=marcar_duvidosos,
+            titulo=titulo,
+        )
+    elif id_saida == "bode_mod_fase_imp":
+        fig = plotar_bode_impedancia(
+            series_plot,
+            cfg_plot,
+            modo="modulo_fase",
+            marcar_duvidosos=marcar_duvidosos,
+            titulo=titulo,
+        )
+    elif id_saida == "bode_re_im_imp":
+        fig = plotar_bode_impedancia(
+            series_plot,
+            cfg_plot,
+            modo="re_im",
+            marcar_duvidosos=marcar_duvidosos,
+            titulo=titulo,
+        )
+    elif id_saida == "capacitancia_imp":
+        fig = plotar_capacitancia_impedancia(
+            series_plot,
+            cfg_plot,
+            modo="absoluta",
+            titulo=titulo,
+        )
+    elif id_saida == "admitancia_imp":
+        fig = plotar_admitancia_impedancia(
+            series_plot,
+            cfg_plot,
+            modo="admitancia",
+            titulo=titulo,
+        )
+    else:
+        raise ValueError(f"Saída desconhecida para Impedância-Solartron: '{id_saida}'.")
+    fig.patch.set_facecolor("white")
+    return fig
+
+
+def _imp_lote_figura(sub: Any, id_saida: str, cfg_plot: dict) -> Figure:
+    replicas = sub.dados.get("replicas")
+    if isinstance(replicas, list) and len(replicas) > 1:
+        series_plot = [
+            {
+                "df": rep["df"],
+                "label": str(rep.get("arquivo") or f"Réplica {idx + 1}"),
+                "color": cor_da_paleta(idx, cfg_plot),
+                "marker": _MARCADORES[idx % len(_MARCADORES)],
+            }
+            for idx, rep in enumerate(replicas)
+        ]
+    else:
+        series_plot = [
+            {
+                "df": sub.dados["df"],
+                "label": str(sub.dados.get("arquivo") or "Espectro"),
+                "color": cor_da_paleta(0, cfg_plot),
+                "marker": _MARCADORES[0],
+            }
+        ]
+    return _imp_lote_plotar_series(
+        series_plot,
+        id_saida,
+        cfg_plot,
+        aspecto_1_1=bool(sub.dados.get("aspecto_1_1", True)),
+        marcar_duvidosos=bool(sub.dados.get("marcar_duvidosos", True)),
+    )
+
+
+def _imp_lote_figura_grupo(
+    series: List[Tuple[str, Any]],
+    id_saida: str,
+    cfg_plot: dict,
+    *,
+    rotulos_custom: Optional[Dict[str, str]] = None,
+    titulo_custom: Optional[str] = None,
+) -> Figure:
+    from core.lote import rotulo_serie_grupo  # noqa: PLC0415
+
+    series_plot = [
+        {
+            "df": sub.dados["df"],
+            "label": rotulo_serie_grupo(amostra, sub, idx, rotulos_custom),
+            "color": cor_da_paleta(idx, cfg_plot),
+            "marker": _MARCADORES[idx % len(_MARCADORES)],
+        }
+        for idx, (amostra, sub) in enumerate(series)
+    ]
+    aspecto_1_1 = bool(series[0][1].dados.get("aspecto_1_1", True))
+    marcar_duvidosos = bool(series[0][1].dados.get("marcar_duvidosos", True))
+    return _imp_lote_plotar_series(
+        series_plot,
+        id_saida,
+        cfg_plot,
+        aspecto_1_1=aspecto_1_1,
+        marcar_duvidosos=marcar_duvidosos,
+        titulo=titulo_custom,
+    )
+
+
+def get_batch_spec() -> Any:
+    """Especificação plug-and-play para processamento em lote de Impedância & Capacitância (Solartron)."""
+    from core.lote import ParametroLote, SaidaLote, TecnicaLote  # noqa: PLC0415
+
+    return TecnicaLote(
+        id="impedancia_solartron",
+        rotulo="Impedância & Capacitância (Solartron)",
+        tecnica_resultados=TEC_IMPEDANCIA,
+        extensoes=(".csv", ".txt", ".dat", ".z"),
+        palavras_chave=("capacitancia", "admitancia", "dieletrico", "smart"),
+        saidas=(
+            SaidaLote("nyquist_imp", "Nyquist (-Z'' vs. Z')"),
+            SaidaLote("bode_mod_fase_imp", "Bode (|Z| e Fase vs. f)"),
+            SaidaLote("bode_re_im_imp", "Bode (Z' e -Z'' vs. f)"),
+            SaidaLote("capacitancia_imp", "Capacitância Complexa (C' e C'')"),
+            SaidaLote("admitancia_imp", "Admitância (G e |B|)"),
+        ),
+        saidas_padrao=("nyquist_imp", "bode_mod_fase_imp", "capacitancia_imp"),
+        parametros_padrao=dict(IMPEDANCIA_LOTE_PARAMETROS),
+        parsear=_imp_lote_parsear,
+        calcular=_imp_lote_calcular,
+        gerar_saida=_imp_lote_figura,
+        permite_replicas=True,
+        descricao="Métricas de impedância, admitância, capacitância complexa e relaxação (τ_RC, f_-45°); réplicas pela média.",
+        gerar_figura_grupo=_imp_lote_figura_grupo,
+        parametros_schema=(
+            ParametroLote(
+                chave="inverter_sinal_zim",
+                rotulo="Convenção do sinal de Z''",
+                tipo="select",
+                padrao=None,
+                opcoes=(None, True, False),
+                rotulos_opcoes={
+                    None: "Automático (detectar pelo sinal predominante de Z'')",
+                    True: "Forçar inversão (-Z'')",
+                    False: "Manter sinal original",
+                },
+            ),
+            ParametroLote(
+                chave="excluir_duvidosos",
+                rotulo="Excluir pontos duvidosos (-Z'' ≤ 0 / ruído) dos cálculos",
+                tipo="bool",
+                padrao=False,
+            ),
+            ParametroLote(
+                chave="aspecto_1_1",
+                rotulo="Nyquist aspect ratio 1:1",
+                tipo="bool",
+                padrao=True,
+            ),
+            ParametroLote(
+                chave="marcar_duvidosos",
+                rotulo="Sinalizar pontos duvidosos nos gráficos",
+                tipo="bool",
+                padrao=True,
+            ),
+            ParametroLote(
+                chave="faixa_log_f",
+                rotulo="faixa de frequência (log₁₀ f)",
+                tipo="range_optional",
+                padrao=None,
+                min_val=-2.0,
+                max_val=6.0,
+                step=0.25,
+            ),
+            ParametroLote(
+                chave="usar_area",
+                rotulo="Informar área ativa A (calcula C'/A)",
+                tipo="bool",
+                padrao=False,
+            ),
+            ParametroLote(
+                chave="area_cm2",
+                rotulo="Área ativa A (cm²)",
+                tipo="float",
+                padrao=1.0,
+                min_val=1e-6,
+                step=0.05,
+                formato="%.4f",
+                visivel_se=("usar_area", True),
+            ),
+            ParametroLote(
+                chave="usar_espessura",
+                rotulo="Informar espessura d (calcula ε' e σ_AC)",
+                tipo="bool",
+                padrao=False,
+                visivel_se=("usar_area", True),
+            ),
+            ParametroLote(
+                chave="espessura_nm",
+                rotulo="Espessura d (nm)",
+                tipo="float",
+                padrao=100.0,
+                min_val=0.1,
+                step=10.0,
+                formato="%.1f",
+                visivel_se=("usar_espessura", True),
+            ),
+            ParametroLote(
+                chave="usar_freq_refs",
+                rotulo="Definir frequências de referência manuais (BF/MF/AF)",
+                tipo="bool",
+                padrao=False,
+            ),
+            ParametroLote(
+                chave="f_ref_bf_hz",
+                rotulo="Frequência BF (Hz)",
+                tipo="float",
+                padrao=1.0,
+                min_val=1e-4,
+                step=1.0,
+                visivel_se=("usar_freq_refs", True),
+            ),
+            ParametroLote(
+                chave="f_ref_mf_hz",
+                rotulo="Frequência MF (Hz)",
+                tipo="float",
+                padrao=100.0,
+                min_val=1e-4,
+                step=10.0,
+                visivel_se=("usar_freq_refs", True),
+            ),
+            ParametroLote(
+                chave="f_ref_af_hz",
+                rotulo="Frequência AF (Hz)",
+                tipo="float",
+                padrao=10000.0,
+                min_val=1e-4,
+                step=100.0,
+                visivel_se=("usar_freq_refs", True),
+            ),
+        ),
+        ordem=float(ORDER),
+    )
+
+
+# ==============================================================================
 # CAMADA 2: INTERFACE STREAMLIT (compatível com @st.fragment, sem st.sidebar)
 # ==============================================================================
 def _fmt_metrica_unid(val: Any, unid: str, usar_virgula: bool) -> str:

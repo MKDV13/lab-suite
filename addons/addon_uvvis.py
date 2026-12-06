@@ -1007,6 +1007,422 @@ def _plotar_tauc_uvvis(
         raise
 
 
+# ==============================================================================
+# INTEGRAÇÃO COM PROCESSAMENTO EM LOTE (CAMADA 1 PURA — SEM CHAMADAS st.*)
+# ==============================================================================
+UV_TRANSICOES: Dict[str, float] = {
+    "direta_permitida": 2.0,
+    "indireta_permitida": 0.5,
+    "direta_proibida": 2.0 / 3.0,
+    "onset_linear": 1.0,
+}
+UV_ROTULO_TRANSICAO: Dict[str, str] = {
+    "direta_permitida": "Direta Permitida — (αhν)² [Padrão P3HT/P3DT]",
+    "indireta_permitida": "Indireta Permitida — (αhν)¹/²",
+    "direta_proibida": "Direta Proibida — (αhν)²/³",
+    "onset_linear": "Onset Linear Direto — Absorbância (γ = 1)",
+}
+UV_ROTULO_AJUSTE: Dict[str, str] = {
+    "automatico": "Automático (Máxima Inflexão na Borda)",
+    "manual": "Janela Manual de Energia [E₁, E₂]",
+}
+UV_ROTULO_BASE: Dict[str, str] = {
+    "classico": "Interseção com eixo Y = 0 (Tauc Clássico)",
+    "makula": "Interseção com Reta de Base Sub-gap (Makuła)",
+}
+UV_PARAMETROS: Dict[str, Any] = {
+    "wl_min": 350.0,
+    "wl_max": 900.0,
+    "subtrair_offset": False,
+    "wl_00": 605.0,
+    "wl_01": 555.0,
+    "leitura_a0": "exato",
+    "ep_ev": 0.180,
+    "transicao": "direta_permitida",
+    "modo_ajuste": "automatico",
+    "modo_base": "classico",
+    "usar_espessura": None,
+    "espessura_nm": None,
+}
+
+
+def _uv_lote_parsear(conteudo: bytes, nome: str, opcoes: OpcoesParser, params: Dict[str, Any]) -> Any:
+    del params
+    return carregar_espectros_uvvis_seguro(conteudo, nome_arquivo=nome, opcoes=opcoes)
+
+
+def _uv_lote_eg(e_arr: np.ndarray, y_arr: np.ndarray, params: Dict[str, Any]) -> Dict[str, Any]:
+    e_min_disp, e_max_disp = float(np.round(np.min(e_arr), 2)), float(np.round(np.max(e_arr), 2))
+    v_min, v_max = max(e_min_disp, 1.45), min(e_max_disp, 3.20)
+    if v_max <= v_min:
+        v_min, v_max = e_min_disp, e_max_disp
+    e_plot_min, e_plot_max = round(v_min, 2), round(v_max, 2)
+
+    modo_ajuste = str(params.get("modo_ajuste", "automatico"))
+    eb_min, eb_max = max(e_plot_min, 1.75), min(e_plot_max, 2.25)
+    if eb_max <= eb_min + 0.08:
+        eb_min, eb_max = e_plot_min, e_plot_max
+
+    em1, em2 = max(e_plot_min, 1.92), min(e_plot_max, 2.06)
+    if em2 <= em1 + 0.02:
+        em1 = e_plot_min + 0.3 * (e_plot_max - e_plot_min)
+        em2 = e_plot_min + 0.5 * (e_plot_max - e_plot_min)
+
+    usar_auto = modo_ajuste == "automatico"
+    if usar_auto:
+        ef1_est, ef2_est = _encontrar_janela_linear_tauc(e_arr, y_arr, round(eb_min, 2), round(eb_max, 2))
+    else:
+        ef1_est, ef2_est = round(em1, 3), round(em2, 3)
+
+    usar_makula = str(params.get("modo_base", "classico")) == "makula"
+    if usar_makula:
+        b1 = max(e_plot_min, min(ef1_est - 0.28, e_plot_max - 0.15))
+        b2 = max(b1 + 0.05, ef1_est - 0.05)
+        e_base_1, e_base_2 = round(b1, 2), round(b2, 2)
+    else:
+        e_base_1 = e_base_2 = e_plot_min
+
+    return ajustar_eg_tauc_uvvis(
+        e_arr,
+        y_arr,
+        usar_auto=usar_auto,
+        e_busca_min=round(eb_min, 2),
+        e_busca_max=round(eb_max, 2),
+        e_fit_1=round(em1, 3),
+        e_fit_2=round(em2, 3),
+        usar_makula=usar_makula,
+        e_base_1=e_base_1,
+        e_base_2=e_base_2,
+    )
+
+
+def _uv_lote_calcular_arquivo(arq: Any, params: Dict[str, Any]) -> List[Any]:
+    from core.lote import SubResultado  # noqa: PLC0415
+
+    lista_esp = arq.dados[0]
+    transicao = str(params.get("transicao", "direta_permitida"))
+    if transicao not in UV_TRANSICOES:
+        raise ValueError(f"Transição de Tauc desconhecida: '{transicao}'.")
+    gamma = UV_TRANSICOES[transicao]
+
+    usar_esp = params.get("usar_espessura")
+    esp_raw = params.get("espessura_nm")
+    if usar_esp is False:
+        esp_nm: Optional[float] = None
+    elif esp_raw is not None and float(esp_raw) > 0.0:
+        esp_nm = float(esp_raw)
+    else:
+        esp_nm = None
+
+    wl_min, wl_max = float(params.get("wl_min", 350.0)), float(params.get("wl_max", 900.0))
+    wl_00, wl_01, ep = float(params.get("wl_00", 605.0)), float(params.get("wl_01", 555.0)), float(params.get("ep_ev", 0.180))
+    leitura_a0 = str(params.get("leitura_a0", "exato"))
+    subtrair_offset = bool(params.get("subtrair_offset", False))
+
+    subs: List[Any] = []
+    for esp in lista_esp:
+        df_full = esp["df"].copy()
+        y_full = df_full["abs"].values.astype(float)
+        wl_full = df_full["wl"].values.astype(float)
+        if subtrair_offset and len(y_full) > 0:
+            mask_tail = (wl_full >= 780.0) & (wl_full <= 880.0)
+            offset = (
+                float(np.median(y_full[mask_tail]))
+                if np.any(mask_tail)
+                else float(np.min(y_full[-max(3, len(y_full) // 20):]))
+            )
+            y_full = y_full - offset
+        df_full["abs_corr"] = y_full
+        df_win = (
+            df_full[(df_full["wl"] >= wl_min) & (df_full["wl"] <= wl_max)]
+            .sort_values("wl")
+            .reset_index(drop=True)
+        )
+        if df_win.empty:
+            continue
+
+        x_w = df_win["wl"].to_numpy(dtype=float)
+        y_real = df_win["abs_corr"].to_numpy(dtype=float)
+        l_max = float(x_w[int(np.argmax(y_real))])
+        e_pico = HC_EV_NM / l_max if l_max > 0.0 else float("nan")
+
+        vib = extrair_metricas_vibronicas_uvvis(
+            x_w,
+            y_real,
+            wl_00=wl_00,
+            wl_01=wl_01,
+            busca_local=(leitura_a0 == "maximo_local"),
+            ep_ev=ep,
+        )
+        e_tauc, y_tauc = converter_para_tauc_uvvis(
+            x_w,
+            y_real,
+            gamma_exp=gamma,
+            espessura_nm=esp_nm,
+        )
+        if e_tauc.size < 3:
+            continue
+
+        res_eg = _uv_lote_eg(e_tauc, y_tauc, params)
+        eg_ok = bool(res_eg.get("valido") and np.isfinite(res_eg["eg"]) and res_eg["eg"] > 0.0)
+        metricas = {
+            "lambda_max": l_max,
+            "E_max": e_pico,
+            "A00": vib["a_00"],
+            "A01": vib["a_01"],
+            "razao_A00_A01": vib["razao_00_01"],
+            "W_Spano": vib["w_spano"],
+            "regime": vib["regime"],
+            "Eg": res_eg["eg"] if eg_ok else float("nan"),
+            "lambda_onset": (HC_EV_NM / res_eg["eg"]) if eg_ok else float("nan"),
+            "R2_tauc": res_eg["r2"] if np.isfinite(res_eg["r2"]) else float("nan"),
+        }
+        meta = {
+            "arquivo": esp["origem"],
+            "janela_lambda_nm": [wl_min, wl_max],
+            "posicao_A00_nm": wl_00,
+            "posicao_A01_nm": wl_01,
+            "Ep_eV": ep,
+            "leitura_A0": (
+                "Máximo local (±6 nm) em torno de λ"
+                if leitura_a0 == "maximo_local"
+                else "Valor exato nos λ informados"
+            ),
+            "zerar_espalhamento": subtrair_offset,
+            "normalizado": False,
+            "transicao_tauc": UV_ROTULO_TRANSICAO[transicao],
+            "ajuste_tauc": UV_ROTULO_AJUSTE.get(str(params.get("modo_ajuste", "automatico")), str(params.get("modo_ajuste", "automatico"))),
+            "extrapolacao_eg": UV_ROTULO_BASE.get(str(params.get("modo_base", "classico")), str(params.get("modo_base", "classico"))),
+            "espessura_nm": esp_nm,
+        }
+        sufixo = "" if len(lista_esp) == 1 else str(esp["nome"])
+        subs.append(
+            SubResultado(
+                sufixo=sufixo,
+                metricas=metricas,
+                unidades=dict(_UNIDADES_UVVIS),
+                meta=meta,
+                dados={
+                    "wl": x_w,
+                    "abs": y_real,
+                    "e_tauc": e_tauc,
+                    "y_tauc": y_tauc,
+                    "eg": res_eg,
+                    "wl_00": wl_00,
+                    "wl_01": wl_01,
+                    "nome": esp["nome"],
+                },
+            )
+        )
+    if not subs:
+        raise ValueError("Nenhum dado numérico válido dentro da janela de comprimento de onda selecionada.")
+    return subs
+
+
+def _uv_lote_calcular(grupo: List[Any], params: Dict[str, Any]) -> List[Any]:
+    from core.lote import por_arquivo_e_media  # noqa: PLC0415
+
+    return por_arquivo_e_media(grupo, lambda a: _uv_lote_calcular_arquivo(a, params))
+
+
+def _uv_lote_figura(sub: Any, id_saida: str, cfg_plot: dict) -> Figure:
+    d = sub.dados
+    if id_saida == "tauc":
+        fig, ax = nova_figura_origin(cfg_plot, r"Energia do Fóton, $h\nu$ (eV)", "Tauc (u.a.)")
+        fig.patch.set_facecolor("white")
+        ax.plot(d["e_tauc"], d["y_tauc"], "-", color="#1F618D", linewidth=1.8, label="Curva Tauc")
+        eg = d["eg"]
+        slope = eg.get("slope", eg.get("m", np.nan))
+        intercept = eg.get("intercept", eg.get("b", np.nan))
+        if np.isfinite(eg["eg"]) and np.isfinite(slope) and np.isfinite(intercept):
+            xs = np.array([eg["eg"], eg["ef2"]])
+            ax.plot(xs, slope * xs + intercept, "--", color="#E60000", linewidth=1.5, label=f"Eg = {eg['eg']:.3f} eV")
+        ax.set_xlim(max(float(np.min(d["e_tauc"])), 1.45), min(float(np.max(d["e_tauc"])), 3.2))
+        legenda_origin(ax, cfg_plot, loc="upper left")
+        fig.tight_layout()
+        return fig
+    fig, ax = nova_figura_origin(cfg_plot, "Comprimento de Onda, λ (nm)", "Absorbância (u.a.)")
+    fig.patch.set_facecolor("white")
+    ax.plot(d["wl"], d["abs"], "-", color="#111111", linewidth=1.8, label=str(d["nome"]))
+    ax.axvline(d["wl_00"], color="#E60000", linestyle=":", linewidth=1.0)
+    ax.axvline(d["wl_01"], color="#1F618D", linestyle=":", linewidth=1.0)
+    legenda_origin(ax, cfg_plot, loc="upper right")
+    fig.tight_layout()
+    return fig
+
+
+def _uv_lote_figura_grupo(
+    series: List[Tuple[str, Any]],
+    id_saida: str,
+    cfg_plot: dict,
+    *,
+    rotulos_custom: Optional[Dict[str, str]] = None,
+    titulo_custom: Optional[str] = None,
+) -> Figure:
+    from core.lote import aplicar_titulo_se_houver, rotulo_serie_grupo  # noqa: PLC0415
+
+    lw, _ms = estilo_serie_cfg(cfg_plot)
+    if id_saida == "tauc":
+        fig, ax = nova_figura_origin(cfg_plot, r"Energia do Fóton, $h\nu$ (eV)", "Tauc (u.a.)")
+        fig.patch.set_facecolor("white")
+        for idx, (amostra, sub) in enumerate(series):
+            d = sub.dados
+            ax.plot(
+                d["e_tauc"],
+                d["y_tauc"],
+                "-",
+                color=cor_da_paleta(idx, cfg_plot),
+                linewidth=max(1.2, lw * 1.1),
+                label=rotulo_serie_grupo(amostra, sub, idx, rotulos_custom),
+            )
+        ax.set_xlim(1.45, 3.2)
+        aplicar_titulo_se_houver(ax, titulo_custom, cfg_plot)
+        legenda_origin(ax, cfg_plot, loc="upper left")
+        fig.tight_layout()
+        return fig
+
+    fig, ax = nova_figura_origin(cfg_plot, "Comprimento de Onda, λ (nm)", "Absorbância (u.a.)")
+    fig.patch.set_facecolor("white")
+    prim_d = series[0][1].dados
+    for idx, (amostra, sub) in enumerate(series):
+        d = sub.dados
+        ax.plot(
+            d["wl"],
+            d["abs"],
+            "-",
+            color=cor_da_paleta(idx, cfg_plot),
+            linewidth=max(1.2, lw * 1.1),
+            label=rotulo_serie_grupo(amostra, sub, idx, rotulos_custom),
+        )
+    ax.axvline(prim_d["wl_00"], color="#E60000", linestyle=":", linewidth=1.0)
+    ax.axvline(prim_d["wl_01"], color="#1F618D", linestyle=":", linewidth=1.0)
+    aplicar_titulo_se_houver(ax, titulo_custom, cfg_plot)
+    legenda_origin(ax, cfg_plot, loc="upper right")
+    fig.tight_layout()
+    return fig
+
+
+def get_batch_spec() -> Any:
+    """Especificação plug-and-play para processamento em lote de UV-Vis (Cary)."""
+    from core.lote import ParametroLote, SaidaLote, TecnicaLote  # noqa: PLC0415
+
+    return TecnicaLote(
+        id="uvvis",
+        rotulo="UV-Vis (Cary)",
+        tecnica_resultados=registro_central.TEC_UVVIS,
+        extensoes=(".csv", ".txt", ".dat", ".dsp"),
+        palavras_chave=("uv", "uvvis", "vis", "cary", "abs", "absorbancia"),
+        saidas=(
+            SaidaLote("espectro", "Espectro de absorção"),
+            SaidaLote("tauc", "Tauc plot (Eg)"),
+        ),
+        saidas_padrao=("espectro",),
+        parametros_padrao=dict(UV_PARAMETROS),
+        parsear=_uv_lote_parsear,
+        calcular=_uv_lote_calcular,
+        gerar_saida=_uv_lote_figura,
+        permite_replicas=True,
+        descricao="λ_max, A0-0/A0-1, W de Spano e Eg (Tauc). Arquivo multi-espectro gera '<amostra> · <espectro>'.",
+        gerar_figura_grupo=_uv_lote_figura_grupo,
+        parametros_schema=(
+            ParametroLote(
+                chave="wl_min",
+                rotulo="λ mínimo (nm)",
+                tipo="float",
+                padrao=350.0,
+                step=10.0,
+            ),
+            ParametroLote(
+                chave="wl_max",
+                rotulo="λ máximo (nm)",
+                tipo="float",
+                padrao=900.0,
+                step=10.0,
+            ),
+            ParametroLote(
+                chave="subtrair_offset",
+                rotulo="Zerar o espalhamento (offset em 780–880 nm)",
+                tipo="bool",
+                padrao=False,
+            ),
+            ParametroLote(
+                chave="wl_00",
+                rotulo="Posição A₀₋₀ (nm)",
+                tipo="float",
+                padrao=605.0,
+                step=1.0,
+            ),
+            ParametroLote(
+                chave="wl_01",
+                rotulo="Posição A₀₋₁ (nm)",
+                tipo="float",
+                padrao=555.0,
+                step=1.0,
+            ),
+            ParametroLote(
+                chave="ep_ev",
+                rotulo="Ep de Spano (eV)",
+                tipo="float",
+                padrao=0.18,
+                min_val=0.01,
+                step=0.01,
+                formato="%.3f",
+            ),
+            ParametroLote(
+                chave="leitura_a0",
+                rotulo="Leitura de A₀₋₀ e A₀₋₁",
+                tipo="select",
+                padrao="exato",
+                opcoes=("exato", "maximo_local"),
+                rotulos_opcoes={
+                    "exato": "Valor exato nos λ informados",
+                    "maximo_local": "Máximo local (±6 nm)",
+                },
+            ),
+            ParametroLote(
+                chave="transicao",
+                rotulo="Transição do Tauc plot",
+                tipo="select",
+                padrao="direta_permitida",
+                opcoes=tuple(UV_ROTULO_TRANSICAO.keys()),
+                rotulos_opcoes=UV_ROTULO_TRANSICAO,
+            ),
+            ParametroLote(
+                chave="modo_ajuste",
+                rotulo="Janela do ajuste linear",
+                tipo="select",
+                padrao="automatico",
+                opcoes=tuple(UV_ROTULO_AJUSTE.keys()),
+                rotulos_opcoes=UV_ROTULO_AJUSTE,
+            ),
+            ParametroLote(
+                chave="modo_base",
+                rotulo="Extrapolação do Eg",
+                tipo="select",
+                padrao="classico",
+                opcoes=tuple(UV_ROTULO_BASE.keys()),
+                rotulos_opcoes=UV_ROTULO_BASE,
+            ),
+            ParametroLote(
+                chave="usar_espessura",
+                rotulo="Informar a espessura do filme (α em cm⁻¹)",
+                tipo="bool",
+                padrao=False,
+            ),
+            ParametroLote(
+                chave="espessura_nm",
+                rotulo="Espessura (nm)",
+                tipo="float",
+                padrao=100.0,
+                min_val=1.0,
+                step=5.0,
+                visivel_se=("usar_espessura", True),
+            ),
+        ),
+        ordem=float(ORDER),
+    )
+
+
 def _normalizar_cor_hex(cor: Any, fallback: str = "#1f77b4") -> str:
     txt = str(cor or "").strip()
     if re.fullmatch(r"#[0-9a-fA-F]{6}", txt):

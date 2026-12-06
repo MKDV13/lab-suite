@@ -20,6 +20,7 @@ import pandas as pd
 import streamlit as st
 
 from core.parsers import (
+    OpcoesParser,
     exibir_diagnostico_leitura,
     extrair_solartron_eis,
     render_painel_override_parser,
@@ -32,6 +33,8 @@ from core.plotting import (
     formatar_eixo_freq_bode,
 )
 from core import resultados as registro_central
+from core.presets_export import cor_da_paleta, estilo_serie_cfg
+from core.ui import legenda_origin, nova_figura_origin
 
 TITLE = "Gráficos EIS (Bode & Nyquist)"
 ICON = "📈"
@@ -122,6 +125,193 @@ def _registrar_resultados_eis(lote: Dict[str, Tuple[Dict[str, float], Dict[str, 
     except Exception as exc:
         st.caption(f"⚠️ Registro central de resultados indisponível: {exc}")
         return 0
+
+
+# ==============================================================================
+# INTEGRAÇÃO COM PROCESSAMENTO EM LOTE (CAMADA 1 PURA — SEM CHAMADAS st.*)
+# ==============================================================================
+EIS_PARAMETROS: Dict[str, Any] = {"inverter_sinal_zim": None, "faixa_log_f": None}
+
+
+def _eis_lote_parsear(conteudo: bytes, nome: str, opcoes: OpcoesParser, params: Dict[str, Any]) -> Any:
+    del nome
+    return extrair_solartron_eis(conteudo, opcoes=opcoes, inverter_sinal_zim=params.get("inverter_sinal_zim"))
+
+
+def _eis_lote_janela(df: pd.DataFrame, faixa_log: Optional[Any]) -> pd.DataFrame:
+    if not faixa_log:
+        return df
+    lf = np.log10(df["Freq"])
+    return df[(lf >= float(faixa_log[0]) - 1e-6) & (lf <= float(faixa_log[1]) + 1e-6)].reset_index(drop=True)
+
+
+def _eis_lote_calcular_arquivo(arq: Any, params: Dict[str, Any]) -> List[Any]:
+    from core.lote import SubResultado  # noqa: PLC0415
+
+    df_c = _eis_lote_janela(arq.dados[0], params.get("faixa_log_f"))
+    if df_c.empty:
+        raise ValueError("Nenhum ponto de impedância dentro da janela de frequência escolhida.")
+    idx_pk = int(df_c["minus_Z_imag"].idxmax())
+    metricas = {
+        "Z_real_alta_freq": float(df_c["Z_real"].iloc[0]),
+        "Z_real_max": float(df_c["Z_real"].max()),
+        "minus_Z_imag_pico": float(df_c.loc[idx_pk, "minus_Z_imag"]),
+        "f_pico": float(df_c.loc[idx_pk, "Freq"]),
+    }
+    meta = {
+        "arquivo": arq.nome,
+        "f_min_Hz": float(df_c["Freq"].min()),
+        "f_max_Hz": float(df_c["Freq"].max()),
+        "n_pontos": int(len(df_c)),
+    }
+    return [SubResultado(metricas=metricas, unidades=dict(_UNIDADES_EIS), meta=meta, dados={"df": df_c})]
+
+
+def _eis_lote_calcular(grupo: List[Any], params: Dict[str, Any]) -> List[Any]:
+    from core.lote import por_arquivo_e_media  # noqa: PLC0415
+
+    return por_arquivo_e_media(grupo, lambda a: _eis_lote_calcular_arquivo(a, params))
+
+
+def _eis_lote_figura(sub: Any, id_saida: str, cfg_plot: dict) -> Any:
+    df = sub.dados["df"]
+    if id_saida == "nyquist":
+        fig, ax = nova_figura_origin(cfg_plot, "Z' (Ω)", "-Z'' (Ω)", labelpad=7)
+        fig.patch.set_facecolor("white")
+        ax.plot(df["Z_real"], df["minus_Z_imag"], "o-", color="#1F618D", markersize=4, linewidth=1.2, label="Dados")
+        ax.set_aspect("equal", adjustable="datalim")
+        legenda_origin(ax, cfg_plot, loc="best")
+        fig.tight_layout()
+        return fig
+    fig, (ax1, ax2) = plt.subplots(
+        2,
+        1,
+        figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.5)) * 1.2),
+        dpi=150,
+        sharex=True,
+    )
+    fig.patch.set_facecolor("white")
+    ax1.plot(df["Freq"], df["Z_mod"], "o-", color="#1F618D", markersize=3.5, linewidth=1.2)
+    ax2.plot(df["Freq"], -df["Phase_deg"], "s-", color="#E60000", markersize=3.5, linewidth=1.2)
+    ax1.set_yscale("log")
+    ax1.set_ylabel("|Z| (Ω)", fontsize=int(cfg_plot.get("font_labels", 12)))
+    ax2.set_ylabel("-Fase (°)", fontsize=int(cfg_plot.get("font_labels", 12)))
+    ax2.set_xlabel("Frequência (Hz)", fontsize=int(cfg_plot.get("font_labels", 12)))
+    aplicar_estilo_origin(ax1, cfg_plot, log_y=True)
+    aplicar_estilo_origin(ax2, cfg_plot)
+    formatar_eixo_freq_bode(ax2, bool(cfg_plot.get("usar_virgula", True)))
+    fig.tight_layout()
+    return fig
+
+
+def _eis_lote_figura_grupo(
+    series: List[Tuple[str, Any]],
+    id_saida: str,
+    cfg_plot: dict,
+    *,
+    rotulos_custom: Optional[Dict[str, str]] = None,
+    titulo_custom: Optional[str] = None,
+) -> Any:
+    from core.lote import MARCADORES_CONJUNTA, aplicar_titulo_se_houver, rotulo_serie_grupo  # noqa: PLC0415
+
+    lw, ms = estilo_serie_cfg(cfg_plot)
+    if id_saida == "nyquist":
+        fig, ax = nova_figura_origin(cfg_plot, "Z' (Ω)", "-Z'' (Ω)", labelpad=7)
+        fig.patch.set_facecolor("white")
+        for idx, (amostra, sub) in enumerate(series):
+            df = sub.dados["df"]
+            mk = MARCADORES_CONJUNTA[idx % len(MARCADORES_CONJUNTA)]
+            ax.plot(
+                df["Z_real"],
+                df["minus_Z_imag"],
+                f"{mk}-",
+                color=cor_da_paleta(idx, cfg_plot),
+                markersize=max(3.2, ms - 0.4),
+                linewidth=max(1.0, lw * 0.9),
+                label=rotulo_serie_grupo(amostra, sub, idx, rotulos_custom),
+                zorder=3,
+            )
+        ax.set_aspect("equal", adjustable="datalim")
+        aplicar_titulo_se_houver(ax, titulo_custom, cfg_plot)
+        legenda_origin(ax, cfg_plot, loc="best")
+        fig.tight_layout()
+        return fig
+
+    fig, (ax1, ax2) = plt.subplots(
+        2,
+        1,
+        figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.5)) * 1.2),
+        dpi=150,
+        sharex=True,
+    )
+    fig.patch.set_facecolor("white")
+    for idx, (amostra, sub) in enumerate(series):
+        df = sub.dados["df"]
+        cor = cor_da_paleta(idx, cfg_plot)
+        mk = MARCADORES_CONJUNTA[idx % len(MARCADORES_CONJUNTA)]
+        rot = rotulo_serie_grupo(amostra, sub, idx, rotulos_custom)
+        ax1.plot(df["Freq"], df["Z_mod"], f"{mk}-", color=cor, markersize=max(3.0, ms - 0.8), linewidth=max(1.0, lw * 0.85), label=rot)
+        ax2.plot(df["Freq"], -df["Phase_deg"], f"{mk}-", color=cor, markersize=max(3.0, ms - 0.8), linewidth=max(1.0, lw * 0.85), label=rot)
+    ax1.set_yscale("log")
+    ax1.set_ylabel("|Z| (Ω)", fontsize=int(cfg_plot.get("font_labels", 12)))
+    ax2.set_ylabel("-Fase (°)", fontsize=int(cfg_plot.get("font_labels", 12)))
+    ax2.set_xlabel("Frequência (Hz)", fontsize=int(cfg_plot.get("font_labels", 12)))
+    aplicar_estilo_origin(ax1, cfg_plot, log_y=True)
+    aplicar_estilo_origin(ax2, cfg_plot)
+    formatar_eixo_freq_bode(ax2, bool(cfg_plot.get("usar_virgula", True)))
+    aplicar_titulo_se_houver(ax1, titulo_custom, cfg_plot)
+    legenda_origin(ax1, cfg_plot, loc="best")
+    fig.tight_layout()
+    return fig
+
+
+def get_batch_spec() -> Any:
+    """Especificação plug-and-play para processamento em lote de EIS (Solartron)."""
+    from core.lote import ParametroLote, SaidaLote, TecnicaLote  # noqa: PLC0415
+
+    return TecnicaLote(
+        id="eis",
+        rotulo="EIS (Solartron)",
+        tecnica_resultados=registro_central.TEC_EIS,
+        extensoes=(".z", ".dat", ".txt", ".csv"),
+        palavras_chave=("eis", "solartron", "zplot", "impedancia", "nyquist"),
+        saidas=(
+            SaidaLote("nyquist", "Diagrama de Nyquist"),
+            SaidaLote("bode", "Diagrama de Bode"),
+        ),
+        saidas_padrao=("nyquist",),
+        parametros_padrao=dict(EIS_PARAMETROS),
+        parsear=_eis_lote_parsear,
+        calcular=_eis_lote_calcular,
+        gerar_saida=_eis_lote_figura,
+        permite_replicas=True,
+        descricao="Resumo espectral (Z' alta f, Z' máx., -Z'' pico, f_pico); réplicas pela média.",
+        gerar_figura_grupo=_eis_lote_figura_grupo,
+        parametros_schema=(
+            ParametroLote(
+                chave="inverter_sinal_zim",
+                rotulo="Convenção do sinal de Z''",
+                tipo="select",
+                padrao=None,
+                opcoes=(None, True, False),
+                rotulos_opcoes={
+                    None: "Automático (detectar pelo sinal predominante de Z'')",
+                    True: "Forçar inversão (-Z'')",
+                    False: "Manter sinal original",
+                },
+            ),
+            ParametroLote(
+                chave="faixa_log_f",
+                rotulo="faixa de frequência (log₁₀ f)",
+                tipo="range_optional",
+                padrao=None,
+                min_val=-1.0,
+                max_val=6.0,
+                step=0.25,
+            ),
+        ),
+        ordem=float(ORDER),
+    )
 
 
 def render(cfg_plot: dict) -> None:

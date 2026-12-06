@@ -739,5 +739,112 @@ class TestAuditoriaCasosDeBordaERegressao:
         assert imp._identificador_unico_espectro(e14, 0) == id_a
 
 
+class TestIntegracaoLoteImpedanciaSolartron:
+    def test_get_batch_spec_e_hot_reload_core_lote(self):
+        import importlib
+        from core import lote as L
+
+        spec = imp.get_batch_spec()
+        assert spec.id == "impedancia_solartron"
+        assert spec.tecnica_resultados == imp.TEC_IMPEDANCIA
+        assert len(spec.saidas) == 5
+        assert len(spec.parametros_schema) >= 10
+
+        for nome_mod in list(sys.modules):
+            if nome_mod == "core.lote" or nome_mod.startswith("core.lote."):
+                sys.modules.pop(nome_mod, None)
+        lote_novo = importlib.import_module("core.lote")
+        try:
+            spec_novo = imp.get_batch_spec()
+            norm = lote_novo.normalizar_spec_lote(spec_novo)
+            assert isinstance(norm, lote_novo.TecnicaLote)
+            assert norm.id == "impedancia_solartron"
+        finally:
+            globals().pop("L", None)
+
+    def test_lote_completo_replicas_geometria_figuras_e_registro(self):
+        from core import lote as L
+        from core import lote_tecnicas as LT
+        from core import resultados as R
+
+        R.limpar(tecnica=imp.TEC_IMPEDANCIA)
+        try:
+            tecnicas = LT.construir_tecnicas()
+            assert "impedancia_solartron" in tecnicas
+            assert L.sugerir_tecnica("S1_capacitancia.csv", tecnicas) == "impedancia_solartron"
+            assert L.sugerir_tecnica("S1_smart.csv", tecnicas) == "impedancia_solartron"
+            assert L.sugerir_tecnica("S1_eis.z", tecnicas) == "eis"
+
+            freqs_a = np.logspace(5, -1, 37)
+            freqs_b = np.logspace(5, -1, 37)
+            arquivos = {
+                "S1_rep1_capacitancia.csv": _simular_randles_bytes(r_s=80.0, r_1=1200.0, c_1=1.5e-6, freqs=freqs_a),
+                "S1_rep2_capacitancia.csv": _simular_randles_bytes(r_s=90.0, r_1=1400.0, c_1=1.5e-6, freqs=freqs_b),
+                "S2_capacitancia.csv": _simular_randles_bytes(r_s=150.0, r_1=2500.0, c_1=8e-7, freqs=freqs_a),
+                "corrompido_capacitancia.csv": b"coluna_invalida\nsem_numeros\n",
+            }
+            linhas = [
+                L.LinhaPlano(arquivo="S1_rep1_capacitancia.csv", hash="h1", amostra="S1", tecnica="impedancia_solartron", grupo_grafico=1),
+                L.LinhaPlano(arquivo="S1_rep2_capacitancia.csv", hash="h2", amostra="S1", tecnica="impedancia_solartron", grupo_grafico=1),
+                L.LinhaPlano(arquivo="S2_capacitancia.csv", hash="h3", amostra="S2", tecnica="impedancia_solartron", grupo_grafico=1),
+                L.LinhaPlano(arquivo="corrompido_capacitancia.csv", hash="h4", amostra="S_ERR", tecnica="impedancia_solartron"),
+            ]
+            params_imp = {
+                **imp.IMPEDANCIA_LOTE_PARAMETROS,
+                "usar_area": True,
+                "area_cm2": 0.5,
+                "usar_espessura": True,
+                "espessura_nm": 120.0,
+                "faixa_log_f": [-0.5, 4.5],
+            }
+            res = L.processar_lote(
+                linhas,
+                tecnicas,
+                lambda l: arquivos[l.arquivo],
+                parametros={"impedancia_solartron": params_imp},
+            )
+            totais = res.totais(linhas)
+            assert totais["arquivos_ok"] == 3
+            assert totais["arquivos_erro"] == 1
+            assert linhas[3].status == L.ERRO
+
+            reg_s1 = R.obter("S1", imp.TEC_IMPEDANCIA)
+            reg_s2 = R.obter("S2", imp.TEC_IMPEDANCIA)
+            assert reg_s1 is not None and reg_s2 is not None
+            assert reg_s1.origem == L.ORIGEM_LOTE
+            assert reg_s1.meta["n_replicas"] == 2
+            assert "C_esp_BF_F_cm2" in reg_s1.metricas
+            assert "C_esp_AF_F_cm2" in reg_s1.metricas
+            assert "eps_real_MF" in reg_s1.metricas
+
+            tec = tecnicas["impedancia_solartron"]
+            cfg = _cfg_teste()
+            subs_s1 = L.calcular_grupo(linhas[:2], tec, lambda l: arquivos[l.arquivo], params_imp)
+            subs_s2 = L.calcular_grupo([linhas[2]], tec, lambda l: arquivos[l.arquivo], params_imp)
+            assert len(subs_s1) == 1 and len(subs_s2) == 1
+
+            for sid in ("nyquist_imp", "bode_mod_fase_imp", "bode_re_im_imp", "capacitancia_imp", "admitancia_imp"):
+                fig_ind = tec.gerar_saida(subs_s1[0], sid, cfg)
+                assert fig_ind is not None
+                assert tuple(fig_ind.patch.get_facecolor()) == pytest.approx((1.0, 1.0, 1.0, 1.0))
+                plt.close(fig_ind)
+
+                fig_grp = L.gerar_figura_grupo_tecnica(
+                    tec,
+                    [("S1", subs_s1[0]), ("S2", subs_s2[0])],
+                    sid,
+                    cfg,
+                    rotulos_custom={"S1": "Filme P3HT"},
+                    titulo_custom=f"Comparativo {sid}",
+                )
+                assert fig_grp is not None
+                assert tuple(fig_grp.patch.get_facecolor()) == pytest.approx((1.0, 1.0, 1.0, 1.0))
+                plt.close(fig_grp)
+
+            assert len(plt.get_fignums()) == 0
+        finally:
+            R.limpar(tecnica=imp.TEC_IMPEDANCIA)
+
+
 
 

@@ -38,6 +38,7 @@ from core.addon_utils import (
     exportar_resultados_zip,
     extrair_metadados_nome,
     ler_arquivos_flexiveis_ui,
+    ler_tabela_flexivel,
     namespace_estado,
     render_botao_exportacao_zip,
     seletor_preset_ui,
@@ -154,7 +155,81 @@ def plotar_curvas_template(
         titulo=titulo,
         legenda_loc="best",
     )
+    fig.patch.set_facecolor("white")
     return fig
+
+
+# ------------------------------------------------------------------------------
+# CONTRATO OPCIONAL DE PROCESSAMENTO EM LOTE (`get_batch_spec()`)
+# ------------------------------------------------------------------------------
+# Implemente `get_batch_spec()` somente quando o add-on precisar rodar em lote no
+# `addon_lote_amostras.py`. Tudo abaixo é 100% Camada 1 (zero chamadas `st.*`).
+# Faça imports de `core.lote` DENTRO das funções para sobreviver ao hot-reload.
+def _template_lote_parsear(conteudo: bytes, nome: str, opcoes: object, params: Dict[str, object]) -> TabelaCarregada:
+    del params
+    return ler_tabela_flexivel(conteudo, nome_arquivo=nome, opcoes=opcoes, min_linhas=3, min_colunas_numericas=2)
+
+
+def _template_lote_calcular(grupo: List[object], params: Dict[str, object]) -> List[object]:
+    from core.lote import SubResultado, por_arquivo_e_media  # noqa: PLC0415
+
+    fator = float(params.get("fator", 1.0))
+
+    def _um(arq: object) -> SubResultado:
+        tab: TabelaCarregada = arq.dados  # type: ignore[attr-defined]
+        col_x, col_y = tab.colunas_numericas[0], tab.colunas_numericas[1]
+        metricas = analisar_curva_generica(tab.df, col_x, col_y)
+        metricas["y_max"] = float(metricas["y_max"]) * fator
+        return SubResultado(
+            metricas=metricas,
+            unidades={},
+            meta={"arquivo": arq.nome},  # type: ignore[attr-defined]
+            dados={"df": tab.df, "col_x": col_x, "col_y": col_y},
+        )
+
+    return por_arquivo_e_media(grupo, _um)  # type: ignore[arg-type]
+
+
+def _template_lote_figura(sub: object, id_saida: str, cfg_plot: dict) -> Figure:
+    del id_saida
+    d = sub.dados  # type: ignore[attr-defined]
+    return plotar_curvas_template(
+        [("Amostra", d["df"], d["col_x"], d["col_y"])],
+        cfg_plot,
+        xlabel=d["col_x"],
+        ylabel=d["col_y"],
+    )
+
+
+def get_batch_spec() -> object:
+    """
+    Hook opcional descoberto automaticamente por `core/lote.py` e `addon_lote_amostras.py`.
+    Ganchos adicionais opcionais em `TecnicaLote`:
+      - `parametros_schema`: tupla de `ParametroLote` declarativos ("bool", "int", "float", "select", "text", "range_optional")
+      - `gerar_figura_grupo`: gráfico conjunto para amostras com o mesmo `grupo_grafico`
+      - `preparar_subs_exibicao`: pré-processamento por amostra antes de gerar figuras na UI
+      - `exportar_zip_extra` + `substitui_zip_figuras_padrao`: exportação customizada para o `.zip` do lote
+      - `render_parametros`: UI customizada apenas quando `parametros_schema` não bastar
+    """
+    from core.lote import ParametroLote, SaidaLote, TecnicaLote  # noqa: PLC0415
+
+    return TecnicaLote(
+        id="template_demo",
+        rotulo="Template Modular (Demo)",
+        tecnica_resultados="Template-Demo",
+        extensoes=(".csv", ".txt", ".tsv", ".dat"),
+        palavras_chave=("template_demo",),
+        saidas=(SaidaLote("curva", "Curva Y × X"),),
+        saidas_padrao=("curva",),
+        parametros_padrao={"fator": 1.0},
+        parsear=_template_lote_parsear,  # type: ignore[arg-type]
+        calcular=_template_lote_calcular,  # type: ignore[arg-type]
+        gerar_saida=_template_lote_figura,  # type: ignore[arg-type]
+        parametros_schema=(
+            ParametroLote("fator", "Fator de escala", "float", 1.0, min_val=0.01, step=0.1),
+        ),
+        ordem=float(ORDER),
+    )
 
 
 # ==============================================================================

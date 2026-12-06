@@ -29,6 +29,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
+import numpy as np
 import pandas as pd
 
 from core import resultados as registro_central
@@ -68,6 +69,7 @@ NIVEL_AVISO = "aviso"
 CHAVE_MODULOS_ATIVOS = "_suite_modulos_ativos"
 TIPOS_PARAMETRO_LOTE = ("bool", "int", "float", "select", "text", "range_optional")
 _RE_ID_TECNICA = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+MARCADORES_CONJUNTA = ("o", "s", "^", "D", "v", "P", "X", "<", ">")
 
 
 # ==============================================================================
@@ -506,6 +508,113 @@ def assinatura_tecnicas(tecnicas: Tecnicas) -> str:
     return hashlib.sha1(
         "|".join(f"{tid}:{tec.rotulo}" for tid, tec in sorted(tecnicas.items())).encode("utf-8")
     ).hexdigest()[:8]
+
+
+def rotulo_serie_grupo(
+    amostra: str,
+    sub: SubResultado,
+    idx: int = 0,
+    rotulos_custom: Optional[Dict[str, str]] = None,
+) -> str:
+    """Resolve o rótulo de legenda de uma série em gráficos conjuntos de lote."""
+    base = str(amostra or "").strip() or f"Item {idx + 1}"
+    chave_composta = f"{base} · {sub.sufixo}" if sub.sufixo else base
+    if rotulos_custom:
+        if chave_composta in rotulos_custom and str(rotulos_custom[chave_composta]).strip():
+            return str(rotulos_custom[chave_composta]).strip()
+        if base in rotulos_custom and str(rotulos_custom[base]).strip():
+            custom_base = str(rotulos_custom[base]).strip()
+            return f"{custom_base} · {sub.sufixo}" if sub.sufixo else custom_base
+    return chave_composta
+
+
+def aplicar_titulo_se_houver(ax: Any, titulo_custom: Optional[str], cfg_plot: Mapping[str, Any]) -> None:
+    """Aplica título ao eixo quando informado pelo usuário em gráficos conjuntos."""
+    if titulo_custom and str(titulo_custom).strip():
+        ax.set_title(str(titulo_custom).strip(), fontsize=int(cfg_plot.get("font_labels", 12)), pad=8)
+
+
+def media_de_subresultados(
+    por_arquivo: Sequence[Sequence[SubResultado]],
+    avisos_extras: Sequence[str] = (),
+) -> List[SubResultado]:
+    """
+    Consolida réplicas (um conjunto de SubResultado por arquivo, agrupado por sufixo):
+    média das métricas numéricas finitas, valor do 1º arquivo para métricas não numéricas,
+    desvio-padrão em `meta['desvio_padrao']`, `n_replicas` em `meta` e réplicas brutas em `dados['replicas']`.
+    """
+    if not por_arquivo:
+        return []
+    if len(por_arquivo) == 1:
+        unicos = list(por_arquivo[0])
+        if avisos_extras and unicos:
+            unicos[0].avisos = list(unicos[0].avisos) + list(avisos_extras)
+        return unicos
+
+    sufixos: List[str] = []
+    for subs in por_arquivo:
+        for s in subs:
+            if s.sufixo not in sufixos:
+                sufixos.append(s.sufixo)
+
+    consolidados: List[SubResultado] = []
+    for suf_idx, suf in enumerate(sufixos):
+        itens = [s for subs in por_arquivo for s in subs if s.sufixo == suf]
+        if not itens:
+            continue
+        base = itens[0]
+        metricas: Dict[str, Any] = {}
+        desvios: Dict[str, float] = {}
+        for nome in base.metricas:
+            valores = [i.metricas.get(nome) for i in itens]
+            numericos = [
+                float(v)
+                for v in valores
+                if isinstance(v, (int, float, np.number)) and not isinstance(v, bool)
+            ]
+            if numericos and len(numericos) == len([v for v in valores if v is not None]):
+                finitos = np.array([v for v in numericos if np.isfinite(v)], dtype=float)
+                metricas[nome] = float(np.mean(finitos)) if len(finitos) else float("nan")
+                desvios[nome] = float(np.std(finitos, ddof=1)) if len(finitos) > 1 else float("nan")
+            else:
+                metricas[nome] = base.metricas[nome]
+
+        meta = dict(base.meta)
+        meta.update(
+            {
+                "n_replicas": len(itens),
+                "desvio_padrao": desvios,
+                "arquivos": [str(i.meta.get("arquivo", "")) for i in itens if i.meta.get("arquivo")],
+            }
+        )
+        dados = dict(base.dados)
+        dados["replicas"] = [dict(i.dados) for i in itens]
+        avisos = [a for i in itens for a in i.avisos]
+        if suf_idx == 0 and avisos_extras:
+            avisos.extend(avisos_extras)
+        consolidados.append(
+            SubResultado(
+                sufixo=suf,
+                metricas=metricas,
+                unidades=dict(base.unidades),
+                meta=meta,
+                dados=dados,
+                avisos=avisos,
+            )
+        )
+    return consolidados
+
+
+def por_arquivo_e_media(
+    grupo: Sequence[ArquivoParseado],
+    calcular_um: Callable[[ArquivoParseado], Any],
+) -> List[SubResultado]:
+    """Calcula cada arquivo isoladamente e consolida as réplicas pela média."""
+    por_arquivo: List[List[SubResultado]] = []
+    for arq in grupo:
+        res = calcular_um(arq)
+        por_arquivo.append(list(res) if isinstance(res, (list, tuple)) else [res])
+    return media_de_subresultados(por_arquivo)
 
 
 # ==============================================================================

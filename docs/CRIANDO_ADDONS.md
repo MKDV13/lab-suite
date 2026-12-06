@@ -79,11 +79,40 @@ Passe `aliases_colunas=ALIASES_OFET, colunas_obrigatorias=("Vg", "Id")` em `ler_
 
 ## 4. Integração Opcional ao Processamento em Lote (`addon_lote_amostras`)
 
-Se a sua técnica também precisar rodar em lote sobre dezenas de amostras:
+A integração com o **Processamento em Lote** é **plug-and-play**: não edite `core/lote.py`, `core/lote_tecnicas.py` nem `addons/addon_lote_amostras.py`. Basta expor a função opcional `get_batch_spec()` no seu add-on (tanto em `addons/` quanto em `community_addons/`):
 
-1. Defina uma constante de técnica em `core/resultados.py` (ex.: `TEC_OFET = "OFET"`).
-2. Registre o adaptador (`TecnicaLote`) em `construir_tecnicas()` e `FIGURAS_GRUPO_POR_TECNICA` dentro de `core/lote_tecnicas.py`.
-3. Adicione a função `_widgets_<tecnica>(tid)` em `WIDGETS_TECNICA` dentro de `addons/addon_lote_amostras.py`.
+1. Mantenha todas as funções de parsing, cálculo e plotagem de lote na **Camada 1 pura** (**zero `st.*`**) e importe `TecnicaLote`, `SaidaLote`, `ParametroLote` e `SubResultado` de `core.lote` **dentro** das funções (`get_batch_spec()`, `calcular`) para sobreviver ao hot-reload do `app.py`.
+2. Defina parâmetros configuráveis de forma declarativa via `parametros_schema` usando `ParametroLote` (`"bool"`, `"int"`, `"float"`, `"select"`, `"text"`, `"range_optional"`, com suporte a `visivel_se`).
+3. Use os ganchos opcionais conforme a necessidade da técnica:
+   - `gerar_saida(sub, id_saida, cfg_plot)` e `gerar_figura_grupo(series, id_saida, cfg_plot, rotulos_custom=..., titulo_custom=...)` (garantindo fundo branco `fig.patch.set_facecolor("white")`).
+   - `preparar_subs_exibicao(amostra, subs, ids_saida)` para deduplicar/ajustar sub-resultados antes de gerar figuras na UI.
+   - `exportar_zip_extra(pacote, itens_subs, cfg_plot, params)` (opcionalmente com `substitui_zip_figuras_padrao=True`) para gerar tabelas/figuras extras no `.zip` consolidado do lote.
+   - `render_parametros(tid, atuais, chave_fn)` apenas se `parametros_schema` não atender à UI.
+
+```python
+def get_batch_spec():
+    from core.lote import ParametroLote, SaidaLote, TecnicaLote
+
+    return TecnicaLote(
+        id="ofet",
+        rotulo="Transistores (OFET)",
+        tecnica_resultados="OFET",
+        extensoes=(".csv", ".txt", ".dat"),
+        palavras_chave=("ofet", "transfer", "vg"),
+        saidas=(SaidaLote("transfer", "Curva de Transferência"),),
+        saidas_padrao=("transfer",),
+        parametros_padrao={"fator": 1.0},
+        parsear=_ofet_parsear,
+        calcular=_ofet_calcular,
+        gerar_saida=_ofet_figura,
+        parametros_schema=(
+            ParametroLote("fator", "Fator de escala", "float", 1.0, min_val=0.01),
+        ),
+        ordem=float(ORDER),
+    )
+```
+
+Consulte [`addons/_template_addon.py`](../addons/_template_addon.py) para um exemplo completo pronto para copiar.
 
 ---
 

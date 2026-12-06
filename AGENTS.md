@@ -12,9 +12,9 @@ Este arquivo define as regras inegociáveis para criar ou manter módulos na pla
   - `core/presets_export.py`: presets visuais, paletas (incluindo Okabe-Ito e Paul Tol para daltonismo) e `PacoteExportacaoZip` / `empacotar_zip_em_memoria`.
   - `core/ui.py` & `core/plotting.py`: componentes visuais (`painel_entrada`, `cabecalho_secao`, `linha_metricas`, `sessao_resultados`, `aplicar_estilo_origin`, `legenda_origin`, `botao_download_csv`, `botao_download_figura`, `fmt_num`, `fmt_cientifico`).
   - `core/parsers.py`: detector multi-dialeto de tabelas científicas (`ler_arquivo_cientifico`, `OpcoesParser`).
-  - `core/resultados.py`, `core/lote.py`, `core/lote_tecnicas.py`: registro consolidado entre abas (`addon_relatorio_consolidado.py`) e processamento em lote (`addon_lote_amostras.py`).
+  - `core/resultados.py`, `core/lote.py`, `core/lote_tecnicas.py`: registro consolidado entre abas (`addon_relatorio_consolidado.py`) e processamento em lote (`addon_lote_amostras.py`). O motor de lote descobre as técnicas dinamicamente via `get_batch_spec()` nos add-ons ativos (`core/lote_tecnicas.py` atua apenas como fachada fina de descoberta em `addons/` e retrocompatibilidade).
   - `core/eis_core.py`, `core/iv_core.py`: núcleos quantitativos puros (EIS e I×V DC universal).
-- `addons/`: módulos ativos carregados como abas sem numeração no nome do arquivo (`addon_iv_dc.py`, `addon_it_transiente.py`, `addon_eis_solartron.py`, `addon_zview_preditor.py`, `addon_uvvis.py`, `addon_eis_quantitativo.py` com `ORDER` `10`..`60`; `addon_lote_amostras.py` com `ORDER = 980`; `addon_relatorio_consolidado.py` com `ORDER = 990`) e template oficial `addons/_template_addon.py`.
+- `addons/`: módulos ativos carregados como abas sem numeração no nome do arquivo (`addon_iv_dc.py`, `addon_it_transiente.py`, `addon_eis_solartron.py`, `addon_zview_preditor.py`, `addon_uvvis.py`, `addon_eis_quantitativo.py`, `addon_impedancia_solartron.py` com `ORDER` `10`..`80`; `addon_lote_amostras.py` com `ORDER = 980`; `addon_relatorio_consolidado.py` com `ORDER = 990`) e template oficial `addons/_template_addon.py`.
   - **Regra de nomenclatura:** novos módulos **não devem** usar numeração fixa no nome do arquivo (use apenas nome descritivo em `snake_case`, sem `_` inicial, ex.: `addon_ofet_transistores.py`), controlando a posição da aba exclusivamente por `ORDER` (faixa livre `70`–`970`).
 - `community_addons/`: biblioteca opcional de add-ons da comunidade (`community_addons/README.md`). **Não** é carregada automaticamente pelo `app.py` (o usuário instala sob demanda copiando para `addons/` ou pela barra lateral), mas é validada automaticamente por `tests/test_addon_contract.py`.
 - `tests/`: suíte `pytest` (`tests/test_addon_contract.py`, `tests/test_addon_utils.py`, `tests/test_presets_export.py`, `tests/test_eis_core.py`, `tests/test_iv_core.py`, `tests/test_parsers.py`).
@@ -33,6 +33,15 @@ Todo módulo em `addons/addon_<tecnica>.py` ou `community_addons/addon_<tecnica>
 4. `def render(cfg_plot: dict) -> None:` aceitando ao menos 1 parâmetro posicional (`cfg_plot`).
 
 **Ponto de partida obrigatório:** copie e adapte [`addons/_template_addon.py`](addons/_template_addon.py). Não invente uma estrutura paralela do zero.
+
+### Contrato Opcional de Integração em Lote (`get_batch_spec()`)
+
+Para que um add-on (oficial em `addons/` ou comunitário ativo em `community_addons/`) participe do **Processamento em Lote** sem alterar `core/`, exponha no nível de módulo a função `get_batch_spec() -> TecnicaLote` (Camada 1 pura, **sem chamadas `st.*`**):
+
+- **Imports lazy para sobreviver ao hot-reload:** importe `TecnicaLote`, `SaidaLote`, `ParametroLote`, `SubResultado` e helpers (`por_arquivo_e_media`, `rotulo_serie_grupo`, `aplicar_titulo_se_houver`, `MARCADORES_CONJUNTA`) de `core.lote` **dentro** de `get_batch_spec()` e de `calcular`/`gerar_figura_grupo`, nunca no topo do arquivo.
+- **Campos obrigatórios de `TecnicaLote`:** `id` (`^[a-z0-9][a-z0-9_-]*$`), `rotulo`, `tecnica_resultados`, `extensoes`, `palavras_chave`, `saidas` (`SaidaLote`), `saidas_padrao`, `parametros_padrao`, `parsear(conteudo, nome, opcoes_parser, params)` e `calcular(grupo, params) -> List[SubResultado]`.
+- **Parâmetros declarativos (`parametros_schema`):** tupla de `ParametroLote` nos tipos `"bool"`, `"int"`, `"float"`, `"select"`, `"text"` e `"range_optional"` (com suporte a `visivel_se=(chave_controladora, valor)` declarando o controlador antes dos dependentes). Evite `render_parametros` salvo necessidade real de UI condicional complexa.
+- **Ganchos opcionais:** `gerar_saida`, `gerar_figura_grupo`, `preparar_subs_exibicao`, `exportar_zip_extra` e `substitui_zip_figuras_padrao`. Mantenha fundo branco (`fig.patch.set_facecolor("white")`) nas figuras geradas em lote.
 
 ---
 

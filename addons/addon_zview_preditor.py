@@ -29,6 +29,7 @@ except ImportError:
 
 from core import resultados as registro_central
 from core.parsers import (
+    OpcoesParser,
     extrair_solartron_eis,
     render_painel_override_parser,
 )
@@ -40,13 +41,16 @@ from core.plotting import (
     fmt_num,
     formatar_eixo_freq_bode,
 )
+from core.presets_export import cor_da_paleta, estilo_serie_cfg
 from core.ui import (
     ColetorResultados,
     EntradaArquivos,
     cabecalho_secao,
+    legenda_origin,
     ler_arquivos,
     msg_aviso,
     msg_sem_dados,
+    nova_figura_origin,
     sessao_resultados,
     uploader_arquivos,
 )
@@ -1050,14 +1054,12 @@ def _amostra_da_chave_aba3(chave: str) -> str:
     return chave
 
 
-def _registrar_resultado_zview(
-    coletor: ColetorResultados,
-    amostra: str,
+def _montar_payload_registro_zview(
     ranking: List[ResultadoCircuito],
     diag_info: Dict[str, Any],
     meta_extra: Dict[str, Any],
-) -> None:
-    """Registra o modelo RECOMENDADO (1º do ranking): qualidade do ajuste, parâmetros ZView, derivados e diagnóstico."""
+) -> Tuple[Dict[str, Any], Dict[str, str], Dict[str, Any]]:
+    """Monta métricas escalares, unidades e metadados do modelo recomendado para registro/lote."""
     melhor = ranking[0]
     metricas: Dict[str, Any] = {
         "modelo": melhor.codigo_zview,
@@ -1084,7 +1086,194 @@ def _registrar_resultado_zview(
     meta = dict(meta_extra)
     meta["ranking_top3"] = [m.codigo_zview for m in ranking[:3]]
     meta["incertezas_pct"] = {k: float(v) for k, v in melhor.param_erros_pct.items()}
-    coletor.adicionar(amostra, metricas, unidades={k: v for k, v in unidades.items() if v}, meta=meta)
+    return metricas, {k: v for k, v in unidades.items() if v}, meta
+
+
+def _registrar_resultado_zview(
+    coletor: ColetorResultados,
+    amostra: str,
+    ranking: List[ResultadoCircuito],
+    diag_info: Dict[str, Any],
+    meta_extra: Dict[str, Any],
+) -> None:
+    """Registra o modelo RECOMENDADO (1º do ranking): qualidade do ajuste, parâmetros ZView, derivados e diagnóstico."""
+    metricas, unidades, meta = _montar_payload_registro_zview(ranking, diag_info, meta_extra)
+    coletor.adicionar(amostra, metricas, unidades=unidades, meta=meta)
+
+
+# ==============================================================================
+# INTEGRAÇÃO COM PROCESSAMENTO EM LOTE (CAMADA 1 PURA — SEM CHAMADAS st.*)
+# ==============================================================================
+ZV_PESOS = ("Modulus (Padrão ZView)", "Proporcional à Escala Máxima")
+ZV_INDUTORES = (
+    "Automático (Se Z'' > 0 em alta f)",
+    "Forçar inclusão de L1 em série",
+    "Sem indutor L1 (Apenas R/C/CPE/W)",
+)
+ZV_PARAMETROS: Dict[str, Any] = {
+    "faixa_log_f": None,
+    "modo_peso": ZV_PESOS[0],
+    "modo_indutor": ZV_INDUTORES[0],
+}
+
+
+def _zv_lote_parsear(conteudo: bytes, nome: str, opcoes: OpcoesParser, params: Dict[str, Any]) -> Any:
+    del nome, params
+    return extrair_solartron_eis(conteudo, opcoes=opcoes)
+
+
+def _zv_lote_calcular(grupo: List[Any], params: Dict[str, Any]) -> List[Any]:
+    from core.lote import SubResultado  # noqa: PLC0415
+
+    if not SCIPY_AVAILABLE:
+        raise RuntimeError("A biblioteca scipy não está instalada (pip install scipy): ZView indisponível.")
+
+    arq = grupo[0]
+    df_alvo = arq.dados[0]
+    faixa = params.get("faixa_log_f")
+    if faixa:
+        faixa_log = (float(faixa[0]), float(faixa[1]))
+    else:
+        faixa_log = (
+            float(np.floor(np.log10(df_alvo["Freq"].min()) * 10.0) / 10.0),
+            float(np.ceil(np.log10(df_alvo["Freq"].max()) * 10.0) / 10.0),
+        )
+    lf = np.log10(df_alvo["Freq"])
+    df_fit = df_alvo[(lf >= faixa_log[0] - 1e-6) & (lf <= faixa_log[1] + 1e-6)].reset_index(drop=True)
+    if len(df_fit) < 8:
+        raise ValueError("A janela de frequência tem menos de 8 pontos experimentais.")
+
+    modo_peso = str(params.get("modo_peso", ZV_PESOS[0]))
+    modo_indutor = str(params.get("modo_indutor", ZV_INDUTORES[0]))
+    ranking_raw, diag_info = executar_predicao_cnls_cached(
+        tuple(float(x) for x in df_fit["Freq"].values),
+        tuple(float(x) for x in df_fit["Z_real"].values),
+        tuple(float(x) for x in df_fit["Z_imag"].values),
+        modo_peso=modo_peso,
+        modo_indutor=modo_indutor,
+    )
+    ranking = [ResultadoCircuito(**d) for d in ranking_raw]
+    if not ranking:
+        raise ValueError("Não foi possível convergir nenhum modelo sobre os dados fornecidos.")
+
+    metricas, unidades, meta = _montar_payload_registro_zview(
+        ranking,
+        diag_info,
+        {
+            "arquivo": arq.nome,
+            "janela_log_f": [faixa_log[0], faixa_log[1]],
+            "n_pontos": int(len(df_fit)),
+            "ponderacao": modo_peso,
+            "indutor": modo_indutor,
+        },
+    )
+    return [SubResultado(metricas=metricas, unidades=unidades, meta=meta, dados={"df": df_fit, "melhor": ranking[0]})]
+
+
+def _zv_lote_figura(sub: Any, id_saida: str, cfg_plot: dict) -> Any:
+    melhor = sub.dados["melhor"]
+    if id_saida == "esquema":
+        fig = desenhar_esquema_zview(melhor, bool(cfg_plot.get("usar_virgula", True)))
+        fig.patch.set_facecolor("white")
+        return fig
+    df = sub.dados["df"]
+    fig, ax = nova_figura_origin(cfg_plot, "Z' (Ω)", "-Z'' (Ω)", labelpad=7)
+    fig.patch.set_facecolor("white")
+    ax.plot(df["Z_real"], df["minus_Z_imag"], "o", color="#000000", markersize=4, label="Dados")
+    ax.plot(melhor.z_calc_real, -melhor.z_calc_imag, "-", color="#E60000", linewidth=1.6, label=f"Modelo: {melhor.codigo_zview}")
+    ax.set_aspect("equal", adjustable="datalim")
+    legenda_origin(ax, cfg_plot, loc="best")
+    fig.tight_layout()
+    return fig
+
+
+def _zv_lote_figura_grupo(
+    series: List[Tuple[str, Any]],
+    id_saida: str,
+    cfg_plot: dict,
+    *,
+    rotulos_custom: Optional[Dict[str, str]] = None,
+    titulo_custom: Optional[str] = None,
+) -> Any:
+    if id_saida == "esquema":
+        return _zv_lote_figura(series[0][1], id_saida, cfg_plot)
+    from core.lote import MARCADORES_CONJUNTA, aplicar_titulo_se_houver, rotulo_serie_grupo  # noqa: PLC0415
+
+    lw, ms = estilo_serie_cfg(cfg_plot)
+    fig, ax = nova_figura_origin(cfg_plot, "Z' (Ω)", "-Z'' (Ω)", labelpad=7)
+    fig.patch.set_facecolor("white")
+    for idx, (amostra, sub) in enumerate(series):
+        df = sub.dados["df"]
+        melhor = sub.dados["melhor"]
+        cor = cor_da_paleta(idx, cfg_plot)
+        mk = MARCADORES_CONJUNTA[idx % len(MARCADORES_CONJUNTA)]
+        rot = rotulo_serie_grupo(amostra, sub, idx, rotulos_custom)
+        ax.plot(
+            df["Z_real"],
+            df["minus_Z_imag"],
+            mk,
+            color=cor,
+            markersize=max(3.2, ms - 0.4),
+            label=f"{rot} ({melhor.codigo_zview})",
+            zorder=3,
+        )
+        ax.plot(melhor.z_calc_real, -melhor.z_calc_imag, "-", color=cor, linewidth=max(1.1, lw), zorder=4)
+    ax.set_aspect("equal", adjustable="datalim")
+    aplicar_titulo_se_houver(ax, titulo_custom, cfg_plot)
+    legenda_origin(ax, cfg_plot, loc="best")
+    fig.tight_layout()
+    return fig
+
+
+def get_batch_spec() -> Any:
+    """Especificação plug-and-play para processamento em lote do Preditor ZView."""
+    from core.lote import ParametroLote, SaidaLote, TecnicaLote  # noqa: PLC0415
+
+    return TecnicaLote(
+        id="zview",
+        rotulo="Circuito equivalente (ZView)",
+        tecnica_resultados=registro_central.TEC_ZVIEW,
+        extensoes=(".z", ".dat", ".txt", ".csv"),
+        palavras_chave=("zview", "circuito", "cnls", "fit"),
+        saidas=(
+            SaidaLote("nyquist_ajuste", "Nyquist: dados × modelo recomendado"),
+            SaidaLote("esquema", "Esquema do circuito"),
+        ),
+        saidas_padrao=("nyquist_ajuste",),
+        parametros_padrao=dict(ZV_PARAMETROS),
+        parsear=_zv_lote_parsear,
+        calcular=_zv_lote_calcular,
+        gerar_saida=_zv_lote_figura,
+        permite_replicas=False,
+        descricao="Ajusta a biblioteca de circuitos e registra o modelo recomendado (1 arquivo por amostra).",
+        gerar_figura_grupo=_zv_lote_figura_grupo,
+        parametros_schema=(
+            ParametroLote(
+                chave="modo_peso",
+                rotulo="Ponderação do CNLS",
+                tipo="select",
+                padrao=ZV_PESOS[0],
+                opcoes=ZV_PESOS,
+            ),
+            ParametroLote(
+                chave="modo_indutor",
+                rotulo="Indutor L1 em série",
+                tipo="select",
+                padrao=ZV_INDUTORES[0],
+                opcoes=ZV_INDUTORES,
+            ),
+            ParametroLote(
+                chave="faixa_log_f",
+                rotulo="faixa de frequência do ajuste (log₁₀ f)",
+                tipo="range_optional",
+                padrao=None,
+                min_val=-1.0,
+                max_val=6.0,
+                step=0.25,
+            ),
+        ),
+        ordem=float(ORDER),
+    )
 
 
 def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:

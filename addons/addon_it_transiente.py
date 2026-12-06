@@ -39,14 +39,14 @@ from core.it_core import (
     plotar_estabilidade_it,
     plotar_tensao_it,
 )
-from core.parsers import extrair_keithley_it
+from core.parsers import OpcoesParser, extrair_keithley_it
 from core.plotting import (
     botao_download_csv,
     botao_download_figura,
     fmt_cientifico,
     fmt_num,
 )
-from core.presets_export import nome_seguro_arquivo
+from core.presets_export import cor_da_paleta, estilo_serie_cfg, nome_seguro_arquivo
 from core.ui import (
     ColetorResultados,
     cabecalho_secao,
@@ -351,6 +351,434 @@ def _calcular_ciclos(
         )
 
     return metricas_ciclos, pontos_t90_plot, pontos_trec_plot
+
+
+# ==============================================================================
+# INTEGRAÇÃO COM PROCESSAMENTO EM LOTE (CAMADA 1 PURA — SEM CHAMADAS st.*)
+# ==============================================================================
+IT_DRIFTS = (
+    "Desativada (Sinal Original)",
+    "Âncoras Pré-Pulso (Interpolação Linear)",
+    "Regressão Linear nas Zonas de Purga",
+    "Polinomial Grau 2 nas Zonas de Purga",
+    "Reta Simples Início–Fim da Janela",
+)
+IT_CRITERIOS_TREC = (
+    "90% de retorno à base pré-pulso (Padrão)",
+    "90% da amplitude recuperada na purga",
+)
+IT_UNIDADES_I: Dict[str, float] = {"A": 1.0, "µA": 1e-6, "mA": 1e-3, "nA": 1e-9}
+IT_UNIDADES_T: Dict[str, float] = {"s": 1.0, "min": 60.0, "h": 3600.0}
+IT_MODOS_CICLOS = ("lista", "periodico", "sem_faixas")
+IT_PARAMETROS: Dict[str, Any] = {
+    "unid_i_bruta": "A",
+    "unid_tempo_entrada": "s",
+    "unid_tempo_plot": "min",
+    "modo_drift": IT_DRIFTS[0],
+    "criterio_trec": IT_CRITERIOS_TREC[0],
+    "zerar_t0": True,
+    "descartar_ultimo": True,
+    "modo_ciclos": "lista",
+    "janelas": "2-3, 5-6, 8-9, 11-12, 14-15",
+    "periodico_t_ini": 2.0,
+    "periodico_dur_gas": 1.0,
+    "periodico_dur_purga": 2.0,
+    "periodico_n_ciclos": 5,
+    "janela_tempo": None,
+}
+
+
+def _it_lote_parsear(conteudo: bytes, nome: str, opcoes: OpcoesParser, params: Dict[str, Any]) -> Any:
+    del nome, params
+    return extrair_keithley_it(conteudo, opcoes=opcoes)
+
+
+def _it_lote_janelas(params: Dict[str, Any]) -> List[Tuple[float, float]]:
+    modo = str(params.get("modo_ciclos", "lista"))
+    janelas: List[Tuple[float, float]] = []
+    if modo == "lista":
+        for bloco in str(params.get("janelas", "")).split(","):
+            if "-" in bloco:
+                partes = bloco.strip().split("-")
+                if len(partes) == 2:
+                    try:
+                        ini, fim = float(partes[0]), float(partes[1])
+                        if fim > ini:
+                            janelas.append((ini, fim))
+                    except ValueError:
+                        pass
+    elif modo == "periodico":
+        t0 = float(params.get("periodico_t_ini", 2.0))
+        gas = float(params.get("periodico_dur_gas", 1.0))
+        purga = float(params.get("periodico_dur_purga", 2.0))
+        n_ciclos = int(params.get("periodico_n_ciclos", 5))
+        for k in range(n_ciclos):
+            ini = t0 + k * (gas + purga)
+            janelas.append((ini, ini + gas))
+    return janelas
+
+
+def _it_lote_calcular_arquivo(arq: Any, params: Dict[str, Any]) -> List[Any]:
+    from core.lote import SubResultado  # noqa: PLC0415
+
+    df_it, _meta, info_escala = arq.dados
+    unid_i = str(params.get("unid_i_bruta", "A"))
+    unid_t_in = str(params.get("unid_tempo_entrada", "s"))
+    unid_t_plot = str(params.get("unid_tempo_plot", "min"))
+    if unid_i not in IT_UNIDADES_I or unid_t_in not in IT_UNIDADES_T or unid_t_plot not in IT_UNIDADES_T:
+        raise ValueError("Unidade de corrente ou de tempo inválida nos parâmetros de I×t.")
+
+    t_sec = df_it["Time_raw"].values.astype(float) * IT_UNIDADES_T[unid_t_in]
+    i_bruta = df_it["Current_raw"].values.astype(float)
+    if bool(params.get("descartar_ultimo", True)) and len(t_sec) > 3:
+        t_sec, i_bruta = t_sec[:-1], i_bruta[:-1]
+    if bool(params.get("zerar_t0", True)) and len(t_sec) > 0:
+        t_sec = t_sec - t_sec[0]
+    fator_plot_para_seg = IT_UNIDADES_T[unid_t_plot]
+    t_plot_full = t_sec / fator_plot_para_seg
+    limite_padrao_x = {"min": 17.0, "h": 17.0 / 60.0, "s": 17.0 * 60.0}[unid_t_plot]
+    if float(np.max(t_plot_full)) <= float(np.min(t_plot_full)):
+        raise ValueError("O vetor de tempo possui valores constantes.")
+    t_min_abs, t_max_abs = float(np.min(t_plot_full)), float(np.max(t_plot_full))
+    t_max_padrao = min(t_max_abs, limite_padrao_x) if t_max_abs > t_min_abs else t_max_abs
+    janela = params.get("janela_tempo")
+    t_min_corte, t_max_corte = (float(janela[0]), float(janela[1])) if janela else (t_min_abs, t_max_padrao)
+    mask_t = (t_plot_full >= t_min_corte) & (t_plot_full <= t_max_corte)
+    t_plot = t_plot_full[mask_t]
+    if len(t_plot) < 3:
+        raise ValueError("A janela temporal selecionada tem menos de 3 pontos.")
+
+    i_amp_orig = i_bruta[mask_t] * IT_UNIDADES_I[unid_i]
+    janelas_validas = sorted(
+        [(a, b) for (a, b) in _it_lote_janelas(params) if b > t_min_corte and a < t_max_corte],
+        key=lambda par: par[0],
+    )
+    modo_drift = str(params.get("modo_drift", IT_DRIFTS[0]))
+    curva_base = _estimar_curva_drift(t_plot, i_amp_orig, janelas_validas, modo_drift)
+    i_amp_si = i_amp_orig - (curva_base - curva_base[0]) if curva_base is not None else i_amp_orig.copy()
+    if janelas_validas and np.any(t_plot <= janelas_validas[0][0]):
+        pts_pre0 = i_amp_si[t_plot <= janelas_validas[0][0]]
+        i0_base = float(np.median(pts_pre0[-min(len(pts_pre0), 10):]))
+    else:
+        i0_base = float(np.median(i_amp_si[: max(3, min(15, len(i_amp_si)))]))
+    if abs(i0_base) < 1e-18:
+        i0_base = 1e-12
+
+    y_it = i_amp_si * 1e6
+    criterio = str(params.get("criterio_trec", IT_CRITERIOS_TREC[0]))
+    sigla = unid_t_plot
+    metricas_todos, pt90, ptrec = _calcular_ciclos(
+        t_plot, i_amp_si, y_it, janelas_validas, t_max_corte, sigla, fator_plot_para_seg, criterio
+    )
+    janelas_sem_1o = janelas_validas[1:] if len(janelas_validas) > 1 else []
+    metricas_sem_1o, _, _ = _calcular_ciclos(
+        t_plot, i_amp_si, y_it, janelas_sem_1o, t_max_corte, sigla, fator_plot_para_seg, criterio
+    )
+
+    usar_sem_1o = len(metricas_sem_1o) >= 1
+    metricas_reg = metricas_sem_1o if usar_sem_1o else metricas_todos
+    janelas_reg = janelas_sem_1o if usar_sem_1o else janelas_validas
+
+    if not metricas_reg:
+        raise ValueError("Nenhum ciclo de exposição dentro da janela analisada: revise as janelas de gás.")
+
+    df_ciclos = pd.DataFrame(metricas_reg)
+
+    def _media(coluna: str) -> float:
+        if coluna not in df_ciclos.columns:
+            return float("nan")
+        serie = df_ciclos[coluna].dropna()
+        return float(serie.mean()) if len(serie) else float("nan")
+
+    metricas: Dict[str, Any] = {
+        "sensibilidade": _media("Sensib. ΔI/I₀ (%)"),
+        "t90": _media("t90 (s)"),
+        "t_rec90": _media("t_rec90 (s)"),
+        "recuperacao": _media("Recuperação (%)"),
+        "n_ciclos": int(len(df_ciclos)),
+        "I0": float(i0_base),
+    }
+
+    _, covs_chave = _calcular_covs_bloco(metricas_reg, t_plot, i_amp_si, janelas_reg, t_max_corte)
+    for chave_cov, val_cov in covs_chave.items():
+        metricas[chave_cov] = float(val_cov) if np.isfinite(val_cov) else float("nan")
+
+    avisos: List[str] = []
+    if info_escala is not None and unid_i != str(info_escala["unidade_sugerida"]).split(" ")[0]:
+        avisos.append(
+            f"{arq.nome}: unidade de corrente escolhida ({unid_i}) difere da sugerida pelo arquivo "
+            f"({str(info_escala['unidade_sugerida']).split(' ')[0]})."
+        )
+    meta = {
+        "arquivo": arq.nome,
+        "unidade_corrente_bruta": unid_i,
+        "correcao_drift": modo_drift,
+        "criterio_trec": criterio,
+        "janela_tempo": [float(t_min_corte), float(t_max_corte)],
+        "unidade_tempo": sigla,
+        "n_janelas_gas": int(len(janelas_validas)),
+        "excluiu_primeiro_ciclo": len(janelas_validas) > 1,
+    }
+    dados = {
+        "t": t_plot,
+        "i": i_amp_si,
+        "janelas": janelas_validas,
+        "sigla_t": sigla,
+        "t_min": t_min_corte,
+        "t_max": t_max_corte,
+        "pt90": pt90,
+        "ptrec": ptrec,
+    }
+    return [SubResultado(metricas=metricas, unidades=dict(_UNIDADES_IT), meta=meta, dados=dados, avisos=avisos)]
+
+
+def _it_lote_calcular(grupo: List[Any], params: Dict[str, Any]) -> List[Any]:
+    from core.lote import por_arquivo_e_media  # noqa: PLC0415
+
+    return por_arquivo_e_media(grupo, lambda a: _it_lote_calcular_arquivo(a, params))
+
+
+def _it_lbl_x(sigla_t: str) -> str:
+    if sigla_t == "min":
+        return "Tempo em minutos"
+    if sigla_t == "h":
+        return "Tempo (h)"
+    return "Tempo (s)"
+
+
+def _it_lote_figura(sub: Any, id_saida: str, cfg_plot: dict) -> Figure:
+    del id_saida
+    d = sub.dados
+    sigla = d["sigla_t"]
+    fig, ax = nova_figura_origin(cfg_plot, _it_lbl_x(sigla), "Corrente, I (µA)", labelpad=7)
+    fig.patch.set_facecolor("white")
+    y_ua = d["i"] * 1e6
+    ax.plot(d["t"], y_ua, "-", color="#000000", linewidth=1.4, label="I × t", zorder=3)
+    if d["pt90"]:
+        ax.plot([p[0] for p in d["pt90"]], [p[1] for p in d["pt90"]], "o", color="#D35400", markersize=5.5, label="Ponto t$_{90}$", zorder=5)
+    y_span = max(1e-12, float(np.max(y_ua) - np.min(y_ua)))
+    ax.set_ylim(float(np.min(y_ua)) - 0.10 * y_span, float(np.max(y_ua)) + 0.16 * y_span)
+    t_min_c = float(d.get("t_min", np.min(d["t"])))
+    t_max_c = float(d.get("t_max", np.max(d["t"])))
+    ax.set_xlim(t_min_c, t_max_c)
+    for (ini, fim) in d["janelas"]:
+        if fim > t_min_c and ini < t_max_c:
+            ax.axvspan(max(t_min_c, ini), min(t_max_c, fim), color="#8CA2FF", alpha=0.55, lw=0, zorder=1)
+    legenda_origin(ax, cfg_plot, loc="lower left")
+    fig.tight_layout()
+    return fig
+
+
+def _it_lote_figura_grupo(
+    series: List[Tuple[str, Any]],
+    id_saida: str,
+    cfg_plot: dict,
+    *,
+    rotulos_custom: Optional[Dict[str, str]] = None,
+    titulo_custom: Optional[str] = None,
+) -> Figure:
+    del id_saida
+    from core.lote import aplicar_titulo_se_houver, rotulo_serie_grupo  # noqa: PLC0415
+
+    prim = series[0][1].dados
+    sigla = prim["sigla_t"]
+    fig, ax = nova_figura_origin(cfg_plot, _it_lbl_x(sigla), "Corrente, I (µA)", labelpad=7)
+    fig.patch.set_facecolor("white")
+
+    todos_y = []
+    t_mins = []
+    t_maxs = []
+    lw, _ms = estilo_serie_cfg(cfg_plot)
+    for idx, (amostra, sub) in enumerate(series):
+        d = sub.dados
+        y_ua = d["i"] * 1e6
+        todos_y.append(y_ua)
+        t_mins.append(float(d.get("t_min", np.min(d["t"]))))
+        t_maxs.append(float(d.get("t_max", np.max(d["t"]))))
+        ax.plot(
+            d["t"],
+            y_ua,
+            "-",
+            color=cor_da_paleta(idx, cfg_plot),
+            linewidth=max(1.0, lw * 0.95),
+            label=rotulo_serie_grupo(amostra, sub, idx, rotulos_custom),
+            zorder=3,
+        )
+
+    y_concat = np.concatenate(todos_y)
+    y_span = max(1e-12, float(np.max(y_concat) - np.min(y_concat)))
+    y_inf = float(np.min(y_concat)) - 0.10 * y_span
+    y_sup = float(np.max(y_concat)) + 0.16 * y_span
+    t_lim_min = min(t_mins)
+    t_lim_max = max(t_maxs)
+    ax.set_ylim(y_inf, y_sup)
+    ax.set_xlim(t_lim_min, t_lim_max)
+
+    janelas = prim.get("janelas", [])
+    for (ini, fim) in janelas:
+        if fim > t_lim_min and ini < t_lim_max:
+            ax.axvspan(max(t_lim_min, ini), min(t_lim_max, fim), color="#8CA2FF", alpha=0.55, lw=0, zorder=1)
+
+    if janelas:
+        y_topo_txt = y_inf + 0.94 * (y_sup - y_inf)
+        bordas_purga = [t_lim_min]
+        for j_ini, j_fim in janelas:
+            bordas_purga.append(j_ini)
+            bordas_purga.append(j_fim)
+        bordas_purga.append(t_lim_max)
+        for k_b in range(0, len(bordas_purga) - 1, 2):
+            p_a = max(t_lim_min, bordas_purga[k_b])
+            p_b = min(t_lim_max, bordas_purga[k_b + 1])
+            if (p_b - p_a) > 0.03 * (t_lim_max - t_lim_min):
+                ax.text(
+                    (p_a + p_b) / 2.0,
+                    y_topo_txt,
+                    "N$_2$",
+                    ha="center",
+                    va="center",
+                    fontsize=max(7, int(cfg_plot.get("font_ticks", 11)) - 1),
+                )
+
+    aplicar_titulo_se_houver(ax, titulo_custom, cfg_plot)
+    legenda_origin(ax, cfg_plot, loc="lower left")
+    fig.tight_layout()
+    return fig
+
+
+def get_batch_spec() -> Any:
+    """Especificação plug-and-play para processamento em lote de curvas I×t."""
+    from core.lote import ParametroLote, SaidaLote, TecnicaLote  # noqa: PLC0415
+
+    return TecnicaLote(
+        id="it",
+        rotulo="I×t (Keithley)",
+        tecnica_resultados=registro_central.TEC_IT,
+        extensoes=(".dat", ".txt", ".csv"),
+        palavras_chave=("it", "ixt", "sensor", "sensoriamento", "umidade"),
+        saidas=(SaidaLote("curva_it", "Corrente × tempo com faixas de gás"),),
+        saidas_padrao=("curva_it",),
+        parametros_padrao=dict(IT_PARAMETROS),
+        parsear=_it_lote_parsear,
+        calcular=_it_lote_calcular,
+        gerar_saida=_it_lote_figura,
+        permite_replicas=True,
+        descricao="Métricas por ciclo + todos os CoVs (sem o 1º ciclo) como no add-on I×t; réplicas pela média.",
+        gerar_figura_grupo=_it_lote_figura_grupo,
+        parametros_schema=(
+            ParametroLote(
+                chave="unid_i_bruta",
+                rotulo="Unidade da corrente no arquivo",
+                tipo="select",
+                padrao="A",
+                opcoes=tuple(IT_UNIDADES_I.keys()),
+            ),
+            ParametroLote(
+                chave="unid_tempo_entrada",
+                rotulo="Unidade do tempo no arquivo",
+                tipo="select",
+                padrao="s",
+                opcoes=tuple(IT_UNIDADES_T.keys()),
+            ),
+            ParametroLote(
+                chave="unid_tempo_plot",
+                rotulo="Unidade do eixo de tempo / janelas",
+                tipo="select",
+                padrao="min",
+                opcoes=tuple(IT_UNIDADES_T.keys()),
+            ),
+            ParametroLote(
+                chave="modo_drift",
+                rotulo="Correção de deriva (drift)",
+                tipo="select",
+                padrao=IT_DRIFTS[0],
+                opcoes=IT_DRIFTS,
+            ),
+            ParametroLote(
+                chave="criterio_trec",
+                rotulo="Critério do t_rec90",
+                tipo="select",
+                padrao=IT_CRITERIOS_TREC[0],
+                opcoes=IT_CRITERIOS_TREC,
+            ),
+            ParametroLote(
+                chave="zerar_t0",
+                rotulo="Zerar o tempo no 1º ponto (t₀ = 0)",
+                tipo="bool",
+                padrao=True,
+            ),
+            ParametroLote(
+                chave="descartar_ultimo",
+                rotulo="Descartar o último ponto",
+                tipo="bool",
+                padrao=True,
+            ),
+            ParametroLote(
+                chave="modo_ciclos",
+                rotulo="Janelas de exposição ao gás",
+                tipo="select",
+                padrao="lista",
+                opcoes=IT_MODOS_CICLOS,
+                rotulos_opcoes={
+                    "lista": "Lista manual de janelas de gás",
+                    "periodico": "Periódico automático",
+                    "sem_faixas": "Sem faixas (só I₀)",
+                },
+            ),
+            ParametroLote(
+                chave="janelas",
+                rotulo="Janelas 'início-fim' separadas por vírgula (na unidade do eixo)",
+                tipo="text",
+                padrao=str(IT_PARAMETROS["janelas"]),
+                visivel_se=("modo_ciclos", "lista"),
+            ),
+            ParametroLote(
+                chave="periodico_t_ini",
+                rotulo="Início do 1º ciclo",
+                tipo="float",
+                padrao=2.0,
+                step=0.5,
+                visivel_se=("modo_ciclos", "periodico"),
+            ),
+            ParametroLote(
+                chave="periodico_dur_gas",
+                rotulo="Duração do gás",
+                tipo="float",
+                padrao=1.0,
+                min_val=0.01,
+                step=0.5,
+                visivel_se=("modo_ciclos", "periodico"),
+            ),
+            ParametroLote(
+                chave="periodico_dur_purga",
+                rotulo="Duração da purga",
+                tipo="float",
+                padrao=2.0,
+                min_val=0.01,
+                step=0.5,
+                visivel_se=("modo_ciclos", "periodico"),
+            ),
+            ParametroLote(
+                chave="periodico_n_ciclos",
+                rotulo="Nº de ciclos",
+                tipo="int",
+                padrao=5,
+                min_val=1,
+                max_val=100,
+                step=1,
+                visivel_se=("modo_ciclos", "periodico"),
+            ),
+            ParametroLote(
+                chave="janela_tempo",
+                rotulo="janela de tempo analisada (unidade do eixo)",
+                tipo="range_optional",
+                padrao=None,
+                min_val=0.0,
+                max_val=17.0,
+                step=0.5,
+            ),
+        ),
+        ordem=float(ORDER),
+    )
 
 
 def _render_bloco_covs(

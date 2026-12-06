@@ -54,21 +54,23 @@ from core.iv_core import (
     plotar_iv_residuo_linear,
     plotar_iv_semilog,
 )
-from core.parsers import exibir_diagnostico_leitura
+from core.parsers import OpcoesParser, exibir_diagnostico_leitura, extrair_keithley_iv
 from core.plotting import (
     botao_download_csv,
     botao_download_figura,
     fmt_cientifico,
     fmt_num,
 )
-from core.presets_export import nome_seguro_arquivo
+from core.presets_export import cor_da_paleta, estilo_serie_cfg, nome_seguro_arquivo
 from core.ui import (
     ColetorResultados,
     cabecalho_secao,
+    legenda_origin,
     linha_metricas,
     msg_aviso,
     msg_erro_leitura,
     msg_sem_dados,
+    nova_figura_origin,
     painel_entrada,
     sessao_resultados,
 )
@@ -104,8 +106,258 @@ def _meta_registro_iv(
 
 
 def _ajustar_reta_ohm(v_grid: np.ndarray, i_mean: np.ndarray, fator_geom: float) -> Dict[str, float]:
-    """Wrapper de compatibilidade com `core/lote_tecnicas.py` delegando a `ajustar_regime_ohmico`."""
+    """Wrapper de compatibilidade delegando a `ajustar_regime_ohmico`."""
     return ajustar_regime_ohmico(v_grid, i_mean, fator_geom=fator_geom)
+
+
+# ==============================================================================
+# INTEGRAÇÃO COM PROCESSAMENTO EM LOTE (CAMADA 1 PURA — SEM CHAMADAS st.*)
+# ==============================================================================
+IV_MODOS = ("consolidada", "ida", "volta", "histerese")
+IV_ROTULO_MODO = {
+    "consolidada": "Consolidado",
+    "ida": "Ida",
+    "volta": "Volta",
+    "histerese": "Histerese (Ida e Volta)",
+}
+IV_PARAMETROS: Dict[str, Any] = {
+    "modo": "consolidada",
+    "fator_geom": 5.1,
+    "n_pontos": 100,
+    "v_min": None,
+    "v_max": None,
+    "faixa_v": None,
+}
+
+
+def _iv_lote_parsear(conteudo: bytes, nome: str, opcoes: OpcoesParser, params: Dict[str, Any]) -> Any:
+    del nome, params
+    return extrair_keithley_iv(conteudo, opcoes=opcoes)
+
+
+def _iv_lote_calcular(grupo: List[Any], params: Dict[str, Any]) -> List[Any]:
+    from core.lote import SubResultado  # noqa: PLC0415
+
+    ativas = [{"nome": a.nome, "df": a.dados[0]} for a in grupo]
+    v_glob_min = float(min(a["df"]["Voltage"].min() for a in ativas))
+    v_glob_max = float(max(a["df"]["Voltage"].max() for a in ativas))
+    if v_glob_max <= v_glob_min:
+        raise ValueError("O intervalo de tensão nos arquivos é constante (ΔV = 0).")
+
+    faixa_v = params.get("faixa_v")
+    if isinstance(faixa_v, (list, tuple)) and len(faixa_v) == 2 and faixa_v[0] is not None and faixa_v[1] is not None:
+        v_min = float(min(faixa_v[0], faixa_v[1]))
+        v_max = float(max(faixa_v[0], faixa_v[1]))
+    else:
+        v_min = float(params["v_min"]) if params.get("v_min") is not None else round(v_glob_min, 3)
+        v_max = float(params["v_max"]) if params.get("v_max") is not None else round(v_glob_max, 3)
+    if v_max <= v_min:
+        raise ValueError("Faixa de tensão inválida: o máximo deve ser maior que o mínimo.")
+
+    n_pontos = int(params.get("n_pontos", 100))
+    k = float(params.get("fator_geom", 5.1))
+    v_grid = np.linspace(v_min, v_max, n_pontos)
+    modo = str(params.get("modo", "consolidada"))
+    if modo not in IV_MODOS:
+        raise ValueError(f"Modo I×V desconhecido: '{modo}'.")
+
+    dados_plot: Dict[str, Any] = {"v_grid": v_grid, "modo": modo}
+    if modo == "histerese":
+        mat_ida = _interpolar_ramo(ativas, v_grid, v_min, v_max, sinal_ramo=1)
+        mat_volta = _interpolar_ramo(ativas, v_grid, v_min, v_max, sinal_ramo=-1)
+        if mat_ida is None and mat_volta is None:
+            raise ValueError("Não há pontos suficientes no intervalo de tensão selecionado.")
+        metricas: Dict[str, Any] = {"ciclo_fechado": bool(mat_ida is not None and mat_volta is not None)}
+        i_ida = i_volta = None
+        if mat_ida is not None:
+            i_ida = np.mean(mat_ida, axis=0)
+            fit = _ajustar_reta_ohm(v_grid, i_ida, k)
+            metricas.update(
+                {
+                    "R_ida": fit["r_ohms"],
+                    "sigma_ida": fit["sigma_sm"],
+                    "slope_ida": fit["slope"],
+                    "R2_ida": fit["r2"],
+                    "n_curvas_ida": int(len(mat_ida)),
+                }
+            )
+            dados_plot["ida"] = (i_ida, fit)
+        if mat_volta is not None:
+            i_volta = np.mean(mat_volta, axis=0)
+            fit = _ajustar_reta_ohm(v_grid, i_volta, k)
+            metricas.update(
+                {
+                    "R_volta": fit["r_ohms"],
+                    "sigma_volta": fit["sigma_sm"],
+                    "slope_volta": fit["slope"],
+                    "R2_volta": fit["r2"],
+                    "n_curvas_volta": int(len(mat_volta)),
+                }
+            )
+            dados_plot["volta"] = (i_volta, fit)
+        if i_ida is not None and i_volta is not None:
+            diff_abs = np.abs(i_ida - i_volta)
+            pico = max(1e-15, float(np.max(np.abs(np.concatenate([i_ida, i_volta])))))
+            metricas["area_histerese"] = float(_integrar_trapezio(diff_abs, v_grid))
+            metricas["desvio_max_histerese"] = float(np.max(diff_abs) / pico * 100.0)
+    else:
+        sinal = {"consolidada": None, "ida": 1, "volta": -1}[modo]
+        mat = _interpolar_ramo(ativas, v_grid, v_min, v_max, sinal_ramo=sinal)
+        if mat is None:
+            raise ValueError("Não há pontos suficientes no intervalo de tensão selecionado.")
+        i_mean = np.mean(mat, axis=0)
+        fit = _ajustar_reta_ohm(v_grid, i_mean, k)
+        metricas = {
+            "R": fit["r_ohms"],
+            "sigma": fit["sigma_sm"],
+            "slope": fit["slope"],
+            "R2": fit["r2"],
+            "n_curvas": int(len(mat)),
+        }
+        dados_plot["media"] = (i_mean, fit)
+
+    meta = _meta_registro_iv(ativas, IV_ROTULO_MODO[modo], k, v_min, v_max, n_pontos)
+    return [SubResultado(metricas=metricas, unidades=dict(_UNIDADES_IV), meta=meta, dados=dados_plot)]
+
+
+def _iv_lote_figura(sub: Any, id_saida: str, cfg_plot: dict) -> Figure:
+    del id_saida
+    v = sub.dados["v_grid"]
+    fig, ax = nova_figura_origin(cfg_plot, "Voltagem, V (V)", "Corrente, I (µA)", labelpad=7)
+    fig.patch.set_facecolor("white")
+    ax.axhline(0, color="black", linewidth=0.85, zorder=1)
+    ax.axvline(0, color="black", linewidth=0.85, zorder=1)
+    cores = {"media": "#000000", "ida": "#000000", "volta": "#1F618D"}
+    rotulos = {"media": "Curva média", "ida": "Ida (ΔV > 0)", "volta": "Volta (ΔV < 0)"}
+    for chave in ("media", "ida", "volta"):
+        if chave in sub.dados:
+            i_med, fit = sub.dados[chave]
+            ax.plot(v, i_med * 1e6, "o", color=cores[chave], markersize=3.5, label=rotulos[chave], zorder=3)
+            ax.plot(
+                v,
+                (fit["intercept"] + fit["slope"] * v) * 1e6,
+                "--",
+                color="#E60000",
+                linewidth=1.5,
+                label=f"Ajuste (R = {fit['r_ohms']:.3g} Ω)",
+                zorder=4,
+            )
+    legenda_origin(ax, cfg_plot, loc="lower right")
+    fig.tight_layout()
+    return fig
+
+
+def _iv_lote_figura_grupo(
+    series: List[Tuple[str, Any]],
+    id_saida: str,
+    cfg_plot: dict,
+    *,
+    rotulos_custom: Optional[Dict[str, str]] = None,
+    titulo_custom: Optional[str] = None,
+) -> Figure:
+    del id_saida
+    from core.lote import MARCADORES_CONJUNTA, aplicar_titulo_se_houver, rotulo_serie_grupo  # noqa: PLC0415
+
+    fig, ax = nova_figura_origin(cfg_plot, "Voltagem, V (V)", "Corrente, I (µA)", labelpad=7)
+    fig.patch.set_facecolor("white")
+    ax.axhline(0, color="black", linewidth=0.85, zorder=1)
+    ax.axvline(0, color="black", linewidth=0.85, zorder=1)
+    lw, ms = estilo_serie_cfg(cfg_plot)
+    for idx, (amostra, sub) in enumerate(series):
+        cor = cor_da_paleta(idx, cfg_plot)
+        mk = MARCADORES_CONJUNTA[idx % len(MARCADORES_CONJUNTA)]
+        rot = rotulo_serie_grupo(amostra, sub, idx, rotulos_custom)
+        v = sub.dados["v_grid"]
+        if "media" in sub.dados:
+            i_med, _ = sub.dados["media"]
+            ax.plot(
+                v,
+                i_med * 1e6,
+                f"{mk}-",
+                color=cor,
+                markersize=max(3.0, ms - 0.8),
+                linewidth=max(1.0, lw * 0.9),
+                label=rot,
+                zorder=3,
+            )
+        else:
+            for ramo_chave, ramo_tag, estilo_mk in (("ida", "Ida", f"{mk}-"), ("volta", "Volta", f"{mk}--")):
+                if ramo_chave in sub.dados:
+                    i_r, _ = sub.dados[ramo_chave]
+                    ax.plot(
+                        v,
+                        i_r * 1e6,
+                        estilo_mk,
+                        color=cor,
+                        markersize=max(3.0, ms - 1.0),
+                        linewidth=max(1.0, lw * 0.9),
+                        label=f"{rot} ({ramo_tag})",
+                        zorder=3,
+                    )
+    aplicar_titulo_se_houver(ax, titulo_custom, cfg_plot)
+    legenda_origin(ax, cfg_plot, loc="lower right")
+    fig.tight_layout()
+    return fig
+
+
+def get_batch_spec() -> Any:
+    """Especificação plug-and-play para processamento em lote de curvas I×V DC."""
+    from core.lote import ParametroLote, SaidaLote, TecnicaLote  # noqa: PLC0415
+
+    return TecnicaLote(
+        id="iv",
+        rotulo="I×V (Keithley)",
+        tecnica_resultados=registro_central.TEC_IV,
+        extensoes=(".dat", ".txt", ".csv"),
+        palavras_chave=("iv", "ixv", "keithley", "ohm"),
+        saidas=(SaidaLote("curva_iv", "Curva I×V + ajuste linear"),),
+        saidas_padrao=("curva_iv",),
+        parametros_padrao=dict(IV_PARAMETROS),
+        parsear=_iv_lote_parsear,
+        calcular=_iv_lote_calcular,
+        gerar_saida=_iv_lote_figura,
+        permite_replicas=True,
+        descricao="Réplicas viram uma curva média (mesma lógica do add-on I×V).",
+        gerar_figura_grupo=_iv_lote_figura_grupo,
+        parametros_schema=(
+            ParametroLote(
+                chave="modo",
+                rotulo="Modo da análise",
+                tipo="select",
+                padrao="consolidada",
+                opcoes=IV_MODOS,
+                rotulos_opcoes=IV_ROTULO_MODO,
+            ),
+            ParametroLote(
+                chave="fator_geom",
+                rotulo="Fator geométrico k (m⁻¹): σ = k / R",
+                tipo="float",
+                padrao=5.1,
+                min_val=1e-6,
+                step=0.1,
+                formato="%.4f",
+            ),
+            ParametroLote(
+                chave="n_pontos",
+                rotulo="Pontos da grade de tensão",
+                tipo="int",
+                padrao=100,
+                min_val=20,
+                max_val=5000,
+                step=10,
+            ),
+            ParametroLote(
+                chave="faixa_v",
+                rotulo="faixa de tensão (V)",
+                tipo="range_optional",
+                padrao=None,
+                min_val=-1.0,
+                max_val=1.0,
+                step=0.05,
+            ),
+        ),
+        ordem=float(ORDER),
+    )
 
 
 def _assinatura_colunas_arquivo(curvas: List[CurvaIVCarregada]) -> str:

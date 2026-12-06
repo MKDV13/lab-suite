@@ -253,6 +253,40 @@ class TestContratoAddons:
         assert fig is not None
         plt.close(fig)
 
+        ids_tpl = _validar_contrato_lote_opcional(tpl, "_template_addon.py")
+        assert ids_tpl == ["template_demo"]
+
+    def test_todos_addons_analiticos_oficiais_expoem_get_batch_spec(self):
+        modulos_oficiais, erros_of = app._importar_addons(PASTA_ADDONS)
+        assert erros_of == []
+        por_arquivo = {m["filename"]: m["module"] for m in modulos_oficiais}
+
+        analiticos_esperados = {
+            "addon_iv_dc.py": "iv",
+            "addon_it_transiente.py": "it",
+            "addon_eis_solartron.py": "eis",
+            "addon_zview_preditor.py": "zview",
+            "addon_uvvis.py": "uvvis",
+            "addon_eis_quantitativo.py": "eis_eec",
+            "addon_impedancia_solartron.py": "impedancia_solartron",
+        }
+        for arq, tid_esp in analiticos_esperados.items():
+            assert arq in por_arquivo
+            assert callable(getattr(por_arquivo[arq], "get_batch_spec", None)), (
+                f"{arq} deve expor get_batch_spec()"
+            )
+            ids = _validar_contrato_lote_opcional(por_arquivo[arq], arq)
+            assert ids == [tid_esp]
+
+        for arq_util in ("addon_lote_amostras.py", "addon_relatorio_consolidado.py"):
+            assert arq_util in por_arquivo
+            assert _validar_contrato_lote_opcional(por_arquivo[arq_util], arq_util) == []
+
+        modulos_comm, erros_comm = app._importar_addons(PASTA_COMMUNITY_ADDONS, prefixo_modulo="community_addons")
+        assert erros_comm == []
+        por_comm = {m["filename"]: m["module"] for m in modulos_comm}
+        assert _validar_contrato_lote_opcional(por_comm["addon_egt_transferencia.py"], "addon_egt_transferencia.py") == ["egt"]
+
     def test_contrato_lote_opcional_rejeita_plugin_invalido(self):
         import types
 

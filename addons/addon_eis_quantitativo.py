@@ -34,16 +34,19 @@ from core.eis_core import (
     ResultadoAjusteEEC,
     ResultadoKK,
     ajustar_circuito_equivalente,
+    analisar_espectro_eis,
+    escrever_pacote_eis_no_zip,
     exportar_pacote_zip_eis,
     gerar_figuras_nyquist_por_amostra,
     ler_csv_eis,
     metricas_para_registro,
     plotar_bode_comparativo,
+    plotar_nyquist_por_amostra,
     plotar_residuos_kk_ajuste,
     tabela_parametros_consolidados,
     validar_kramers_kronig,
 )
-from core.parsers import exibir_diagnostico_leitura
+from core.parsers import OpcoesParser, exibir_diagnostico_leitura
 from core.plotting import botao_download_csv, botao_download_figura, fmt_num
 from core.presets_export import (
     PALETAS_CORES,
@@ -234,6 +237,367 @@ def _formatar_resumo_tabela(df_raw: pd.DataFrame, usar_virgula: bool) -> pd.Data
     out["χ² red."] = _col("Chi2_red").map(_fmt_sci_seguro)
     out["RMS Fit (%)"] = _col("Erro_RMS_fit_pct").map(lambda v: _fmt_num_seguro(v, 2, usar_virgula))
     return out
+
+
+# ==============================================================================
+# INTEGRAÇÃO COM PROCESSAMENTO EM LOTE (CAMADA 1 PURA — SEM CHAMADAS st.*)
+# ==============================================================================
+EIS_EEC_PARAMETROS: Dict[str, Any] = {
+    "modelo": "randles_cpe",
+    "tolerancia_kk_pct": 2.0,
+    "modo_peso": "modulus",
+    "inverter_sinal_zim": None,
+    "faixa_log_f": None,
+    "aspecto_1_1": True,
+    "incluir_indutancia_kk": True,
+    "incluir_capacitancia_kk": True,
+}
+
+
+def _clonar_analise_com_rotulo(
+    an: AnaliseEspectroEIS,
+    amostra: str,
+    condicao: Optional[str] = None,
+) -> AnaliseEspectroEIS:
+    meta_orig = an.espectro.metadados
+    nova_meta = MetadadosEIS(
+        arquivo=meta_orig.arquivo,
+        amostra=amostra,
+        condicao=condicao if condicao is not None else meta_orig.condicao,
+        tensao_amplitude=meta_orig.tensao_amplitude,
+        data_iso=meta_orig.data_iso,
+    )
+    novo_esp = EspectroEIS(
+        df=an.espectro.df,
+        metadados=nova_meta,
+        leitura_meta=an.espectro.leitura_meta,
+        colunas_mapeadas=an.espectro.colunas_mapeadas,
+        sinal_zim_invertido=an.espectro.sinal_zim_invertido,
+        avisos=an.espectro.avisos,
+    )
+    return AnaliseEspectroEIS(
+        espectro=novo_esp,
+        kk=an.kk,
+        ajuste=an.ajuste,
+        metricas_espectrais=an.metricas_espectrais,
+        avisos=an.avisos,
+    )
+
+
+def _eis_eec_lote_parsear(conteudo: bytes, nome: str, opcoes: OpcoesParser, params: Dict[str, Any]) -> EspectroEIS:
+    return ler_csv_eis(
+        conteudo,
+        nome_arquivo=nome,
+        opcoes=opcoes,
+        inverter_sinal_zim=params.get("inverter_sinal_zim"),
+    )
+
+
+def _eis_eec_lote_calcular(grupo: List[Any], params: Dict[str, Any]) -> List[Any]:
+    from core.lote import SubResultado  # noqa: PLC0415
+
+    modelo = str(params.get("modelo", "randles_cpe"))
+    if modelo not in MODELOS_EEC:
+        raise ValueError(f"Modelo EEC desconhecido: '{modelo}'.")
+    modo_peso = str(params.get("modo_peso", "modulus"))
+    if modo_peso not in MODOS_PESO_EEC:
+        raise ValueError(f"Modo de peso desconhecido: '{modo_peso}'.")
+
+    tol_kk = float(params.get("tolerancia_kk_pct", 2.0))
+    faixa_raw = params.get("faixa_log_f")
+    faixa = (float(faixa_raw[0]), float(faixa_raw[1])) if faixa_raw else None
+    ind_kk = bool(params.get("incluir_indutancia_kk", True))
+    cap_kk = bool(params.get("incluir_capacitancia_kk", True))
+    aspecto_1_1 = bool(params.get("aspecto_1_1", True))
+
+    analises_ok: List[AnaliseEspectroEIS] = []
+    erros_arq: List[str] = []
+    for arq in grupo:
+        esp = arq.dados
+        try:
+            an = analisar_espectro_eis(
+                esp,
+                modelo=modelo,
+                tolerancia_kk_pct=tol_kk,
+                modo_peso=modo_peso,
+                faixa_log_f=faixa,
+                incluir_indutancia_kk=ind_kk,
+                incluir_capacitancia_kk=cap_kk,
+            )
+            analises_ok.append(an)
+        except Exception as exc:  # noqa: BLE001
+            erros_arq.append(f"{arq.nome}: {type(exc).__name__}: {exc}")
+
+    if not analises_ok:
+        raise ValueError(" | ".join(erros_arq) or "Nenhum espectro EIS pôde ser analisado.")
+
+    conds = [a.espectro.metadados.condicao.strip() or "Padrão" for a in analises_ok]
+    vistos_cond: Dict[str, int] = {}
+    subs: List[Any] = []
+
+    for idx_a, (an, cond) in enumerate(zip(analises_ok, conds)):
+        if len(analises_ok) == 1:
+            sufixo = ""
+        else:
+            cand = cond
+            if conds.count(cond) > 1:
+                cand = f"{cond} [{an.espectro.metadados.arquivo}]"
+            vistos_cond[cand] = vistos_cond.get(cand, 0) + 1
+            sufixo = cand if vistos_cond[cand] == 1 else f"{cand} ({vistos_cond[cand]})"
+
+        avisos = list(an.avisos)
+        if idx_a == 0 and erros_arq:
+            avisos.extend(f"Falha isolada em arquivo do grupo: {e}" for e in erros_arq)
+
+        meta = {
+            "arquivo": an.espectro.metadados.arquivo,
+            "condicao": an.espectro.metadados.condicao,
+            "tensao_amplitude": an.espectro.metadados.tensao_amplitude,
+            "modelo_eec": modelo,
+            "tolerancia_kk_pct": tol_kk,
+            "modo_peso": modo_peso,
+            "f_min_Hz": float(an.espectro.df["Freq"].min()),
+            "f_max_Hz": float(an.espectro.df["Freq"].max()),
+            "n_pontos": int(len(an.espectro.df)),
+        }
+        subs.append(
+            SubResultado(
+                sufixo=sufixo,
+                metricas=metricas_para_registro(an),
+                unidades=dict(UNIDADES_EIS_EEC),
+                meta=meta,
+                dados={
+                    "analise": an,
+                    "analises_amostra": analises_ok,
+                    "aspecto_1_1": aspecto_1_1,
+                },
+                avisos=avisos,
+            )
+        )
+    return subs
+
+
+def _eis_eec_lote_figura(sub: Any, id_saida: str, cfg_plot: dict) -> Any:
+    an: AnaliseEspectroEIS = sub.dados["analise"]
+    aspecto_1_1 = bool(sub.dados.get("aspecto_1_1", True))
+    if id_saida == "nyquist_eec":
+        analises_amostra = sub.dados.get("analises_amostra") or [an]
+        am = analises_amostra[0].espectro.metadados.amostra
+        fig = plotar_nyquist_por_amostra(am, analises_amostra, cfg_plot, aspecto_1_1=aspecto_1_1)
+    elif id_saida == "bode_eec":
+        fig = plotar_bode_comparativo([an], cfg_plot)
+    else:
+        fig = plotar_residuos_kk_ajuste(an, cfg_plot, modo="ambos" if an.ajuste is not None else "kk")
+    fig.patch.set_facecolor("white")
+    return fig
+
+
+def _eis_eec_lote_preparar_exibicao(
+    amostra: str,
+    subs: List[Any],
+    ids_saida: Any,
+) -> List[Tuple[Any, List[str]]]:
+    analises_amostra = [
+        _clonar_analise_com_rotulo(s.dados["analise"], amostra)
+        for s in subs
+    ]
+    for s in subs:
+        s.dados["analise"] = _clonar_analise_com_rotulo(s.dados["analise"], amostra)
+        s.dados["analises_amostra"] = analises_amostra
+    return [
+        (s, [sid for sid in ids_saida if not (sid == "nyquist_eec" and idx_s > 0)])
+        for idx_s, s in enumerate(subs)
+    ]
+
+
+def _eis_eec_lote_exportar_zip(
+    pacote: Any,
+    itens_subs: Any,
+    cfg_plot: dict,
+    params: Dict[str, Any],
+) -> None:
+    analises_eis: List[AnaliseEspectroEIS] = []
+    for amostra, subs_eis in itens_subs:
+        for sub_eis in subs_eis:
+            an_eis = sub_eis.dados["analise"]
+            analises_eis.append(_clonar_analise_com_rotulo(an_eis, amostra))
+    if not analises_eis:
+        return
+    aspecto_1_1 = bool(params.get("aspecto_1_1", True))
+    falhas_eis = escrever_pacote_eis_no_zip(
+        pacote.zipfile,
+        analises_eis,
+        cfg_plot,
+        prefixo_pasta="eis_eec/",
+        aspecto_1_1=aspecto_1_1,
+        pacote_rastreador=pacote,
+    )
+    for f_eis in falhas_eis:
+        pacote.registrar_aviso(f_eis)
+
+
+def _eis_eec_lote_figura_grupo(
+    series: List[Tuple[str, Any]],
+    id_saida: str,
+    cfg_plot: dict,
+    *,
+    rotulos_custom: Optional[Dict[str, str]] = None,
+    titulo_custom: Optional[str] = None,
+) -> Any:
+    from core.lote import rotulo_serie_grupo  # noqa: PLC0415
+
+    analises_grupo: List[AnaliseEspectroEIS] = []
+    for idx, (amostra, sub) in enumerate(series):
+        an: AnaliseEspectroEIS = sub.dados["analise"]
+        rot = rotulo_serie_grupo(amostra, sub, idx, rotulos_custom)
+        cond_orig = an.espectro.metadados.condicao
+        if rotulos_custom and amostra in rotulos_custom and str(rotulos_custom[amostra]).strip():
+            am_nome = str(rotulos_custom[amostra]).strip()
+            analises_grupo.append(_clonar_analise_com_rotulo(an, am_nome, cond_orig))
+        elif sub.sufixo:
+            analises_grupo.append(_clonar_analise_com_rotulo(an, amostra, sub.sufixo))
+        else:
+            analises_grupo.append(_clonar_analise_com_rotulo(an, rot, cond_orig))
+
+    aspecto_1_1 = bool(series[0][1].dados.get("aspecto_1_1", True))
+    if id_saida == "nyquist_eec":
+        amostras_dist = {a.espectro.metadados.amostra for a in analises_grupo}
+        if len(amostras_dist) == 1:
+            am_unica = next(iter(amostras_dist))
+            fig = plotar_nyquist_por_amostra(
+                am_unica,
+                analises_grupo,
+                cfg_plot,
+                aspecto_1_1=aspecto_1_1,
+                titulo=titulo_custom,
+            )
+        else:
+            clones_rot = [
+                _clonar_analise_com_rotulo(
+                    a,
+                    "Comparativo",
+                    f"{a.espectro.metadados.amostra} — {a.espectro.metadados.condicao}",
+                )
+                for a in analises_grupo
+            ]
+            fig = plotar_nyquist_por_amostra(
+                "Comparativo",
+                clones_rot,
+                cfg_plot,
+                aspecto_1_1=aspecto_1_1,
+                titulo=titulo_custom or "Nyquist — Grupo",
+            )
+    elif id_saida == "bode_eec":
+        fig = plotar_bode_comparativo(analises_grupo, cfg_plot, titulo=titulo_custom)
+    else:
+        fig = plotar_residuos_kk_ajuste(
+            analises_grupo[0],
+            cfg_plot,
+            modo="ambos" if analises_grupo[0].ajuste is not None else "kk",
+            titulo=titulo_custom,
+        )
+    fig.patch.set_facecolor("white")
+    return fig
+
+
+def get_batch_spec() -> Any:
+    """Especificação plug-and-play para processamento em lote de EIS Quantitativo (EEC & KK)."""
+    from core.lote import ParametroLote, SaidaLote, TecnicaLote  # noqa: PLC0415
+
+    return TecnicaLote(
+        id="eis_eec",
+        rotulo="EIS Quantitativo (EEC & KK)",
+        tecnica_resultados=registro_central.TEC_EIS_EEC,
+        extensoes=(".csv", ".txt", ".dat", ".z"),
+        palavras_chave=("eis_eec", "eec", "kk", "randles", "cpe"),
+        saidas=(
+            SaidaLote("nyquist_eec", "Nyquist por amostra (dados + ajuste EEC)"),
+            SaidaLote("bode_eec", "Bode comparativo (|Z| e Fase vs. log f)"),
+            SaidaLote("residuos_kk_fit", "Resíduos Kramers-Kronig e Ajuste"),
+        ),
+        saidas_padrao=("nyquist_eec", "bode_eec", "residuos_kk_fit"),
+        parametros_padrao=dict(EIS_EEC_PARAMETROS),
+        parsear=_eis_eec_lote_parsear,
+        calcular=_eis_eec_lote_calcular,
+        gerar_saida=_eis_eec_lote_figura,
+        permite_replicas=True,
+        descricao=(
+            "Validação Linear KK (Voigt) + ajuste EEC (Randles C/CPE ou 2 arcos); "
+            "múltiplas condições na mesma amostra são mantidas separadas."
+        ),
+        gerar_figura_grupo=_eis_eec_lote_figura_grupo,
+        parametros_schema=(
+            ParametroLote(
+                chave="modelo",
+                rotulo="Modelo de Circuito Equivalente",
+                tipo="select",
+                padrao="randles_cpe",
+                opcoes=tuple(MODELOS_EEC.keys()),
+                rotulos_opcoes={k: MODELOS_EEC[k]["rotulo"] for k in MODELOS_EEC},
+            ),
+            ParametroLote(
+                chave="modo_peso",
+                rotulo="Ponderação do ajuste CNLS",
+                tipo="select",
+                padrao="modulus",
+                opcoes=tuple(MODOS_PESO_EEC),
+                rotulos_opcoes=dict(ROTULOS_PESO_EEC),
+            ),
+            ParametroLote(
+                chave="tolerancia_kk_pct",
+                rotulo="Tolerância KK (%)",
+                tipo="float",
+                padrao=2.0,
+                min_val=0.1,
+                max_val=20.0,
+                step=0.25,
+                formato="%.2f",
+            ),
+            ParametroLote(
+                chave="inverter_sinal_zim",
+                rotulo="Sinal de Z''",
+                tipo="select",
+                padrao=None,
+                opcoes=(None, True, False),
+                rotulos_opcoes={
+                    None: "Automático (-Z'' dominante)",
+                    True: "Forçar inversão (-Z'')",
+                    False: "Manter sinal do arquivo",
+                },
+            ),
+            ParametroLote(
+                chave="aspecto_1_1",
+                rotulo="Nyquist aspect ratio 1:1",
+                tipo="bool",
+                padrao=True,
+            ),
+            ParametroLote(
+                chave="incluir_indutancia_kk",
+                rotulo="Termo L no KK",
+                tipo="bool",
+                padrao=True,
+            ),
+            ParametroLote(
+                chave="incluir_capacitancia_kk",
+                rotulo="Termo 1/(jωC) no KK",
+                tipo="bool",
+                padrao=True,
+            ),
+            ParametroLote(
+                chave="faixa_log_f",
+                rotulo="faixa de frequência (log₁₀ f)",
+                tipo="range_optional",
+                padrao=None,
+                min_val=-2.0,
+                max_val=6.0,
+                step=0.25,
+            ),
+        ),
+        preparar_subs_exibicao=_eis_eec_lote_preparar_exibicao,
+        exportar_zip_extra=_eis_eec_lote_exportar_zip,
+        substitui_zip_figuras_padrao=True,
+        ordem=35.0,
+    )
 
 
 def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
