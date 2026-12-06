@@ -590,18 +590,18 @@ def render_sidebar_global(
                 if bool(st.session_state.get(_chave_visibilidade_addon(a["stem"]), True))
             )
             st.markdown(f"**Abas visíveis ({n_visiveis}/{len(addons_ativos)}):**")
-            st.caption("Marque quais add-ons aparecem nas abas superiores (não apaga arquivos de `addons/`).")
+            st.caption("Ative quais add-ons aparecem nas abas superiores (não apaga arquivos de `addons/`).")
 
             c_vis_1, c_vis_2 = st.columns(2)
             c_vis_1.button(
-                "Marcar todos",
+                "Todos",
                 use_container_width=True,
                 key="btn_addons_marcar_todos",
                 on_click=_definir_visibilidade_todos_addons,
                 args=(stems_disponiveis, True),
             )
             c_vis_2.button(
-                "Desmarcar todos",
+                "Nenhum",
                 use_container_width=True,
                 key="btn_addons_desmarcar_todos",
                 on_click=_definir_visibilidade_todos_addons,
@@ -610,7 +610,7 @@ def render_sidebar_global(
 
             for a in addons_ativos:
                 ordem_fmt = int(a["order"]) if float(a["order"]).is_integer() else a["order"]
-                st.checkbox(
+                st.toggle(
                     f"{a['icon']} {a['title']}",
                     key=_chave_visibilidade_addon(a["stem"]),
                     help=f"ORDER = {ordem_fmt} | Arquivo: {a['filename']}",

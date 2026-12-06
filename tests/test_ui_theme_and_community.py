@@ -51,9 +51,10 @@ class TestPreferenciasLocais:
 
     def test_salvar_e_recarregar_roundtrip(self, tmp_path):
         assert ui_theme.normalizar_tema(" CLASSIC_DARK ") == "classic_dark"
+        assert ui_theme.normalizar_tema(" BRASIL ") == "brasil"
 
         arq = tmp_path / ".lab_suite_prefs.json"
-        for tema in ("lab_light", "classic_dark"):
+        for tema in ("lab_light", "classic_dark", "brasil"):
             ok = ui_theme.salvar_preferencias(
                 {
                     "theme": tema,
@@ -132,17 +133,20 @@ class TestCommunityAddonsManager:
 
 class TestUIThemeCSS:
     def test_temas_dark_e_light_tokens_e_css(self):
-        assert ui_theme.TEMAS_VALIDOS == ("lab_dark", "classic_dark", "lab_light")
+        assert ui_theme.TEMAS_VALIDOS == ("lab_dark", "classic_dark", "lab_light", "brasil")
         assert ui_theme.ROTULOS_TEMAS == {
             "lab_dark": "Lab Dark",
             "classic_dark": "Preto Clássico",
             "lab_light": "Lab Light",
+            "brasil": "🇧🇷 Brasil",
         }
         assert ui_theme.obter_tokens_tema("classic_dark")["id"] == "classic_dark"
+        assert ui_theme.obter_tokens_tema("brasil")["id"] == "brasil"
 
         css_dark = ui_theme.gerar_css_tema("lab_dark")
         css_classic = ui_theme.gerar_css_tema("classic_dark")
         css_light = ui_theme.gerar_css_tema("lab_light")
+        css_brasil = ui_theme.gerar_css_tema("brasil")
         css_fallback = ui_theme.gerar_css_tema("desconhecido")
 
         assert css_fallback == css_dark
@@ -153,12 +157,16 @@ class TestUIThemeCSS:
             assert hex_cor in css_classic
         for hex_cor in ("#F8FAFC", "#FFFFFF", "#0F172A", "#06B6D4"):
             assert hex_cor in css_light
+        for hex_cor in ("#062417", "#0B3623", "#10452D", "#FACC15", "#3B82F6", "#F8FAFC"):
+            assert hex_cor in css_brasil
 
-        for css in (css_dark, css_classic, css_light):
+        for css in (css_dark, css_classic, css_light, css_brasil):
             assert "border-radius: 10px" in css
             assert '[data-testid="stFileUploader"]' in css
             assert "dashed" in css
             assert '[data-testid="stFooter"]' in css
+            assert '[data-testid="stDeployButton"]' in css
+            assert "display: none" in css
             # Não inverte nem escurece figuras Matplotlib
             assert "invert(" not in css
             assert "stPyplot" not in css

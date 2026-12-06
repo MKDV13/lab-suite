@@ -2,7 +2,7 @@
 """
 core/ui_theme.py
 Persistência local de preferências (.lab_suite_prefs.json), temas trocáveis
-(Lab Dark / Preto Clássico / Lab Light) via CSS com seletores estáveis e cabeçalho da barra lateral.
+(Lab Dark / Preto Clássico / Lab Light / Brasil) via CSS com seletores estáveis e cabeçalho da barra lateral.
 """
 
 from __future__ import annotations
@@ -21,11 +21,13 @@ import streamlit as st
 TEMA_DARK = "lab_dark"
 TEMA_CLASSIC_DARK = "classic_dark"
 TEMA_LIGHT = "lab_light"
-TEMAS_VALIDOS = (TEMA_DARK, TEMA_CLASSIC_DARK, TEMA_LIGHT)
+TEMA_BRASIL = "brasil"
+TEMAS_VALIDOS = (TEMA_DARK, TEMA_CLASSIC_DARK, TEMA_LIGHT, TEMA_BRASIL)
 ROTULOS_TEMAS: Dict[str, str] = {
     TEMA_DARK: "Lab Dark",
     TEMA_CLASSIC_DARK: "Preto Clássico",
     TEMA_LIGHT: "Lab Light",
+    TEMA_BRASIL: "🇧🇷 Brasil",
 }
 
 RAIZ_PROJETO = Path(__file__).resolve().parents[1]
@@ -34,7 +36,7 @@ ICONE_PADRAO = RAIZ_PROJETO / "assets" / "icons" / "lab_suite.ico"
 
 
 def normalizar_tema(tema: Any) -> str:
-    """Retorna um identificador de tema válido (`lab_dark`, `classic_dark` ou `lab_light`; padrão `lab_dark`)."""
+    """Retorna um identificador de tema válido (`lab_dark`, `classic_dark`, `lab_light` ou `brasil`; padrão `lab_dark`)."""
     if isinstance(tema, str):
         limpo = tema.strip().lower()
         if limpo in TEMAS_VALIDOS:
@@ -124,6 +126,7 @@ def obter_tokens_tema(tema: str) -> Dict[str, str]:
             "accent": "#06B6D4",
             "accent_2": "#38BDF8",
             "accent_text": "#0284C7",
+            "accent_contrast": "#0B1220",
             "accent_soft": "rgba(6, 182, 212, 0.12)",
             "header_bg": "rgba(248, 250, 252, 0.88)",
             "shadow": "0 1px 3px rgba(15, 23, 42, 0.06)",
@@ -144,9 +147,31 @@ def obter_tokens_tema(tema: str) -> Dict[str, str]:
             "accent": "#06B6D4",
             "accent_2": "#38BDF8",
             "accent_text": "#38BDF8",
+            "accent_contrast": "#0B1220",
             "accent_soft": "rgba(6, 182, 212, 0.12)",
             "header_bg": "rgba(14, 17, 23, 0.88)",
             "shadow": "0 2px 8px rgba(0, 0, 0, 0.45)",
+        }
+
+    if tema_id == TEMA_BRASIL:
+        return {
+            "id": TEMA_BRASIL,
+            "color_scheme": "dark",
+            "bg": "#062417",
+            "surface": "#0B3623",
+            "elevated": "#10452D",
+            "input_bg": "#082C1D",
+            "border": "rgba(250, 204, 21, 0.18)",
+            "border_strong": "rgba(250, 204, 21, 0.34)",
+            "text": "#F8FAFC",
+            "muted": "#B7D7C7",
+            "accent": "#FACC15",
+            "accent_2": "#3B82F6",
+            "accent_text": "#FACC15",
+            "accent_contrast": "#052E16",
+            "accent_soft": "rgba(250, 204, 21, 0.14)",
+            "header_bg": "rgba(6, 36, 23, 0.88)",
+            "shadow": "0 2px 8px rgba(2, 18, 11, 0.45)",
         }
 
     return {
@@ -163,6 +188,7 @@ def obter_tokens_tema(tema: str) -> Dict[str, str]:
         "accent": "#06B6D4",
         "accent_2": "#38BDF8",
         "accent_text": "#38BDF8",
+        "accent_contrast": "#0B1220",
         "accent_soft": "rgba(6, 182, 212, 0.14)",
         "header_bg": "rgba(11, 18, 32, 0.86)",
         "shadow": "0 2px 8px rgba(2, 6, 23, 0.35)",
@@ -170,7 +196,7 @@ def obter_tokens_tema(tema: str) -> Dict[str, str]:
 
 
 def gerar_css_tema(tema: str) -> str:
-    """Gera folha de estilo CSS limpa para Lab Dark, Preto Clássico ou Lab Light sem afetar figuras Matplotlib."""
+    """Gera folha de estilo CSS limpa para os temas do Lab Suite sem afetar figuras Matplotlib."""
     t = obter_tokens_tema(tema)
     return f"""
 :root {{
@@ -191,6 +217,7 @@ def gerar_css_tema(tema: str) -> str:
     --ls-accent: {t["accent"]};
     --ls-accent-2: {t["accent_2"]};
     --ls-accent-text: {t["accent_text"]};
+    --ls-accent-contrast: {t["accent_contrast"]};
     --ls-accent-soft: {t["accent_soft"]};
     --ls-header-bg: {t["header_bg"]};
     --ls-shadow: {t["shadow"]};
@@ -213,7 +240,9 @@ html, body, .stApp, [data-testid="stAppViewContainer"] {{
 }}
 
 footer,
-[data-testid="stFooter"] {{
+[data-testid="stFooter"],
+[data-testid="stDeployButton"],
+.stAppDeployButton {{
     display: none !important;
     visibility: hidden !important;
     height: 0 !important;
@@ -256,6 +285,7 @@ footer,
     margin-bottom: 0.85rem;
     background: var(--ls-elevated);
     border: 1px solid var(--ls-border);
+    border-left: 3px solid var(--ls-accent-2);
     border-radius: 10px;
     box-shadow: var(--ls-shadow);
 }}
@@ -346,6 +376,31 @@ footer,
 [data-testid="stDownloadButton"] button:hover {{
     border-color: var(--ls-accent) !important;
     color: var(--ls-accent-text) !important;
+}}
+
+[data-testid="stButton"] button[kind="primary"],
+[data-testid="stButton"] button[data-testid="stBaseButton-primary"] {{
+    background-color: var(--ls-accent) !important;
+    color: var(--ls-accent-contrast) !important;
+    border-color: var(--ls-accent) !important;
+    font-weight: 600;
+}}
+
+[data-testid="stButton"] button[kind="primary"]:hover,
+[data-testid="stButton"] button[data-testid="stBaseButton-primary"]:hover {{
+    filter: brightness(1.06);
+    color: var(--ls-accent-contrast) !important;
+}}
+
+[data-testid="stToggle"] input:checked + div,
+[data-baseweb="checkbox"] input[type="checkbox"]:checked + div {{
+    background-color: var(--ls-accent) !important;
+    border-color: var(--ls-accent) !important;
+}}
+
+[data-testid="stSlider"] [role="slider"] {{
+    background-color: var(--ls-accent) !important;
+    border-color: var(--ls-accent-contrast) !important;
 }}
 
 /* Abas principais e sub-abas */
