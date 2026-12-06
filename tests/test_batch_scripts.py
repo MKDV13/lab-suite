@@ -8,6 +8,7 @@ rótulos válidos e execução de `atualizar.bat` via `cmd.exe` no Windows).
 
 import re
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -185,3 +186,31 @@ class TestScriptsBatch:
         assert "[ERRO]" in proc.stdout
         assert "nao foi esperada neste momento" not in (proc.stdout + proc.stderr).casefold()
         assert "was unexpected at this time" not in (proc.stdout + proc.stderr).casefold()
+
+    def test_icones_oficiais_multiresolucao_e_referenciados_no_ps1(self):
+        ps1_txt = (RAIZ_PROJETO / "Preparar_LabSuite.ps1").read_text(encoding="ascii")
+        assert 'Test-Path -LiteralPath $iconPath' in ps1_txt
+        assert '$sc.IconLocation = "$iconPath,0"' in ps1_txt
+
+        icones = (
+            "lab_suite.ico",
+            "parar_suite.ico",
+            "atualizar_suite.ico",
+        )
+        resolucoes_esperadas = {(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)}
+        for nome in icones:
+            ico_path = RAIZ_PROJETO / "assets" / "icons" / nome
+            assert ico_path.is_file(), f"Icone oficial ausente: {ico_path}"
+            assert rf"assets\icons\{nome}" in ps1_txt
+
+            raw = ico_path.read_bytes()
+            assert len(raw) >= 6 + 6 * 16
+            reserved, ico_type, count = struct.unpack("<HHH", raw[:6])
+            assert reserved == 0
+            assert ico_type == 1
+            assert count == 6
+            encontradas = set()
+            for idx in range(count):
+                w_b, h_b = raw[6 + idx * 16], raw[6 + idx * 16 + 1]
+                encontradas.add((256 if w_b == 0 else w_b, 256 if h_b == 0 else h_b))
+            assert encontradas == resolucoes_esperadas, f"{nome} com resolucoes {encontradas}"

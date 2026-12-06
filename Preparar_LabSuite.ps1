@@ -605,9 +605,9 @@ if (-not $SkipShortcuts) {
         $WshShell = New-Object -ComObject WScript.Shell
 
         $atalhos = @(
-            @{ Nome = "Lab Suite.lnk";           Bat = "Iniciar_Suite.bat"; Desc = "Iniciar Lab Suite" },
-            @{ Nome = "Parar Lab Suite.lnk";     Bat = "Parar_Suite.bat";   Desc = "Encerrar servidor do Lab Suite" },
-            @{ Nome = "Atualizar Lab Suite.lnk"; Bat = "atualizar.bat";     Desc = "Atualizar Lab Suite via Git" }
+            @{ Nome = "Lab Suite.lnk";           Bat = "Iniciar_Suite.bat"; Desc = "Iniciar Lab Suite";            Icon = "assets\icons\lab_suite.ico" },
+            @{ Nome = "Parar Lab Suite.lnk";     Bat = "Parar_Suite.bat";   Desc = "Encerrar servidor do Lab Suite"; Icon = "assets\icons\parar_suite.ico" },
+            @{ Nome = "Atualizar Lab Suite.lnk"; Bat = "atualizar.bat";     Desc = "Atualizar Lab Suite via Git";   Icon = "assets\icons\atualizar_suite.ico" }
         )
         foreach ($item in $atalhos) {
             $batPath = Join-Path $FinalDir $item.Bat
@@ -616,6 +616,10 @@ if (-not $SkipShortcuts) {
                 $sc.TargetPath = $batPath
                 $sc.WorkingDirectory = $FinalDir
                 $sc.Description = $item.Desc
+                $iconPath = Join-Path $FinalDir $item.Icon
+                if (Test-Path -LiteralPath $iconPath) {
+                    $sc.IconLocation = "$iconPath,0"
+                }
                 $sc.Save()
             }
         }
