@@ -29,6 +29,7 @@ if str(BASE_DIR) not in sys.path:
 from core import plotting as core_plotting  # noqa: E402
 from core import presets_export as core_presets  # noqa: E402
 from core import ui_theme  # noqa: E402
+from core import versao as core_versao  # noqa: E402
 
 ADDONS_DIR = BASE_DIR / "addons"
 COMMUNITY_ADDONS_DIR = BASE_DIR / "community_addons"
@@ -50,6 +51,8 @@ _FRAGMENT = getattr(st, "fragment", None) or getattr(st, "experimental_fragment"
 _PREFIXO_VISIBILIDADE_ADDON = "glb_addon_vis_"
 _CHAVE_ABA_ATIVA = "glb_aba_ativa"
 _CHAVE_ROTULOS_ANTERIORES = "_glb_abas_visiveis_prev"
+_CHAVE_VERSAO_LOCAL = "_glb_versao_local"
+_CHAVE_STATUS_ATUALIZACAO = "_glb_status_atualizacao"
 CHAVE_MODULOS_ATIVOS = "_suite_modulos_ativos"
 
 
@@ -857,6 +860,37 @@ def render_sidebar_global(
             for err in erros_comm_lista:
                 st.caption(f"❌ `{err['arquivo']}`")
                 st.code(err["erro"], language="text")
+
+    st.sidebar.markdown("---")
+    if _CHAVE_VERSAO_LOCAL not in st.session_state:
+        st.session_state[_CHAVE_VERSAO_LOCAL] = core_versao.obter_versao_local(BASE_DIR)
+    info_versao = st.session_state[_CHAVE_VERSAO_LOCAL]
+    rotulo_versao = core_versao.formatar_versao_curta(info_versao)
+    data_commit = str(info_versao.get("data") or "").strip() if isinstance(info_versao, Mapping) else ""
+    sufixo_data = f" ({data_commit})" if data_commit else ""
+    st.sidebar.caption(f"Versão: `{rotulo_versao}`{sufixo_data}")
+
+    if st.sidebar.button(
+        "🔄 Verificar atualizações",
+        key="glb_btn_verificar_atualizacao",
+        use_container_width=True,
+        help="Consulta se há commits novos no repositório remoto sem alterar arquivos locais.",
+    ):
+        st.session_state[_CHAVE_STATUS_ATUALIZACAO] = core_versao.verificar_atualizacao_remota(BASE_DIR)
+
+    status_upd = st.session_state.get(_CHAVE_STATUS_ATUALIZACAO)
+    if isinstance(status_upd, Mapping):
+        estado_upd = status_upd.get("status")
+        if estado_upd == "atualizado":
+            st.sidebar.caption("✅ Lab Suite está atualizado.")
+        elif estado_upd == "desatualizado":
+            c_rem = status_upd.get("commit_remoto")
+            detalhe_rem = f" (`{c_rem}`)" if c_rem else ""
+            st.sidebar.warning(
+                f"⬆️ Atualização disponível{detalhe_rem}. Execute **Atualizar Lab Suite (`atualizar.bat`)**."
+            )
+        elif estado_upd == "indisponivel":
+            st.sidebar.caption("ℹ️ Não foi possível verificar atualizações (offline ou sem Git configurado).")
 
     line_width = float(st.session_state.get("_glb_line_width", 1.5))
     marker_size = float(st.session_state.get("_glb_marker_size", 4.5))

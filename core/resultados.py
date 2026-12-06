@@ -642,9 +642,62 @@ def para_dataframe(
     raise ValueError("formato deve ser 'longo', 'por_registro' ou 'consolidado'.")
 
 
+def _sanitizar_json_estrito(valor: Any) -> Any:
+    """Normaliza recursivamente valores para JSON estrito (RFC 8259): NaN/Infinity viram None."""
+    if isinstance(valor, np.generic):
+        valor = valor.item()
+    if valor is None or isinstance(valor, bool):
+        return valor
+    if isinstance(valor, float):
+        return valor if math.isfinite(valor) else None
+    if isinstance(valor, (int, str)):
+        return valor
+    if isinstance(valor, Mapping):
+        return {str(k): _sanitizar_json_estrito(v) for k, v in valor.items()}
+    if isinstance(valor, (list, tuple)):
+        return [_sanitizar_json_estrito(v) for v in valor]
+    return str(valor)
+
+
+def _extrair_auditoria_import(rec: Mapping[str, Any]) -> Dict[str, Any]:
+    """Extrai campos de auditoria de um registro JSON com fallback seguro para payloads antigos."""
+    criado_raw = rec.get("criado_em")
+    criado_em = criado_raw.strip() if isinstance(criado_raw, str) and criado_raw.strip() else None
+
+    atualizado_raw = rec.get("atualizado_em")
+    atualizado_em = atualizado_raw.strip() if isinstance(atualizado_raw, str) and atualizado_raw.strip() else None
+
+    rev_raw = rec.get("revisao")
+    revisao: Optional[int] = None
+    if rev_raw is not None and not isinstance(rev_raw, bool):
+        try:
+            rev_int = int(rev_raw)
+            if rev_int >= 1:
+                revisao = rev_int
+        except (TypeError, ValueError):
+            revisao = None
+
+    alt_raw = rec.get("alteracoes")
+    alteracoes: Optional[Dict[str, List[Any]]] = None
+    if isinstance(alt_raw, Mapping):
+        alt_norm: Dict[str, List[Any]] = {}
+        for k, v in alt_raw.items():
+            if isinstance(v, (list, tuple)) and len(v) == 2:
+                alt_norm[str(k)] = [_json_simples(v[0]), _json_simples(v[1])]
+        alteracoes = alt_norm
+
+    return {
+        "criado_em": criado_em,
+        "atualizado_em": atualizado_em,
+        "revisao": revisao,
+        "alteracoes": alteracoes,
+    }
+
+
 def exportar_json(indent: Optional[int] = 2) -> str:
     """
-    Serializa todo o registro em JSON (UTF-8). Aceita NaN/Infinity (extensão do módulo json do Python).
+    Serializa todo o registro em JSON estrito (UTF-8, RFC 8259).
+    Valores não finitos (NaN/Infinity) são convertidos para `null` antes da serialização.
     Guarde o texto (ex.: st.download_button) para recuperar os resultados depois de recarregar a página.
     """
     dados = {
@@ -652,13 +705,14 @@ def exportar_json(indent: Optional[int] = 2) -> str:
         "exportado_em": _agora(),
         "registros": [_visao(r).para_dict() for r in _registros_filtrados()],
     }
-    return json.dumps(dados, ensure_ascii=False, indent=indent)
+    return json.dumps(_sanitizar_json_estrito(dados), ensure_ascii=False, indent=indent, allow_nan=False)
 
 
 def importar_json(texto: Union[str, bytes], *, substituir_tudo: bool = False) -> Dict[str, int]:
     """
     Carrega um JSON gerado por exportar_json(). Todo o conteúdo é validado ANTES de qualquer alteração.
     Por padrão mescla com o registro atual (mesma regra de registrar()); substituir_tudo=True esvazia antes.
+    Preserva `criado_em`, `atualizado_em`, `revisao` e `alteracoes` quando presentes no payload.
     Retorna {'novo': n, 'atualizado': n, 'inalterado': n}.
     """
     try:
@@ -682,15 +736,37 @@ def importar_json(texto: Union[str, bytes], *, substituir_tudo: bool = False) ->
 
     if substituir_tudo:
         limpar(tudo=True)
+    est = _estado()
     contagem = {NOVO: 0, ATUALIZADO: 0, INALTERADO: 0}
     for rec in itens:
+        amostra_norm = _nome(rec["amostra"], "amostra")
+        tecnica_norm = _nome(rec["tecnica"], "técnica")
+        aud = _extrair_auditoria_import(rec)
         status = registrar(
-            rec["amostra"],
-            rec["tecnica"],
+            amostra_norm,
+            tecnica_norm,
             rec["metricas"],
             unidades=rec.get("unidades") or None,
             meta=rec.get("meta") or None,
             origem=rec.get("origem") or "",
         )
+        rec_est = est["registros"].get(tecnica_norm, {}).get(amostra_norm)
+        if rec_est is not None:
+            if status == NOVO:
+                if aud["criado_em"] is not None:
+                    rec_est["criado_em"] = aud["criado_em"]
+                if aud["atualizado_em"] is not None:
+                    rec_est["atualizado_em"] = aud["atualizado_em"]
+                if aud["revisao"] is not None:
+                    rec_est["revisao"] = aud["revisao"]
+                if aud["alteracoes"] is not None:
+                    rec_est["alteracoes"] = copy.deepcopy(aud["alteracoes"])
+            elif status == ATUALIZADO:
+                if aud["atualizado_em"] is not None:
+                    rec_est["atualizado_em"] = aud["atualizado_em"]
+                if aud["revisao"] is not None:
+                    rec_est["revisao"] = max(int(rec_est["revisao"]), int(aud["revisao"]))
+                if aud["criado_em"] is not None and aud["criado_em"] < rec_est["criado_em"]:
+                    rec_est["criado_em"] = aud["criado_em"]
         contagem[status] += 1
     return contagem

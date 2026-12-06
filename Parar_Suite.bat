@@ -28,7 +28,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "$t = Get-Content -Raw -L
 set "RC=%ERRORLEVEL%"
 
 echo.
-pause
+if /i not "%~1"=="--no-pause" if not defined LABSUITE_NO_PAUSE pause
 exit /b %RC%
 
 rem ----------------------------------------------------------------------------
@@ -119,11 +119,17 @@ try {
         if ($donosSuite.Count -gt 0) {
             Write-Host ('Sem suite.pid valido, mas ha Streamlit escutando na porta ' + $porta + ':') -ForegroundColor Yellow
             foreach ($d in $donosSuite) { Write-Host ('   ' + (Get-Resumo $d)) }
-            $resp = Read-Host 'Encerrar este(s) processo(s)? (S/N)'
-            if ($resp -notmatch '^[sSyY]') {
-                Write-Host 'Nada foi encerrado.'
-                Write-SuiteLog 'Parar_Suite: usuario nao confirmou o encerramento por porta. Nada encerrado.'
-                exit 2
+            if ($env:LABSUITE_NONINTERACTIVE -eq '1') {
+                Write-Host 'Modo nao-interativo ativo: encerrando processo(s) automaticamente...' -ForegroundColor Yellow
+                Write-SuiteLog 'Parar_Suite: modo nao-interativo encerrou Streamlit detectado pela porta.'
+            }
+            else {
+                $resp = Read-Host 'Encerrar este(s) processo(s)? (S/N)'
+                if ($resp -notmatch '^[sSyY]') {
+                    Write-Host 'Nada foi encerrado.'
+                    Write-SuiteLog 'Parar_Suite: usuario nao confirmou o encerramento por porta. Nada encerrado.'
+                    exit 2
+                }
             }
             foreach ($d in $donosSuite) { $alvos += [int]$d.ProcessId }
         }
