@@ -154,6 +154,91 @@ class TestEmpacotamentoZipEmMemoria:
 
     def test_fluxo_consolidado_lote_multitecnica_em_zip_com_preset(self):
         R.limpar(tudo=True)
+
+
+class TestPresetsDimensaoPeriodicos:
+    def test_presets_dimensao_conversao_cm_e_nao_mutacao(self):
+        assert PE.cm_para_polegadas(8.5) == pytest.approx(3.35)
+        assert PE.cm_para_polegadas(17.8) == pytest.approx(7.01)
+
+        presets = PE.listar_presets_dimensao()
+        ids = [p.id for p in presets]
+        assert ids == [
+            "padrao_lab_suite",
+            "artigo_coluna_simples",
+            "artigo_coluna_dupla",
+            "slide_16_9",
+        ]
+
+        p_def = PE.obter_preset_dimensao("padrao_lab_suite")
+        assert (p_def.fig_w, p_def.fig_h) == pytest.approx((7.8, 5.5))
+        assert (p_def.font_labels, p_def.font_ticks, p_def.font_legend) == (12, 10, 10)
+        assert p_def.spine_lw == pytest.approx(1.1)
+
+        p_1c = PE.obter_preset_dimensao("artigo_coluna_simples")
+        assert p_1c.fig_w == pytest.approx(3.35, abs=0.05)
+        assert p_1c.fig_h == pytest.approx(2.60, abs=0.05)
+
+        p_2c = PE.obter_preset_dimensao("artigo_coluna_dupla")
+        assert p_2c.fig_w == pytest.approx(7.01, abs=0.05)
+        assert p_2c.fig_h == pytest.approx(4.50, abs=0.05)
+
+        p_slide = PE.obter_preset_dimensao("slide_16_9")
+        assert p_slide.fig_w == pytest.approx(10.0, abs=0.05)
+        assert p_slide.fig_h == pytest.approx(5.6, abs=0.05)
+        assert p_slide.font_labels > p_def.font_labels > p_1c.font_labels
+        assert p_slide.spine_lw > p_def.spine_lw > p_1c.spine_lw
+
+        cfg_orig = _cfg_sidebar_base()
+        copia = dict(cfg_orig)
+        cfg_slide = PE.aplicar_preset_dimensao_cfg(cfg_orig, "slide_16_9")
+        assert cfg_orig == copia
+        assert cfg_slide["preset_id"] == "slide_16_9"
+        assert cfg_slide["fig_w"] == pytest.approx(10.0)
+
+        # sidebar_global preserva palette_id, line_width e marker_size globais
+        cfg_gl = {**_cfg_sidebar_base(), "palette_id": "tol_muted", "line_width": 2.2, "marker_size": 6.0}
+        res_gl = PE.aplicar_preset_cfg(cfg_gl, "sidebar_global")
+        assert res_gl["palette_id"] == "tol_muted"
+        assert res_gl["palette"] == PE.PALETAS_CORES["tol_muted"]
+        assert res_gl["line_width"] == pytest.approx(2.2)
+        assert res_gl["marker_size"] == pytest.approx(6.0)
+
+        with pytest.raises(ValueError, match="dimensão"):
+            PE.obter_preset_dimensao("desconhecido")
+
+    @pytest.mark.parametrize(
+        "preset_id",
+        ["padrao_lab_suite", "artigo_coluna_simples", "artigo_coluna_dupla", "slide_16_9"],
+    )
+    def test_presets_dimensao_compatibilidade_origin_legenda_e_legenda_isolada(self, preset_id):
+        from core import plotting as CP
+        from core import ui as UI
+
+        cfg = PE.aplicar_preset_dimensao_cfg(_cfg_sidebar_base(), preset_id)
+        for modo_leg in ("interna", "fora_direita"):
+            cfg_m = {**cfg, "legend_mode": modo_leg}
+            fig, ax = UI.nova_figura_origin(cfg_m, "X (V)", "Y (µA)")
+            try:
+                ax.plot([0.0, 1.0, 2.0], [1.0, 2.0, 3.0], label="S1")
+                ax.plot([0.0, 1.0, 2.0], [2.0, 3.0, 4.0], label="S2")
+                CP.aplicar_estilo_origin(ax, cfg_m)
+                leg = UI.legenda_origin(ax, cfg_m, loc="best")
+                assert leg is not None
+                fig.tight_layout()
+                if modo_leg == "fora_direita":
+                    assert fig.get_size_inches()[0] > cfg["fig_w"]
+
+                fig_leg = CP.gerar_figura_legenda_isolada(fig, cfg_m)
+                assert fig_leg is not None
+                try:
+                    assert tuple(fig_leg.patch.get_facecolor()) == pytest.approx((1.0, 1.0, 1.0, 1.0))
+                finally:
+                    plt.close(fig_leg)
+            finally:
+                plt.close(fig)
+
+        assert plt.get_fignums() == []
         freq = np.logspace(5, 0, 30)
         z = E.calcular_impedancia_modelo(freq, "randles_cpe", {"R_s": 100.0, "R_1": 2500.0, "Q_1": 2e-6, "n_1": 0.85})
         csv_eis = "\n".join(
@@ -211,3 +296,88 @@ class TestEmpacotamentoZipEmMemoria:
             assert "eis_eec/figuras/nyquist/nyquist_S1.png" in manifesto["arquivos"]
 
         R.limpar(tudo=True)
+
+
+class TestPresetsDimensaoPeriodicos:
+    def test_presets_dimensao_conversao_cm_e_nao_mutacao(self):
+        assert PE.cm_para_polegadas(8.5) == pytest.approx(3.35)
+        assert PE.cm_para_polegadas(17.8) == pytest.approx(7.01)
+
+        presets = PE.listar_presets_dimensao()
+        ids = [p.id for p in presets]
+        assert ids == [
+            "padrao_lab_suite",
+            "artigo_coluna_simples",
+            "artigo_coluna_dupla",
+            "slide_16_9",
+        ]
+
+        p_def = PE.obter_preset_dimensao("padrao_lab_suite")
+        assert (p_def.fig_w, p_def.fig_h) == pytest.approx((7.8, 5.5))
+        assert (p_def.font_labels, p_def.font_ticks, p_def.font_legend) == (12, 10, 10)
+        assert p_def.spine_lw == pytest.approx(1.1)
+
+        p_1c = PE.obter_preset_dimensao("artigo_coluna_simples")
+        assert p_1c.fig_w == pytest.approx(3.35, abs=0.05)
+        assert p_1c.fig_h == pytest.approx(2.60, abs=0.05)
+
+        p_2c = PE.obter_preset_dimensao("artigo_coluna_dupla")
+        assert p_2c.fig_w == pytest.approx(7.01, abs=0.05)
+        assert p_2c.fig_h == pytest.approx(4.50, abs=0.05)
+
+        p_slide = PE.obter_preset_dimensao("slide_16_9")
+        assert p_slide.fig_w == pytest.approx(10.0, abs=0.05)
+        assert p_slide.fig_h == pytest.approx(5.6, abs=0.05)
+        assert p_slide.font_labels > p_def.font_labels > p_1c.font_labels
+        assert p_slide.spine_lw > p_def.spine_lw > p_1c.spine_lw
+
+        cfg_orig = _cfg_sidebar_base()
+        copia = dict(cfg_orig)
+        cfg_slide = PE.aplicar_preset_dimensao_cfg(cfg_orig, "slide_16_9")
+        assert cfg_orig == copia
+        assert cfg_slide["preset_id"] == "slide_16_9"
+        assert cfg_slide["fig_w"] == pytest.approx(10.0)
+
+        # sidebar_global preserva palette_id, line_width e marker_size globais
+        cfg_gl = {**_cfg_sidebar_base(), "palette_id": "tol_muted", "line_width": 2.2, "marker_size": 6.0}
+        res_gl = PE.aplicar_preset_cfg(cfg_gl, "sidebar_global")
+        assert res_gl["palette_id"] == "tol_muted"
+        assert res_gl["palette"] == PE.PALETAS_CORES["tol_muted"]
+        assert res_gl["line_width"] == pytest.approx(2.2)
+        assert res_gl["marker_size"] == pytest.approx(6.0)
+
+        with pytest.raises(ValueError, match="dimensão"):
+            PE.obter_preset_dimensao("desconhecido")
+
+    @pytest.mark.parametrize(
+        "preset_id",
+        ["padrao_lab_suite", "artigo_coluna_simples", "artigo_coluna_dupla", "slide_16_9"],
+    )
+    def test_presets_dimensao_compatibilidade_origin_legenda_e_legenda_isolada(self, preset_id):
+        from core import plotting as CP
+        from core import ui as UI
+
+        cfg = PE.aplicar_preset_dimensao_cfg(_cfg_sidebar_base(), preset_id)
+        for modo_leg in ("interna", "fora_direita"):
+            cfg_m = {**cfg, "legend_mode": modo_leg}
+            fig, ax = UI.nova_figura_origin(cfg_m, "X (V)", "Y (µA)")
+            try:
+                ax.plot([0.0, 1.0, 2.0], [1.0, 2.0, 3.0], label="S1")
+                ax.plot([0.0, 1.0, 2.0], [2.0, 3.0, 4.0], label="S2")
+                CP.aplicar_estilo_origin(ax, cfg_m)
+                leg = UI.legenda_origin(ax, cfg_m, loc="best")
+                assert leg is not None
+                fig.tight_layout()
+                if modo_leg == "fora_direita":
+                    assert fig.get_size_inches()[0] > cfg["fig_w"]
+
+                fig_leg = CP.gerar_figura_legenda_isolada(fig, cfg_m)
+                assert fig_leg is not None
+                try:
+                    assert tuple(fig_leg.patch.get_facecolor()) == pytest.approx((1.0, 1.0, 1.0, 1.0))
+                finally:
+                    plt.close(fig_leg)
+            finally:
+                plt.close(fig)
+
+        assert plt.get_fignums() == []

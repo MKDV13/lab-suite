@@ -27,6 +27,7 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 from core import plotting as core_plotting  # noqa: E402
+from core import presets_export as core_presets  # noqa: E402
 from core import ui_theme  # noqa: E402
 
 ADDONS_DIR = BASE_DIR / "addons"
@@ -471,6 +472,102 @@ def _criar_fragmento_aba(info_addon: Dict[str, Any]) -> Callable[[Dict[str, Any]
     return _FRAGMENT(_corpo) if _FRAGMENT is not None else _corpo
 
 
+_ROTULOS_FONT_FAMILY: Dict[str, str] = {
+    "sans-serif": "sans-serif (Arial / Padrão Origin)",
+    "serif": "serif (Times New Roman)",
+    "monospace": "monospace",
+}
+_ROTULOS_TICK_DIR: Dict[str, str] = {
+    "in": "Para dentro (in — Padrão Origin)",
+    "out": "Para fora (out)",
+    "inout": "Ambos (inout)",
+}
+
+
+def _sincronizar_widgets_plot_prefs(
+    state: MutableMapping[str, Any],
+    plot_prefs: Mapping[str, Any],
+    *,
+    sobrescrever: bool = False,
+) -> Dict[str, Any]:
+    """Inicializa ou restaura as chaves de widget do Padrão Gráfico em `state` com valores sanitizados."""
+    limpas = ui_theme.sanitizar_plot_prefs(plot_prefs)
+    mapa = {
+        "glb_dim_preset": limpas["preset_id"],
+        "glb_palette_id": limpas["palette_id"],
+        "glb_font_family": limpas["font_family"],
+        "glb_usar_virgula": limpas["usar_virgula"],
+        "glb_tick_dir": limpas["tick_dir"],
+        "glb_ticks_tr": limpas["ticks_top_right"],
+        "glb_minor_ticks": limpas["minor_ticks"],
+        "glb_grid_style": limpas["grid_style"],
+        "glb_flab": limpas["font_labels"],
+        "glb_ftck": limpas["font_ticks"],
+        "glb_fleg": limpas["font_legend"],
+        "glb_slw": limpas["spine_lw"],
+        "glb_legend_mode": limpas["legend_mode"],
+        "glb_figw": limpas["fig_w"],
+        "glb_figh": limpas["fig_h"],
+        "glb_dpi": limpas["export_dpi"],
+        "glb_fmt": limpas["export_fmt"],
+        "glb_transp": limpas["transparent_bg"],
+        "glb_csv_br": limpas["csv_br"],
+        "_glb_line_width": limpas["line_width"],
+        "_glb_marker_size": limpas["marker_size"],
+    }
+    opcoes_validas = {
+        "glb_dim_preset": tuple(core_presets.PRESETS_DIMENSAO.keys()),
+        "glb_palette_id": tuple(core_presets.PALETAS_CORES.keys()),
+        "glb_font_family": ui_theme.FONT_FAMILIES_VALIDAS,
+        "glb_tick_dir": ui_theme.TICK_DIRS_VALIDOS,
+        "glb_grid_style": ui_theme.GRID_STYLES_VALIDOS,
+        "glb_legend_mode": core_plotting.MODOS_LEGENDA,
+        "glb_dpi": ui_theme.EXPORT_DPIS_VALIDOS,
+        "glb_fmt": ui_theme.EXPORT_FMTS_VALIDOS,
+    }
+    for chave, valor in mapa.items():
+        if sobrescrever or chave not in state:
+            state[chave] = valor
+        elif chave in opcoes_validas and state[chave] not in opcoes_validas[chave]:
+            state[chave] = valor
+    return limpas
+
+
+def _aplicar_preset_dimensao_no_estado(
+    state: MutableMapping[str, Any],
+    preset_id: str,
+) -> core_presets.PresetDimensaoPeriodico:
+    """Atualiza dimensões, fontes e espessuras em `state` ao selecionar um preset de periódico/slide."""
+    preset = core_presets.obter_preset_dimensao(preset_id)
+    state["glb_dim_preset"] = preset.id
+    state["glb_figw"] = float(preset.fig_w)
+    state["glb_figh"] = float(preset.fig_h)
+    state["glb_flab"] = int(preset.font_labels)
+    state["glb_ftck"] = int(preset.font_ticks)
+    state["glb_fleg"] = int(preset.font_legend)
+    state["glb_slw"] = float(preset.spine_lw)
+    state["_glb_line_width"] = float(preset.line_width)
+    state["_glb_marker_size"] = float(preset.marker_size)
+    return preset
+
+
+def _ao_trocar_preset_dimensao() -> None:
+    preset_id = str(st.session_state.get("glb_dim_preset", "padrao_lab_suite"))
+    if preset_id in core_presets.PRESETS_DIMENSAO:
+        _aplicar_preset_dimensao_no_estado(st.session_state, preset_id)
+
+
+def _ao_restaurar_padrao_grafico() -> None:
+    prefs_atual = ui_theme.carregar_preferencias()
+    prefs_resetadas = ui_theme.resetar_plot_prefs(prefs_atual)
+    ui_theme.salvar_preferencias(prefs_resetadas)
+    _sincronizar_widgets_plot_prefs(
+        st.session_state,
+        ui_theme.obter_plot_prefs(prefs_resetadas),
+        sobrescrever=True,
+    )
+
+
 def render_sidebar_global(
     addons_ativos: List[Dict[str, Any]],
     erros_addons: List[Dict[str, str]],
@@ -500,97 +597,122 @@ def render_sidebar_global(
     st.sidebar.markdown("---")
     st.sidebar.title("⚙️ Padrão Gráfico (Origin)")
 
+    _sincronizar_widgets_plot_prefs(
+        st.session_state,
+        ui_theme.obter_plot_prefs(prefs_atuais),
+        sobrescrever=False,
+    )
+
+    preset_ids = list(core_presets.PRESETS_DIMENSAO.keys())
+    preset_id_sel = str(
+        st.sidebar.selectbox(
+            "📐 Preset de Dimensão / Periódico",
+            options=preset_ids,
+            format_func=lambda pid: core_presets.PRESETS_DIMENSAO[pid].nome,
+            key="glb_dim_preset",
+            on_change=_ao_trocar_preset_dimensao,
+            help="Ajusta automaticamente largura, altura, fontes e espessuras em polegadas (cm → pol).",
+        )
+    )
+
     with st.sidebar.expander("🖋️ Fontes, Eixos e Ticks", expanded=True):
-        font_family_sel = st.selectbox(
-            "Família da Fonte",
-            options=[
-                "sans-serif (Arial / Padrão Origin)",
-                "serif (Times New Roman)",
-                "monospace",
-            ],
-            index=0,
-            key="glb_font_family",
+        font_family = str(
+            st.selectbox(
+                "Família da Fonte",
+                options=list(ui_theme.FONT_FAMILIES_VALIDAS),
+                format_func=lambda f: _ROTULOS_FONT_FAMILY.get(f, f),
+                key="glb_font_family",
+            )
         )
-        font_family = font_family_sel.split(" ")[0]
 
-        usar_virgula = st.radio(
-            "Separador Decimal nos Gráficos",
-            options=[
-                "Vírgula (12,34 — Padrão BR/ABNT)",
-                "Ponto (12.34 — Artigos Internacionais)",
-            ],
-            index=0,
-            key="glb_usar_virgula",
-        ).startswith("Vírgula")
-
-        tick_dir_label = st.selectbox(
-            "Direção dos Ticks",
-            options=[
-                "Para dentro (in — Padrão Origin)",
-                "Para fora (out)",
-                "Ambos (inout)",
-            ],
-            index=0,
-            key="glb_tick_dir",
+        usar_virgula = bool(
+            st.radio(
+                "Separador Decimal nos Gráficos",
+                options=[True, False],
+                format_func=lambda v: (
+                    "Vírgula (12,34 — Padrão BR/ABNT)"
+                    if v
+                    else "Ponto (12.34 — Artigos Internacionais)"
+                ),
+                key="glb_usar_virgula",
+            )
         )
-        if "in —" in tick_dir_label:
-            tick_dir = "in"
-        elif "out)" in tick_dir_label:
-            tick_dir = "out"
-        else:
-            tick_dir = "inout"
 
-        ticks_top_right = st.checkbox("Mostrar ticks no topo e direita", value=True, key="glb_ticks_tr")
-        minor_ticks = st.checkbox("Ativar sub-divisões (Minor Ticks)", value=True, key="glb_minor_ticks")
-        grid_style = st.selectbox(
-            "Grade de fundo (Grid)",
-            options=[
-                "Desativada (Padrão Origin)",
-                "Tracejada suave",
-                "Sólida fina",
-            ],
-            index=0,
-            key="glb_grid_style",
+        tick_dir = str(
+            st.selectbox(
+                "Direção dos Ticks",
+                options=list(ui_theme.TICK_DIRS_VALIDOS),
+                format_func=lambda d: _ROTULOS_TICK_DIR.get(d, d),
+                key="glb_tick_dir",
+            )
+        )
+
+        ticks_top_right = bool(st.checkbox("Mostrar ticks no topo e direita", key="glb_ticks_tr"))
+        minor_ticks = bool(st.checkbox("Ativar sub-divisões (Minor Ticks)", key="glb_minor_ticks"))
+        grid_style = str(
+            st.selectbox(
+                "Grade de fundo (Grid)",
+                options=list(ui_theme.GRID_STYLES_VALIDOS),
+                key="glb_grid_style",
+            )
         )
 
         c_f1, c_f2 = st.columns(2)
-        font_labels = int(c_f1.number_input("Fonte Eixos", 8, 24, 12, key="glb_flab"))
-        font_ticks = int(c_f2.number_input("Fonte Ticks", 7, 22, 10, key="glb_ftck"))
+        font_labels = int(c_f1.number_input("Fonte Eixos", min_value=6, max_value=24, step=1, key="glb_flab"))
+        font_ticks = int(c_f2.number_input("Fonte Ticks", min_value=6, max_value=22, step=1, key="glb_ftck"))
 
         c_f3, c_f4 = st.columns(2)
-        font_legend = int(c_f3.number_input("Fonte Legenda", 7, 22, 10, key="glb_fleg"))
-        spine_lw = float(c_f4.number_input("Espessura Borda", 0.5, 3.5, 1.1, step=0.1, key="glb_slw"))
+        font_legend = int(c_f3.number_input("Fonte Legenda", min_value=6, max_value=22, step=1, key="glb_fleg"))
+        spine_lw = float(c_f4.number_input("Espessura Borda", min_value=0.5, max_value=3.5, step=0.1, key="glb_slw"))
+
+        palette_id = str(
+            st.selectbox(
+                "Paleta de Cores Global",
+                options=list(core_presets.PALETAS_CORES.keys()),
+                format_func=lambda pid: core_presets.ROTULOS_PALETAS.get(pid, pid),
+                key="glb_palette_id",
+            )
+        )
 
         legend_mode = str(
             st.selectbox(
                 "Posição da Legenda",
                 options=list(core_plotting.MODOS_LEGENDA),
                 format_func=lambda m: core_plotting.ROTULOS_MODOS_LEGENDA.get(m, m),
-                index=0,
                 key="glb_legend_mode",
             )
         )
 
     with st.sidebar.expander("🖼️ Dimensões, Imagem e CSV", expanded=True):
         c_w, c_h = st.columns(2)
-        fig_w = float(c_w.number_input("Largura (pol)", 4.0, 18.0, 7.8, step=0.2, key="glb_figw"))
-        fig_h = float(c_h.number_input("Altura (pol)", 3.0, 14.0, 5.5, step=0.2, key="glb_figh"))
+        fig_w = float(c_w.number_input("Largura (pol)", min_value=2.0, max_value=18.0, step=0.05, key="glb_figw"))
+        fig_h = float(c_h.number_input("Altura (pol)", min_value=1.8, max_value=14.0, step=0.05, key="glb_figh"))
 
         c_d, c_fmt = st.columns(2)
-        export_dpi = int(c_d.selectbox("Resolução (DPI)", [300, 600, 150], index=0, key="glb_dpi"))
-        export_fmt = str(c_fmt.selectbox("Formato Figura", ["PNG", "PDF", "SVG", "TIFF"], index=0, key="glb_fmt"))
+        export_dpi = int(c_d.selectbox("Resolução (DPI)", options=list(ui_theme.EXPORT_DPIS_VALIDOS), key="glb_dpi"))
+        export_fmt = str(c_fmt.selectbox("Formato Figura", options=list(ui_theme.EXPORT_FMTS_VALIDOS), key="glb_fmt"))
 
-        transparent_bg = st.checkbox("Fundo transparente na imagem", value=False, key="glb_transp")
-        modo_csv = st.radio(
-            "Padrão de Exportação CSV",
-            options=[
-                "Internacional ( , e . | UTF-8 )",
-                "Excel Brasil ( ; e , | UTF-8 BOM )",
-            ],
-            index=0,
-            key="glb_csv_br",
+        transparent_bg = bool(st.checkbox("Fundo transparente na imagem", key="glb_transp"))
+        csv_br = bool(
+            st.radio(
+                "Padrão de Exportação CSV",
+                options=[False, True],
+                format_func=lambda v: (
+                    "Excel Brasil ( ; e , | UTF-8 BOM )"
+                    if v
+                    else "Internacional ( , e . | UTF-8 )"
+                ),
+                key="glb_csv_br",
+            )
         )
-        csv_br = modo_csv.startswith("Excel Brasil")
+
+    st.sidebar.button(
+        "↺ Restaurar padrão",
+        key="glb_reset_plot_prefs",
+        on_click=_ao_restaurar_padrao_grafico,
+        use_container_width=True,
+        help="Restaura fontes, dimensões, legenda e exportação para os padrões do Lab Suite.",
+    )
 
     with st.sidebar.expander("🧩 Instalar / Gerenciar Add-ons", expanded=False):
         if addons_ativos:
@@ -736,7 +858,41 @@ def render_sidebar_global(
                 st.caption(f"❌ `{err['arquivo']}`")
                 st.code(err["erro"], language="text")
 
+    line_width = float(st.session_state.get("_glb_line_width", 1.5))
+    marker_size = float(st.session_state.get("_glb_marker_size", 4.5))
+    legend_mode_norm = core_plotting.normalizar_modo_legenda(legend_mode)
+
+    novas_plot_prefs = {
+        "preset_id": preset_id_sel,
+        "palette_id": palette_id,
+        "font_family": font_family,
+        "usar_virgula": usar_virgula,
+        "tick_dir": tick_dir,
+        "ticks_top_right": ticks_top_right,
+        "minor_ticks": minor_ticks,
+        "grid_style": grid_style,
+        "legend_mode": legend_mode_norm,
+        "fig_w": fig_w,
+        "fig_h": fig_h,
+        "font_labels": font_labels,
+        "font_ticks": font_ticks,
+        "font_legend": font_legend,
+        "spine_lw": spine_lw,
+        "line_width": line_width,
+        "marker_size": marker_size,
+        "export_dpi": export_dpi,
+        "export_fmt": export_fmt,
+        "transparent_bg": transparent_bg,
+        "csv_br": csv_br,
+    }
+    prefs_atualizadas, plot_mudou = ui_theme.atualizar_plot_prefs(prefs_atuais, novas_plot_prefs)
+    if plot_mudou:
+        ui_theme.salvar_preferencias(prefs_atualizadas)
+
     return {
+        "preset_id": preset_id_sel,
+        "palette_id": palette_id,
+        "palette": tuple(core_presets.PALETAS_CORES[palette_id]),
         "font_family": font_family,
         "usar_virgula": usar_virgula,
         "tick_dir": tick_dir,
@@ -746,8 +902,10 @@ def render_sidebar_global(
         "font_labels": font_labels,
         "font_ticks": font_ticks,
         "font_legend": font_legend,
-        "legend_mode": core_plotting.normalizar_modo_legenda(legend_mode),
+        "legend_mode": legend_mode_norm,
         "spine_lw": spine_lw,
+        "line_width": line_width,
+        "marker_size": marker_size,
         "fig_w": fig_w,
         "fig_h": fig_h,
         "export_dpi": export_dpi,

@@ -175,3 +175,130 @@ class TestUIThemeCSS:
         b64 = ui_theme.carregar_icone_base64(RAIZ_PROJETO / "assets" / "icons" / "lab_suite.ico")
         assert isinstance(b64, str) and len(b64) > 100
         assert ui_theme.carregar_icone_base64(tmp_path / "nao_existe.ico") is None
+
+
+class TestPersistenciaPlotPrefs:
+    def test_roundtrip_completo_sanitizacao_economia_escrita_e_reset(self, tmp_path):
+        arq = tmp_path / ".lab_suite_prefs.json"
+        custom_plot = {
+            "preset_id": "artigo_coluna_simples",
+            "palette_id": "okabe_ito",
+            "font_family": "serif",
+            "usar_virgula": False,
+            "tick_dir": "out",
+            "ticks_top_right": False,
+            "minor_ticks": False,
+            "grid_style": "Tracejada suave",
+            "legend_mode": "fora_direita",
+            "fig_w": 3.35,
+            "fig_h": 2.6,
+            "font_labels": 9,
+            "font_ticks": 8,
+            "font_legend": 8,
+            "spine_lw": 0.8,
+            "line_width": 1.2,
+            "marker_size": 3.5,
+            "export_dpi": 600,
+            "export_fmt": "PDF",
+            "transparent_bg": True,
+            "csv_br": True,
+        }
+        prefs_init = {
+            "theme": "brasil",
+            "enabled_community_addons": ["addon_egt_transferencia.py"],
+        }
+        prefs_att, mudou = ui_theme.atualizar_plot_prefs(prefs_init, custom_plot)
+        assert mudou is True
+        assert prefs_att["theme"] == "brasil"
+        assert prefs_att["enabled_community_addons"] == ["addon_egt_transferencia.py"]
+        assert ui_theme.salvar_preferencias(prefs_att, arq) is True
+
+        lido = ui_theme.carregar_preferencias(arq)
+        assert lido["theme"] == "brasil"
+        assert lido["enabled_community_addons"] == ["addon_egt_transferencia.py"]
+        assert ui_theme.obter_plot_prefs(lido) == custom_plot
+
+        # Sem mudança efetiva -> não reescreve em disco
+        _, mudou_depois = ui_theme.atualizar_plot_prefs(lido, custom_plot)
+        assert mudou_depois is False
+
+        # Alternar community add-on preserva plot_prefs
+        com_comm = app.alternar_community_addon_prefs(lido, "addon_egt_transferencia.py", False)
+        assert com_comm["enabled_community_addons"] == []
+        assert ui_theme.obter_plot_prefs(com_comm) == custom_plot
+
+        # Resetar restaura apenas plot_prefs preservando theme e community add-ons
+        resetado = ui_theme.resetar_plot_prefs(lido)
+        assert resetado["theme"] == "brasil"
+        assert resetado["enabled_community_addons"] == ["addon_egt_transferencia.py"]
+        assert ui_theme.obter_plot_prefs(resetado) == ui_theme.PLOT_PREFS_PADRAO
+
+    def test_sanitizacao_plot_prefs_com_chaves_desconhecidas_alias_grid_e_valores_invalidos(self, tmp_path):
+        padrao = ui_theme.PLOT_PREFS_PADRAO
+        assert ui_theme.sanitizar_plot_prefs("invalido") == padrao
+        assert ui_theme.sanitizar_plot_prefs(None) == padrao
+
+        sujo = {
+            "preset_id": "inexistente",
+            "palette_id": "neon",
+            "font_family": "comic_sans",
+            "usar_virgula": "sim",
+            "tick_dir": "diagonal",
+            "ticks_top_right": 1,
+            "minor_ticks": None,
+            "grid": "Sólida fina",  # alias aceito
+            "legend_mode": "no_meio",
+            "fig_w": -5.0,
+            "fig_h": 999.0,
+            "font_labels": True,  # bool não pode passar como int
+            "font_ticks": 3,
+            "font_legend": 50,
+            "spine_lw": float("nan"),
+            "line_width": -1.0,
+            "marker_size": 99.0,
+            "export_dpi": 123,
+            "export_fmt": "svg",  # normalizado para SVG
+            "transparent_bg": "nao",
+            "csv_br": False,
+            "campo_desconhecido": 42,
+        }
+        limpo = ui_theme.sanitizar_plot_prefs(sujo)
+        assert "campo_desconhecido" not in limpo
+        assert limpo["grid_style"] == "Sólida fina"
+        assert limpo["export_fmt"] == "SVG"
+        assert limpo["preset_id"] == padrao["preset_id"]
+        assert limpo["palette_id"] == padrao["palette_id"]
+        assert limpo["font_family"] == padrao["font_family"]
+        assert limpo["fig_w"] == padrao["fig_w"]
+        assert limpo["fig_h"] == padrao["fig_h"]
+        assert limpo["font_labels"] == padrao["font_labels"]
+        assert limpo["spine_lw"] == padrao["spine_lw"]
+        assert limpo["export_dpi"] == padrao["export_dpi"]
+        assert limpo["legend_mode"] == padrao["legend_mode"]
+
+        # Arquivo com JSON corrompido cai limpo no padrão sem exceção
+        arq_corr = tmp_path / ".lab_suite_prefs.json"
+        arq_corr.write_text('{"theme": "lab_light", "plot_prefs": ', encoding="utf-8")
+        prefs_corr = ui_theme.carregar_preferencias(arq_corr)
+        assert ui_theme.obter_plot_prefs(prefs_corr) == padrao
+
+    def test_helpers_estado_sidebar_sincronizacao_e_preset_dimensao(self):
+        state = {}
+        app._sincronizar_widgets_plot_prefs(
+            state,
+            {"font_family": "monospace", "legend_mode": "fora_abaixo", "csv_br": True},
+        )
+        assert state["glb_font_family"] == "monospace"
+        assert state["glb_legend_mode"] == "fora_abaixo"
+        assert state["glb_csv_br"] is True
+        assert state["glb_figw"] == 7.8
+
+        # Aplicar preset de coluna simples atualiza dimensões e fontes sem apagar escolhas de fonte/legenda/CSV
+        app._aplicar_preset_dimensao_no_estado(state, "artigo_coluna_simples")
+        assert state["glb_dim_preset"] == "artigo_coluna_simples"
+        assert state["glb_figw"] == 3.35
+        assert state["glb_figh"] == 2.6
+        assert state["glb_flab"] == 9
+        assert state["glb_font_family"] == "monospace"
+        assert state["glb_legend_mode"] == "fora_abaixo"
+        assert state["glb_csv_br"] is True

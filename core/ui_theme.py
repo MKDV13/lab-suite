@@ -12,11 +12,15 @@ import functools
 import html
 import io
 import json
+import math
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import streamlit as st
+
+from core.plotting import MODOS_LEGENDA, normalizar_modo_legenda
+from core.presets_export import PALETAS_CORES, PRESETS_DIMENSAO
 
 TEMA_DARK = "lab_dark"
 TEMA_CLASSIC_DARK = "classic_dark"
@@ -34,6 +38,163 @@ RAIZ_PROJETO = Path(__file__).resolve().parents[1]
 PREFS_PATH_PADRAO = RAIZ_PROJETO / ".lab_suite_prefs.json"
 ICONE_PADRAO = RAIZ_PROJETO / "assets" / "icons" / "lab_suite.ico"
 
+FONT_FAMILIES_VALIDAS = ("sans-serif", "serif", "monospace")
+TICK_DIRS_VALIDOS = ("in", "out", "inout")
+GRID_STYLES_VALIDOS = ("Desativada (Padrão Origin)", "Tracejada suave", "Sólida fina")
+EXPORT_DPIS_VALIDOS = (150, 300, 600)
+EXPORT_FMTS_VALIDOS = ("PNG", "PDF", "SVG", "TIFF")
+
+PLOT_PREFS_PADRAO: Dict[str, Any] = {
+    "preset_id": "padrao_lab_suite",
+    "palette_id": "origin_classico",
+    "font_family": "sans-serif",
+    "usar_virgula": True,
+    "tick_dir": "in",
+    "ticks_top_right": True,
+    "minor_ticks": True,
+    "grid_style": "Desativada (Padrão Origin)",
+    "legend_mode": "interna",
+    "fig_w": 7.8,
+    "fig_h": 5.5,
+    "font_labels": 12,
+    "font_ticks": 10,
+    "font_legend": 10,
+    "spine_lw": 1.1,
+    "line_width": 1.5,
+    "marker_size": 4.5,
+    "export_dpi": 300,
+    "export_fmt": "PNG",
+    "transparent_bg": False,
+    "csv_br": False,
+}
+
+
+def _validar_float_pref(valor: Any, minimo: float, maximo: float, padrao: float, *, casas: int = 2) -> float:
+    if isinstance(valor, bool) or not isinstance(valor, (int, float)):
+        return float(padrao)
+    fv = float(valor)
+    if not math.isfinite(fv) or fv < minimo or fv > maximo:
+        return float(padrao)
+    return round(fv, casas)
+
+
+def _validar_int_pref(valor: Any, minimo: int, maximo: int, padrao: int) -> int:
+    if isinstance(valor, bool):
+        return int(padrao)
+    if isinstance(valor, int):
+        iv = valor
+    elif isinstance(valor, float) and math.isfinite(valor) and valor.is_integer():
+        iv = int(valor)
+    else:
+        return int(padrao)
+    if iv < minimo or iv > maximo:
+        return int(padrao)
+    return iv
+
+
+def sanitizar_plot_prefs(dados: Any) -> Dict[str, Any]:
+    """Normaliza `plot_prefs` com validação de tipos e faixas, retornando fallback limpo em caso de erro."""
+    padrao = dict(PLOT_PREFS_PADRAO)
+    if not isinstance(dados, Mapping):
+        return padrao
+
+    preset_raw = dados.get("preset_id")
+    preset_id = str(preset_raw).strip() if isinstance(preset_raw, str) else padrao["preset_id"]
+    if preset_id not in PRESETS_DIMENSAO:
+        preset_id = padrao["preset_id"]
+
+    pal_raw = dados.get("palette_id")
+    palette_id = str(pal_raw).strip() if isinstance(pal_raw, str) else padrao["palette_id"]
+    if palette_id not in PALETAS_CORES:
+        palette_id = padrao["palette_id"]
+
+    ff_raw = dados.get("font_family")
+    font_family = str(ff_raw).strip() if isinstance(ff_raw, str) else padrao["font_family"]
+    if font_family not in FONT_FAMILIES_VALIDAS:
+        font_family = padrao["font_family"]
+
+    td_raw = dados.get("tick_dir")
+    tick_dir = str(td_raw).strip() if isinstance(td_raw, str) else padrao["tick_dir"]
+    if tick_dir not in TICK_DIRS_VALIDOS:
+        tick_dir = padrao["tick_dir"]
+
+    grid_raw = dados.get("grid_style", dados.get("grid"))
+    grid_style = str(grid_raw).strip() if isinstance(grid_raw, str) else padrao["grid_style"]
+    if grid_style not in GRID_STYLES_VALIDOS:
+        grid_style = padrao["grid_style"]
+
+    dpi_raw = dados.get("export_dpi")
+    if isinstance(dpi_raw, int) and not isinstance(dpi_raw, bool) and dpi_raw in EXPORT_DPIS_VALIDOS:
+        export_dpi = int(dpi_raw)
+    else:
+        export_dpi = int(padrao["export_dpi"])
+
+    fmt_raw = dados.get("export_fmt")
+    export_fmt = str(fmt_raw).strip().upper() if isinstance(fmt_raw, str) else padrao["export_fmt"]
+    if export_fmt not in EXPORT_FMTS_VALIDOS:
+        export_fmt = padrao["export_fmt"]
+
+    leg_raw = dados.get("legend_mode")
+    legend_mode = (
+        normalizar_modo_legenda(leg_raw)
+        if isinstance(leg_raw, str) and leg_raw.strip().lower() in MODOS_LEGENDA
+        else padrao["legend_mode"]
+    )
+
+    return {
+        "preset_id": preset_id,
+        "palette_id": palette_id,
+        "font_family": font_family,
+        "usar_virgula": bool(dados["usar_virgula"]) if isinstance(dados.get("usar_virgula"), bool) else padrao["usar_virgula"],
+        "tick_dir": tick_dir,
+        "ticks_top_right": bool(dados["ticks_top_right"]) if isinstance(dados.get("ticks_top_right"), bool) else padrao["ticks_top_right"],
+        "minor_ticks": bool(dados["minor_ticks"]) if isinstance(dados.get("minor_ticks"), bool) else padrao["minor_ticks"],
+        "grid_style": grid_style,
+        "legend_mode": legend_mode,
+        "fig_w": _validar_float_pref(dados.get("fig_w"), 2.0, 18.0, padrao["fig_w"], casas=2),
+        "fig_h": _validar_float_pref(dados.get("fig_h"), 1.8, 14.0, padrao["fig_h"], casas=2),
+        "font_labels": _validar_int_pref(dados.get("font_labels"), 6, 24, padrao["font_labels"]),
+        "font_ticks": _validar_int_pref(dados.get("font_ticks"), 6, 22, padrao["font_ticks"]),
+        "font_legend": _validar_int_pref(dados.get("font_legend"), 6, 22, padrao["font_legend"]),
+        "spine_lw": _validar_float_pref(dados.get("spine_lw"), 0.5, 3.5, padrao["spine_lw"], casas=2),
+        "line_width": _validar_float_pref(dados.get("line_width"), 0.5, 5.0, padrao["line_width"], casas=2),
+        "marker_size": _validar_float_pref(dados.get("marker_size"), 1.0, 15.0, padrao["marker_size"], casas=2),
+        "export_dpi": export_dpi,
+        "export_fmt": export_fmt,
+        "transparent_bg": bool(dados["transparent_bg"]) if isinstance(dados.get("transparent_bg"), bool) else padrao["transparent_bg"],
+        "csv_br": bool(dados["csv_br"]) if isinstance(dados.get("csv_br"), bool) else padrao["csv_br"],
+    }
+
+
+def obter_plot_prefs(prefs: Any) -> Dict[str, Any]:
+    """Retorna `plot_prefs` sanitizado a partir de um dicionário completo de preferências."""
+    bruto = prefs.get("plot_prefs") if isinstance(prefs, Mapping) else None
+    return sanitizar_plot_prefs(bruto)
+
+
+def atualizar_plot_prefs(
+    prefs: Mapping[str, Any],
+    novas_plot_prefs: Mapping[str, Any],
+) -> Tuple[Dict[str, Any], bool]:
+    """
+    Atualiza `plot_prefs` preservando `theme` e `enabled_community_addons`.
+    Retorna `(prefs_atualizadas, mudou)` para evitar gravações redundantes em disco.
+    """
+    limpas = sanitizar_preferencias(prefs)
+    atuais = obter_plot_prefs(limpas)
+    novas = sanitizar_plot_prefs(novas_plot_prefs)
+    if novas == atuais:
+        return limpas, False
+    limpas["plot_prefs"] = novas
+    return limpas, True
+
+
+def resetar_plot_prefs(prefs: Mapping[str, Any]) -> Dict[str, Any]:
+    """Restaura apenas `plot_prefs` para os valores padrão mantendo tema e add-ons comunitários."""
+    limpas = sanitizar_preferencias(prefs)
+    limpas["plot_prefs"] = dict(PLOT_PREFS_PADRAO)
+    return limpas
+
 
 def normalizar_tema(tema: Any) -> str:
     """Retorna um identificador de tema válido (`lab_dark`, `classic_dark`, `lab_light` ou `brasil`; padrão `lab_dark`)."""
@@ -45,7 +206,7 @@ def normalizar_tema(tema: Any) -> str:
 
 
 def sanitizar_preferencias(dados: Any) -> Dict[str, Any]:
-    """Normaliza preferências para tipos simples válidos (`theme`, `enabled_community_addons`)."""
+    """Normaliza preferências para tipos simples válidos (`theme`, `enabled_community_addons` e `plot_prefs` opcional)."""
     if not isinstance(dados, Mapping):
         return {"theme": TEMA_DARK, "enabled_community_addons": []}
 
@@ -62,10 +223,13 @@ def sanitizar_preferencias(dados: Any) -> Dict[str, Any]:
                     vistos.add(nome)
                     habilitados.append(nome)
 
-    return {
+    resultado: Dict[str, Any] = {
         "theme": tema,
         "enabled_community_addons": habilitados,
     }
+    if "plot_prefs" in dados:
+        resultado["plot_prefs"] = sanitizar_plot_prefs(dados.get("plot_prefs"))
+    return resultado
 
 
 def carregar_preferencias(caminho: Optional[Path] = None) -> Dict[str, Any]:

@@ -108,6 +108,146 @@ ROTULOS_PALETAS: Dict[str, str] = {
 
 
 # ==============================================================================
+# PRESETS DE DIMENSÃO PARA PERIÓDICOS CIENTÍFICOS E APRESENTAÇÕES
+# ==============================================================================
+CM_POR_POLEGADA = 2.54
+
+
+def cm_para_polegadas(cm: float, casas: int = 2) -> float:
+    """Converte medida física em centímetros para polegadas (`Matplotlib figsize`)."""
+    val = float(cm) / CM_POR_POLEGADA
+    return round(val, int(casas))
+
+
+@dataclass(frozen=True)
+class PresetDimensaoPeriodico:
+    """Preset global de dimensões físicas (cm -> pol) e escala proporcional de fontes/bordas."""
+
+    id: str
+    nome: str
+    descricao: str
+    fig_w: float
+    fig_h: float
+    font_labels: int
+    font_ticks: int
+    font_legend: int
+    spine_lw: float
+    line_width: float
+    marker_size: float
+    largura_cm: Optional[float] = None
+    altura_cm: Optional[float] = None
+
+
+PRESETS_DIMENSAO: "OrderedDict[str, PresetDimensaoPeriodico]" = OrderedDict(
+    [
+        (
+            "padrao_lab_suite",
+            PresetDimensaoPeriodico(
+                id="padrao_lab_suite",
+                nome="Padrão Lab Suite (7,8 × 5,5 pol)",
+                descricao="Dimensões e escala padrão equilibradas do Lab Suite.",
+                fig_w=7.8,
+                fig_h=5.5,
+                font_labels=12,
+                font_ticks=10,
+                font_legend=10,
+                spine_lw=1.1,
+                line_width=1.5,
+                marker_size=4.5,
+            ),
+        ),
+        (
+            "artigo_coluna_simples",
+            PresetDimensaoPeriodico(
+                id="artigo_coluna_simples",
+                nome="Artigo — Coluna Simples (8,5 cm)",
+                descricao="Largura de 1 coluna em periódicos (Nature/ACS/Wiley: 8,5 cm ≈ 3,35 × 2,60 pol) com fontes compactas.",
+                largura_cm=8.5,
+                altura_cm=6.6,
+                fig_w=cm_para_polegadas(8.5),
+                fig_h=cm_para_polegadas(6.6),
+                font_labels=9,
+                font_ticks=8,
+                font_legend=8,
+                spine_lw=0.8,
+                line_width=1.2,
+                marker_size=3.5,
+            ),
+        ),
+        (
+            "artigo_coluna_dupla",
+            PresetDimensaoPeriodico(
+                id="artigo_coluna_dupla",
+                nome="Artigo — Coluna Dupla (17,8 cm)",
+                descricao="Largura de 2 colunas / página inteira (17,8 cm ≈ 7,01 × 4,50 pol) para figuras largas.",
+                largura_cm=17.8,
+                altura_cm=11.43,
+                fig_w=cm_para_polegadas(17.8),
+                fig_h=cm_para_polegadas(11.43),
+                font_labels=11,
+                font_ticks=9,
+                font_legend=9,
+                spine_lw=1.0,
+                line_width=1.5,
+                marker_size=4.2,
+            ),
+        ),
+        (
+            "slide_16_9",
+            PresetDimensaoPeriodico(
+                id="slide_16_9",
+                nome="Slide 16:9 / Apresentação (10,0 × 5,6 pol)",
+                descricao="Formato panorâmico para projeção e seminários (25,4 × 14,2 cm) com fontes e traços ampliados.",
+                largura_cm=25.4,
+                altura_cm=14.22,
+                fig_w=cm_para_polegadas(25.4),
+                fig_h=cm_para_polegadas(14.22),
+                font_labels=15,
+                font_ticks=13,
+                font_legend=12,
+                spine_lw=1.5,
+                line_width=2.2,
+                marker_size=6.0,
+            ),
+        ),
+    ]
+)
+
+
+def listar_presets_dimensao() -> List[PresetDimensaoPeriodico]:
+    """Devolve todos os presets de dimensão para periódicos e apresentações."""
+    return list(PRESETS_DIMENSAO.values())
+
+
+def obter_preset_dimensao(preset_id: str) -> PresetDimensaoPeriodico:
+    """Devolve o preset de dimensão pelo identificador ou levanta `ValueError` claro."""
+    if preset_id not in PRESETS_DIMENSAO:
+        raise ValueError(
+            f"Preset de dimensão desconhecido: '{preset_id}'. Opções: {list(PRESETS_DIMENSAO.keys())}."
+        )
+    return PRESETS_DIMENSAO[preset_id]
+
+
+def aplicar_preset_dimensao_cfg(
+    cfg_plot: Optional[Mapping[str, Any]],
+    preset_id: str,
+) -> Dict[str, Any]:
+    """Aplica dimensões físicas, fontes e espessuras proporcionais sem mutar `cfg_plot`."""
+    base: Dict[str, Any] = dict(cfg_plot or {})
+    preset = obter_preset_dimensao(preset_id)
+    base["preset_id"] = preset.id
+    base["fig_w"] = float(preset.fig_w)
+    base["fig_h"] = float(preset.fig_h)
+    base["font_labels"] = int(preset.font_labels)
+    base["font_ticks"] = int(preset.font_ticks)
+    base["font_legend"] = int(preset.font_legend)
+    base["spine_lw"] = float(preset.spine_lw)
+    base["line_width"] = float(preset.line_width)
+    base["marker_size"] = float(preset.marker_size)
+    return base
+
+
+# ==============================================================================
 # PRESETS DE VISUALIZAÇÃO E EXPORTAÇÃO
 # ==============================================================================
 @dataclass(frozen=True)
@@ -336,7 +476,13 @@ def aplicar_preset_cfg(
         if valor is not None:
             base[campo] = valor
 
-    pal_id = palette_override if palette_override else preset.palette_id
+    pal_base = base.get("palette_id")
+    if palette_override:
+        pal_id = palette_override
+    elif preset.id == "sidebar_global" and isinstance(pal_base, str) and pal_base in PALETAS_CORES:
+        pal_id = pal_base
+    else:
+        pal_id = preset.palette_id
     cores = obter_paleta(pal_id)
 
     if formato_override:
@@ -355,8 +501,22 @@ def aplicar_preset_cfg(
     base["preset_nome"] = preset.nome
     base["palette_id"] = pal_id
     base["palette"] = tuple(cores)
-    base["line_width"] = float(preset.line_width)
-    base["marker_size"] = float(preset.marker_size)
+    if preset.id == "sidebar_global":
+        lw_raw = base.get("line_width")
+        ms_raw = base.get("marker_size")
+        base["line_width"] = (
+            float(lw_raw)
+            if isinstance(lw_raw, (int, float)) and not isinstance(lw_raw, bool)
+            else float(preset.line_width)
+        )
+        base["marker_size"] = (
+            float(ms_raw)
+            if isinstance(ms_raw, (int, float)) and not isinstance(ms_raw, bool)
+            else float(preset.marker_size)
+        )
+    else:
+        base["line_width"] = float(preset.line_width)
+        base["marker_size"] = float(preset.marker_size)
     return base
 
 
