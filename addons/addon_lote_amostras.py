@@ -893,9 +893,15 @@ def _secao_resultados(
                     if len(pares_exib) > 1:
                         st.markdown(f"**{sub.sufixo or item.amostra}**")
                     for sid in sids_sub:
-                        fig = tec.gerar_saida(sub, sid, cfg_efetivo)
-                        st.pyplot(fig)
-                        plt.close(fig)
+                        fig = None
+                        try:
+                            fig = tec.gerar_saida(sub, sid, cfg_efetivo)
+                            st.pyplot(fig)
+                        except Exception as exc:  # noqa: BLE001 - falha em uma saída não impede as demais
+                            msg_aviso(f"Saída '{sid}' indisponível para '{item.amostra}': {type(exc).__name__}: {exc}")
+                        finally:
+                            if fig is not None:
+                                plt.close(fig)
             except Exception as exc:  # noqa: BLE001 - pré-visualização nunca derruba a aba
                 msg_aviso(f"Não foi possível gerar os gráficos: {type(exc).__name__}: {exc}")
 
@@ -925,16 +931,22 @@ def _secao_resultados(
                     ]
                     sids_g = nucleo.saidas_efetivas(linhas_prim[0], tec_g, saidas) if linhas_prim else list(tec_g.saidas_padrao)
                     for sid in sids_g:
-                        fig = nucleo.gerar_figura_grupo_tecnica(
-                            tec_g,
-                            series_g,
-                            sid,
-                            cfg_efetivo,
-                            rotulos_custom=rotulos_custom,
-                            titulo_custom=titulo_custom,
-                        )
-                        st.pyplot(fig)
-                        plt.close(fig)
+                        fig = None
+                        try:
+                            fig = nucleo.gerar_figura_grupo_tecnica(
+                                tec_g,
+                                series_g,
+                                sid,
+                                cfg_efetivo,
+                                rotulos_custom=rotulos_custom,
+                                titulo_custom=titulo_custom,
+                            )
+                            st.pyplot(fig)
+                        except Exception as exc:  # noqa: BLE001
+                            msg_aviso(f"Saída '{sid}' indisponível para o grupo #{num_sel}: {type(exc).__name__}: {exc}")
+                        finally:
+                            if fig is not None:
+                                plt.close(fig)
                 except Exception as exc:  # noqa: BLE001
                     msg_aviso(f"Não foi possível gerar o gráfico conjunto: {type(exc).__name__}: {exc}")
 
@@ -1049,11 +1061,19 @@ def _gerar_zip(
         sids_item = nucleo.saidas_efetivas(linhas_item[0], tec, saidas) if linhas_item else list(tec.saidas_padrao)
         try:
             subs = _calcular_subs_item(item, linhas, tecnicas, arquivos_por_chave, parametros, opcoes_parser)
-            for sub in subs:
-                for sid in sids_item:
-                    fig = tec.gerar_saida(sub, sid, cfg_plot)
-                    nome = nucleo.nome_registro(item.amostra, sub.sufixo)
-                    pacote.adicionar_figura(f"figuras/{_nome_seguro(nome)}__{item.tecnica}__{sid}", fig, fechar=True)
+            pares_zip = (
+                tec.preparar_subs_exibicao(item.amostra, subs, sids_item)
+                if tec.preparar_subs_exibicao is not None
+                else [(s, list(sids_item)) for s in subs]
+            )
+            for sub, sids_sub in pares_zip:
+                for sid in sids_sub:
+                    try:
+                        fig = tec.gerar_saida(sub, sid, cfg_plot)
+                        nome = nucleo.nome_registro(item.amostra, sub.sufixo)
+                        pacote.adicionar_figura(f"figuras/{_nome_seguro(nome)}__{item.tecnica}__{sid}", fig, fechar=True)
+                    except Exception as exc:  # noqa: BLE001
+                        pacote.registrar_aviso(f"{item.amostra} · {tec.rotulo} ({sid}): {type(exc).__name__}: {exc}")
         except Exception as exc:  # noqa: BLE001
             pacote.registrar_aviso(f"{item.amostra} · {tec.rotulo}: {type(exc).__name__}: {exc}")
 
@@ -1093,15 +1113,18 @@ def _gerar_zip(
             ]
             sids_g = nucleo.saidas_efetivas(linhas_prim[0], tec_g, saidas) if linhas_prim else list(tec_g.saidas_padrao)
             for sid in sids_g:
-                fig = nucleo.gerar_figura_grupo_tecnica(
-                    tec_g,
-                    series_g,
-                    sid,
-                    cfg_plot,
-                    rotulos_custom=rotulos_custom,
-                    titulo_custom=titulo_custom,
-                )
-                pacote.adicionar_figura(f"figuras/grafico_{num_graf:02d}__{tid_g}__{sid}", fig, fechar=True)
+                try:
+                    fig = nucleo.gerar_figura_grupo_tecnica(
+                        tec_g,
+                        series_g,
+                        sid,
+                        cfg_plot,
+                        rotulos_custom=rotulos_custom,
+                        titulo_custom=titulo_custom,
+                    )
+                    pacote.adicionar_figura(f"figuras/grafico_{num_graf:02d}__{tid_g}__{sid}", fig, fechar=True)
+                except Exception as exc:  # noqa: BLE001
+                    pacote.registrar_aviso(f"Gráfico #{num_graf} · {tec_g.rotulo} ({sid}): {type(exc).__name__}: {exc}")
         except Exception as exc:  # noqa: BLE001
             pacote.registrar_aviso(f"Gráfico #{num_graf} · {tec_g.rotulo}: {type(exc).__name__}: {exc}")
 

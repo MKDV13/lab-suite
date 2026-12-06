@@ -1978,6 +1978,7 @@ def plotar_legenda_isolada(
     plt.rcParams["mathtext.fontset"] = "dejavusans" if cfg_plot.get("font_family") == "sans-serif" else "stix"
 
     fig, ax = plt.subplots(figsize=(larg, alt), dpi=150)
+    fig.patch.set_facecolor("white")
     ax.axis("off")
 
     if handles:
@@ -2027,6 +2028,8 @@ def plotar_transferencia_double_y(
         figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.5))),
         dpi=150,
     )
+    fig.patch.set_facecolor("white")
+    ax.set_facecolor("white")
     lw_base, ms_base = estilo_serie_cfg(cfg_plot)
     lw_ids = max(1.8, lw_base * 1.2)
     lw_igs = max(0.9, lw_base * 0.68)
@@ -2326,6 +2329,9 @@ def plotar_auditoria_ajustes(
     largura_base = max(11.5, float(cfg_plot.get("fig_w", 7.8)) * 1.65)
     altura_base = max(4.2, float(cfg_plot.get("fig_h", 5.5)) * 0.78)
     fig, axes = plt.subplots(1, 3, figsize=(largura_base, altura_base), dpi=150)
+    fig.patch.set_facecolor("white")
+    for ax_sub in axes:
+        ax_sub.set_facecolor("white")
 
     usar_virgula = bool(cfg_plot.get("usar_virgula", True))
     font_labels = int(cfg_plot.get("font_labels", 12))
@@ -2533,8 +2539,8 @@ def plotar_evolucao_vds(
     Gráfico 2×2 para Modo 2 (Variação de VDS): Ion/Ioff, SS, Vth (Ida/Volta) e gm,max vs. VDS.
     """
     validos = [r for r in resultados if r.curva.vds is not None and np.isfinite(r.curva.vds)]
-    if len(validos) < 2:
-        raise ValueError("São necessários pelo menos 2 valores válidos de VDS para plotar a evolução.")
+    if len(validos) < 2 or len(listar_vds_distintos(validos)) < 2:
+        raise ValueError("São necessários pelo menos 2 valores distintos de VDS para plotar a evolução.")
 
     validos = sorted(validos, key=lambda r: float(r.curva.vds))
     vds = np.array([float(r.curva.vds) for r in validos], dtype=float)
@@ -2548,6 +2554,9 @@ def plotar_evolucao_vds(
     larg = max(9.0, float(cfg_plot.get("fig_w", 7.8)) * 1.2)
     alt = max(6.8, float(cfg_plot.get("fig_h", 5.5)) * 1.2)
     fig, axes = plt.subplots(2, 2, figsize=(larg, alt), dpi=150)
+    fig.patch.set_facecolor("white")
+    for ax_sub in axes.ravel():
+        ax_sub.set_facecolor("white")
 
     lw, ms = estilo_serie_cfg(cfg_plot)
     font_labels = int(cfg_plot.get("font_labels", 12))
@@ -2888,7 +2897,10 @@ def plotar_comparacao_figuras_merito(
     alt = max(4.6, float(cfg_plot.get("fig_h", 5.5)) * (1.28 if nrows == 2 else 0.88) + extra_alt_rot + extra_alt_leg)
 
     fig, axes_arr = plt.subplots(nrows, ncols, figsize=(larg, alt), dpi=150, squeeze=False)
+    fig.patch.set_facecolor("white")
     axes_flat = list(axes_arr.ravel())
+    for ax_sub in axes_flat:
+        ax_sub.set_facecolor("white")
     x_pos = np.arange(n_cat, dtype=float)
     fs_xtick = max(7, font_ticks - (2 if n_cat > 8 else 1))
     algum_volta_global = False
@@ -3377,6 +3389,54 @@ def _egt_lote_parsear(
     return ler_arquivo_egt(conteudo, nome_arquivo=nome, opcoes=opcoes)
 
 
+def _param_int(params: Mapping[str, Any], chave: str, padrao: int) -> int:
+    val = params.get(chave)
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return int(padrao)
+    try:
+        num = float(val)
+        return int(num) if math.isfinite(num) else int(padrao)
+    except (TypeError, ValueError):
+        return int(padrao)
+
+
+def _param_float(params: Mapping[str, Any], chave: str, padrao: float) -> float:
+    val = params.get(chave)
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return float(padrao)
+    try:
+        num = float(val)
+        return num if math.isfinite(num) else float(padrao)
+    except (TypeError, ValueError):
+        return float(padrao)
+
+
+def _param_float_pos_opc(params: Mapping[str, Any], chave: str) -> Optional[float]:
+    val = params.get(chave)
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return None
+    try:
+        num = float(val)
+        return num if (math.isfinite(num) and num > 0.0) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _param_str(params: Mapping[str, Any], chave: str, padrao: str) -> str:
+    val = params.get(chave)
+    if val is None:
+        return padrao
+    txt = str(val).strip()
+    return txt or padrao
+
+
+def _modo_comparacao_auto(resultados: Sequence[ResultadoCurvaEGT]) -> str:
+    amostras = {str(r.curva.amostra or r.rotulo).strip() for r in resultados}
+    if len(amostras) >= 2 and len(listar_vds_distintos(resultados)) >= 2:
+        return "amostra_x_vds"
+    return "por_curva"
+
+
 def _egt_lote_calcular(grupo: Sequence[Any], params: Dict[str, Any]) -> List[Any]:
     from core.lote import SubResultado  # noqa: PLC0415 - import tardio sobrevive ao hot-reload de core/
 
@@ -3384,33 +3444,37 @@ def _egt_lote_calcular(grupo: Sequence[Any], params: Dict[str, Any]) -> List[Any
     if not curvas:
         raise ValueError("Nenhuma curva EGT válida encontrada no grupo.")
 
-    tipo_canal = str(params.get("tipo_canal", "n"))
-    janela_ss = int(params.get("janela_ss", 6))
-    r2_min_ss = float(params.get("r2_min_ss", 0.98))
-    janela_vth = int(params.get("janela_vth", 8))
-    r2_min_vth = float(params.get("r2_min_vth", 0.99))
+    tipo_canal = _param_str(params, "tipo_canal", "n")
+    janela_ss = _param_int(params, "janela_ss", 6)
+    r2_min_ss = _param_float(params, "r2_min_ss", 0.98)
+    janela_vth = _param_int(params, "janela_vth", 8)
+    r2_min_vth = _param_float(params, "r2_min_vth", 0.99)
     suavizar_gm = bool(params.get("suavizar_gm", False))
-    savgol_window = int(params.get("savgol_window", 7))
-    ignorar_bordas_gm = int(params.get("ignorar_bordas_gm", 0))
+    savgol_window = _param_int(params, "savgol_window", 7)
+    ignorar_bordas_gm = _param_int(params, "ignorar_bordas_gm", 0)
 
     calc_mob = bool(params.get("calcular_mobilidade", False))
     if calc_mob:
-        w_raw = params.get("w")
-        l_raw = params.get("l")
-        ci_raw = params.get("ci")
-        w_val: Optional[float] = float(w_raw) if (w_raw is not None and float(w_raw) > 0.0) else None
-        l_val: Optional[float] = float(l_raw) if (l_raw is not None and float(l_raw) > 0.0) else None
-        ci_val: Optional[float] = float(ci_raw) if (ci_raw is not None and float(ci_raw) > 0.0) else None
+        w_val = _param_float_pos_opc(params, "w")
+        l_val = _param_float_pos_opc(params, "l")
+        ci_val = _param_float_pos_opc(params, "ci")
     else:
         w_val = None
         l_val = None
         ci_val = None
 
-    unidade_w = str(params.get("unidade_w", "mm"))
-    unidade_l = str(params.get("unidade_l", "µm"))
-    unidade_ci = str(params.get("unidade_ci", "µF/cm²"))
-    n_canais = max(1, int(params.get("n_canais", 1)))
-    origem_geometria = str(params.get("origem_geometria", OPCOES_ORIGEM_GEOMETRIA[0]))
+    unidade_w = _param_str(params, "unidade_w", "mm")
+    unidade_l = _param_str(params, "unidade_l", "µm")
+    unidade_ci = _param_str(params, "unidade_ci", "µF/cm²")
+    if not calc_mob:
+        if unidade_w not in _FATORES_COMPRIMENTO_M:
+            unidade_w = "mm"
+        if unidade_l not in _FATORES_COMPRIMENTO_M:
+            unidade_l = "µm"
+        if unidade_ci not in _FATORES_CI_F_CM2:
+            unidade_ci = "µF/cm²"
+    n_canais = max(1, _param_int(params, "n_canais", 1))
+    origem_geometria = _param_str(params, "origem_geometria", OPCOES_ORIGEM_GEOMETRIA[0])
 
     resultados_grupo: List[ResultadoCurvaEGT] = [
         analisar_curva_egt(
@@ -3469,12 +3533,44 @@ def _egt_lote_calcular(grupo: Sequence[Any], params: Dict[str, Any]) -> List[Any
     return subs
 
 
+def _egt_lote_preparar_exibicao(
+    amostra: str,
+    subs: List[Any],
+    ids_saida: Sequence[str],
+) -> List[Tuple[Any, List[str]]]:
+    """Propaga o nome da amostra canônica e deduplica saídas consolidadas em arquivos multi-aba."""
+    resultados_atualizados: List[ResultadoCurvaEGT] = []
+    for sub in subs:
+        res: ResultadoCurvaEGT = sub.dados["resultado"]
+        rot = f"{amostra} · {sub.sufixo}" if sub.sufixo else amostra
+        res_aj = replace(
+            res,
+            curva=replace(res.curva, amostra=amostra),
+            rotulo=rot,
+        )
+        sub.dados["resultado"] = res_aj
+        resultados_atualizados.append(res_aj)
+
+    saidas_consolidadas = {"evolucao_vds", "comparacao_merito"}
+    pares: List[Tuple[Any, List[str]]] = []
+    for idx_s, sub in enumerate(subs):
+        sub.dados["resultados_grupo"] = resultados_atualizados
+        sids_sub = [
+            sid for sid in ids_saida
+            if not (idx_s > 0 and sid in saidas_consolidadas)
+        ]
+        pares.append((sub, sids_sub))
+    return pares
+
+
 def _egt_lote_figura(sub: Any, id_saida: str, cfg_plot: dict) -> Figure:
     res: ResultadoCurvaEGT = sub.dados["resultado"]
     params = sub.dados.get("params", {})
-    trechos = str(params.get("mostrar_trechos", "ida_volta"))
+    trechos = _param_str(params, "mostrar_trechos", "ida_volta")
     mostrar_igs = bool(params.get("mostrar_igs", True))
+    mostrar_marcadores = bool(params.get("mostrar_marcadores", True))
     diferenciar_ida_volta = bool(params.get("diferenciar_ida_volta", False))
+    legenda_loc = _param_str(params, "legenda_loc", "lower right")
 
     if id_saida == "transferencia_double_y":
         return plotar_transferencia_double_y(
@@ -3482,7 +3578,18 @@ def _egt_lote_figura(sub: Any, id_saida: str, cfg_plot: dict) -> Figure:
             cfg_plot,
             mostrar_trechos=trechos,
             mostrar_igs=mostrar_igs,
+            legenda_loc=legenda_loc,
+            mostrar_marcadores=mostrar_marcadores,
             diferenciar_ida_volta=diferenciar_ida_volta,
+        )
+    if id_saida == "legenda_isolada":
+        return plotar_legenda_isolada(
+            [res],
+            cfg_plot,
+            mostrar_igs=mostrar_igs,
+            mostrar_marcadores=mostrar_marcadores,
+            diferenciar_ida_volta=diferenciar_ida_volta,
+            mostrar_trechos=trechos,
         )
     if id_saida == "auditoria_ajustes":
         return plotar_auditoria_ajustes(
@@ -3493,6 +3600,14 @@ def _egt_lote_figura(sub: Any, id_saida: str, cfg_plot: dict) -> Figure:
     if id_saida == "evolucao_vds":
         lista_vds = sub.dados.get("resultados_grupo") or [res]
         return plotar_evolucao_vds(lista_vds, cfg_plot)
+    if id_saida == "comparacao_merito":
+        lista_grp = sub.dados.get("resultados_grupo") or [res]
+        return plotar_comparacao_figuras_merito(
+            lista_grp,
+            cfg_plot,
+            modo_comparacao=_modo_comparacao_auto(lista_grp),
+            incluir_volta=(trechos != "ida"),
+        )
     raise ValueError(f"Saída EGT desconhecida no lote: '{id_saida}'.")
 
 
@@ -3513,12 +3628,21 @@ def _egt_lote_figura_grupo(
         res: ResultadoCurvaEGT = sub.dados["resultado"]
         base_rot = str(rot_map.get(amostra, "")).strip() or amostra
         rot_final = f"{base_rot} · {sub.sufixo}" if sub.sufixo else base_rot
-        lista_res.append(replace(res, rotulo=rot_final))
+        lista_res.append(
+            replace(
+                res,
+                curva=replace(res.curva, amostra=base_rot),
+                rotulo=rot_final,
+            )
+        )
 
     params0 = series[0][1].dados.get("params", {})
-    trechos = str(params0.get("mostrar_trechos", "ida_volta"))
+    trechos = _param_str(params0, "mostrar_trechos", "ida_volta")
     mostrar_igs = bool(params0.get("mostrar_igs", True))
+    mostrar_marcadores = bool(params0.get("mostrar_marcadores", True))
     diferenciar_ida_volta = bool(params0.get("diferenciar_ida_volta", False))
+    legenda_loc = _param_str(params0, "legenda_loc", "lower right")
+    font_labels = int(cfg_plot.get("font_labels", 12))
 
     if id_saida == "transferencia_double_y":
         fig = plotar_transferencia_double_y(
@@ -3526,22 +3650,56 @@ def _egt_lote_figura_grupo(
             cfg_plot,
             mostrar_trechos=trechos,
             mostrar_igs=mostrar_igs,
+            legenda_loc=legenda_loc,
+            mostrar_marcadores=mostrar_marcadores,
             diferenciar_ida_volta=diferenciar_ida_volta,
         )
-        if titulo_custom and fig.axes:
-            fig.axes[0].set_title(titulo_custom, fontsize=int(cfg_plot.get("font_labels", 12)), pad=8)
-            fig.tight_layout()
+        if titulo_custom:
+            if legenda_loc in ("fora_direita", "fora_acima", "fora_abaixo"):
+                fig.suptitle(titulo_custom, fontsize=font_labels + 1, fontweight="bold")
+                rects = {
+                    "fora_direita": (0.0, 0.0, 0.78, 0.94),
+                    "fora_acima": (0.0, 0.0, 1.0, 0.80),
+                    "fora_abaixo": (0.0, 0.14, 1.0, 0.94),
+                }
+                fig.tight_layout(rect=rects[legenda_loc])
+            elif fig.axes:
+                fig.axes[0].set_title(titulo_custom, fontsize=font_labels, pad=8)
+                fig.tight_layout()
+        return fig
+    if id_saida == "legenda_isolada":
+        fig = plotar_legenda_isolada(
+            lista_res,
+            cfg_plot,
+            mostrar_igs=mostrar_igs,
+            mostrar_marcadores=mostrar_marcadores,
+            diferenciar_ida_volta=diferenciar_ida_volta,
+            mostrar_trechos=trechos,
+        )
+        if titulo_custom:
+            fig.suptitle(titulo_custom, fontsize=font_labels + 1, fontweight="bold")
+            fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.90))
         return fig
     if id_saida == "evolucao_vds":
         fig = plotar_evolucao_vds(lista_res, cfg_plot)
         if titulo_custom:
-            fig.suptitle(titulo_custom, fontsize=int(cfg_plot.get("font_labels", 12)) + 1, fontweight="bold")
+            fig.suptitle(titulo_custom, fontsize=font_labels + 1, fontweight="bold")
             fig.tight_layout()
+        return fig
+    if id_saida == "comparacao_merito":
+        fig = plotar_comparacao_figuras_merito(
+            lista_res,
+            cfg_plot,
+            modo_comparacao=_modo_comparacao_auto(lista_res),
+            incluir_volta=(trechos != "ida"),
+        )
+        if titulo_custom:
+            fig.suptitle(titulo_custom, fontsize=font_labels + 1, fontweight="bold", y=0.985)
         return fig
     if id_saida == "auditoria_ajustes":
         fig = plotar_auditoria_ajustes(lista_res[0], cfg_plot, mostrar_volta=(trechos != "ida"))
         if titulo_custom:
-            fig.suptitle(titulo_custom, fontsize=int(cfg_plot.get("font_labels", 12)) + 1, fontweight="bold")
+            fig.suptitle(titulo_custom, fontsize=font_labels + 1, fontweight="bold")
             fig.tight_layout()
         return fig
     raise ValueError(f"Saída EGT desconhecida no gráfico conjunto: '{id_saida}'.")
@@ -3553,20 +3711,24 @@ def _egt_lote_zip_extra(
     cfg_plot: Mapping[str, Any],
     params: Mapping[str, Any],
 ) -> None:
-    del params
     resultados: List[ResultadoCurvaEGT] = []
     nomes_usados: Dict[str, int] = {}
     for amostra, subs in itens_subs:
         for sub in subs:
             res: ResultadoCurvaEGT = sub.dados["resultado"]
             rot = f"{amostra} · {sub.sufixo}" if sub.sufixo else amostra
-            resultados.append(replace(res, rotulo=rot))
-            if not res.df_tratada.empty:
-                base_slug = nome_seguro_arquivo(f"{amostra}_{res.curva.aba}")
+            res_aj = replace(
+                res,
+                curva=replace(res.curva, amostra=amostra),
+                rotulo=rot,
+            )
+            resultados.append(res_aj)
+            if not res_aj.df_tratada.empty:
+                base_slug = nome_seguro_arquivo(f"{amostra}_{res_aj.curva.aba}")
                 cont = nomes_usados.get(base_slug, 0) + 1
                 nomes_usados[base_slug] = cont
                 slug = base_slug if cont == 1 else f"{base_slug}_{cont}"
-                pacote.adicionar_csv(f"dados/egt/{slug}_tratada.csv", res.df_tratada)
+                pacote.adicionar_csv(f"dados/egt/{slug}_tratada.csv", res_aj.df_tratada)
 
     if resultados:
         df_resumo = montar_tabela_resumo_egt(
@@ -3574,6 +3736,33 @@ def _egt_lote_zip_extra(
             usar_virgula=bool(cfg_plot.get("usar_virgula", True)),
         )
         pacote.adicionar_csv("tabelas/egt_resumo_lote.csv", df_resumo)
+
+        trechos = _param_str(params, "mostrar_trechos", "ida_volta")
+        mostrar_igs = bool(params.get("mostrar_igs", True))
+        mostrar_marcadores = bool(params.get("mostrar_marcadores", True))
+        diferenciar_ida_volta = bool(params.get("diferenciar_ida_volta", False))
+
+        fig_leg = plotar_legenda_isolada(
+            resultados,
+            cfg_plot,
+            mostrar_igs=mostrar_igs,
+            mostrar_marcadores=mostrar_marcadores,
+            diferenciar_ida_volta=diferenciar_ida_volta,
+            mostrar_trechos=trechos,
+        )
+        pacote.adicionar_figura("figuras/egt_legenda_transferencia", fig_leg, fechar=True)
+
+        if len(resultados) >= 2:
+            try:
+                fig_cmp = plotar_comparacao_figuras_merito(
+                    resultados,
+                    cfg_plot,
+                    modo_comparacao=_modo_comparacao_auto(resultados),
+                    incluir_volta=(trechos != "ida"),
+                )
+                pacote.adicionar_figura("figuras/egt_comparacao_figuras_merito", fig_cmp, fechar=True)
+            except ValueError as exc:
+                pacote.registrar_aviso(f"EGT Comparação de Figuras de Mérito: {exc}")
 
 
 def get_batch_spec() -> Any:
@@ -3590,6 +3779,8 @@ def get_batch_spec() -> Any:
             SaidaLote("transferencia_double_y", "Transferência Double-Y (|IDS| e |IGS|)"),
             SaidaLote("auditoria_ajustes", "Auditoria 1×3 (SS, Vth, gm)"),
             SaidaLote("evolucao_vds", "Evolução vs. VDS (grupos multi-VDS)"),
+            SaidaLote("comparacao_merito", "Comparação de Figuras de Mérito (por VDS)"),
+            SaidaLote("legenda_isolada", "Legenda Isolada para Publicação"),
         ),
         saidas_padrao=("transferencia_double_y",),
         parametros_padrao={
@@ -3603,6 +3794,8 @@ def get_batch_spec() -> Any:
             "ignorar_bordas_gm": 0,
             "mostrar_trechos": "ida_volta",
             "mostrar_igs": True,
+            "mostrar_marcadores": True,
+            "legenda_loc": "lower right",
             "diferenciar_ida_volta": False,
             "calcular_mobilidade": False,
             "w": 30.0,
@@ -3648,6 +3841,15 @@ def get_batch_spec() -> Any:
                 rotulos_opcoes={"ida_volta": "Ida + Volta", "ida": "Apenas Ida", "volta": "Apenas Volta"},
             ),
             ParametroLote("mostrar_igs", "Exibir |IGS| no eixo direito", "bool", True),
+            ParametroLote("mostrar_marcadores", "Marcadores em |IDS| (-o)", "bool", True),
+            ParametroLote(
+                chave="legenda_loc",
+                rotulo="Posição da legenda",
+                tipo="select",
+                padrao="lower right",
+                opcoes=tuple(k for k, _ in OPCOES_LEGENDA_EGT),
+                rotulos_opcoes=dict(OPCOES_LEGENDA_EGT),
+            ),
             ParametroLote("diferenciar_ida_volta", "Diferenciar Ida vs. Volta no gráfico", "bool", False),
             ParametroLote("calcular_mobilidade", "Calcular mobilidade (μ·Ci e μsat)", "bool", False),
             ParametroLote("w", "Largura do canal W", "float", 30.0, min_val=0.001, step=1.0, visivel_se=("calcular_mobilidade", True)),
@@ -3663,6 +3865,7 @@ def get_batch_spec() -> Any:
         calcular=_egt_lote_calcular,
         gerar_saida=_egt_lote_figura,
         gerar_figura_grupo=_egt_lote_figura_grupo,
+        preparar_subs_exibicao=_egt_lote_preparar_exibicao,
         exportar_zip_extra=_egt_lote_zip_extra,
         substitui_zip_figuras_padrao=False,
         permite_replicas=True,

@@ -1206,4 +1206,146 @@ class TestIntegracaoLoteEGT:
         finally:
             R.limpar(tudo=True)
 
+    def test_lote_egt_params_legados_none_e_curva_sem_vds(self):
+        R.limpar(tudo=True)
+        try:
+            df_sem_vds = _gerar_curva_egt_sintetica(dupla=True).drop(columns=["VDS"])
+            csv_bytes = df_sem_vds.to_csv(index=False).encode("utf-8")
+
+            tec = egt.get_batch_spec()
+            linhas = [
+                L.LinhaPlano(
+                    arquivo="SemVDS_egt.csv",
+                    hash="h_sem_vds",
+                    amostra="AmostraSemVDS",
+                    tecnica="egt",
+                )
+            ]
+            params_legado = {
+                "tipo_canal": None,
+                "janela_ss": None,
+                "r2_min_ss": None,
+                "janela_vth": None,
+                "r2_min_vth": None,
+                "savgol_window": None,
+                "ignorar_bordas_gm": None,
+                "unidade_w": None,
+                "unidade_l": None,
+                "unidade_ci": None,
+                "n_canais": None,
+            }
+            res_lote = L.processar_lote(linhas, {"egt": tec}, lambda l: csv_bytes, parametros={"egt": params_legado})
+            assert res_lote.totais(linhas)["arquivos_ok"] == 1
+
+            reg = R.obter("AmostraSemVDS", egt.TEC_EGT)
+            assert reg is not None
+            assert "VDS_V" not in reg.metricas
+
+            subs = L.calcular_grupo(linhas, tec, lambda l: csv_bytes, params_legado)
+            cfg = _cfg_plot_padrao(usar_virgula=False)
+
+            with pytest.raises(ValueError, match="VDS"):
+                tec.gerar_saida(subs[0], "evolucao_vds", cfg)
+
+            for sid in ("transferencia_double_y", "legenda_isolada"):
+                fig = tec.gerar_saida(subs[0], sid, cfg)
+                assert fig.patch.get_facecolor()[:3] == pytest.approx((1.0, 1.0, 1.0))
+                plt.close(fig)
+            assert plt.get_fignums() == []
+        finally:
+            R.limpar(tudo=True)
+
+    def test_lote_egt_vds_iguais_rejeita_evolucao_e_suporta_comparacao_e_legenda_externa(self):
+        R.limpar(tudo=True)
+        try:
+            df1 = _gerar_curva_egt_sintetica(vds=1.0, vth_ida=0.70)
+            df2 = _gerar_curva_egt_sintetica(vds=1.0, vth_ida=0.90)
+            b1 = df1.to_csv(index=False).encode("utf-8")
+            b2 = df2.to_csv(index=False).encode("utf-8")
+
+            c1 = egt.CurvaEGTCarregada(arquivo="a1.csv", amostra="A1", aba="Dados", vds=1.0, df=df1, rotulo_padrao="A1")
+            c2 = egt.CurvaEGTCarregada(arquivo="a2.csv", amostra="A2", aba="Dados", vds=1.0, df=df2, rotulo_padrao="A2")
+            cfg = _cfg_plot_padrao(usar_virgula=False)
+            with pytest.raises(ValueError, match="distintos"):
+                egt.plotar_evolucao_vds([egt.analisar_curva_egt(c1), egt.analisar_curva_egt(c2)], cfg)
+
+            tec = egt.get_batch_spec()
+            linhas = [
+                L.LinhaPlano(arquivo="a1_egt.csv", hash="h1", amostra="A1", tecnica="egt", grupo_grafico=1),
+                L.LinhaPlano(arquivo="a2_egt.csv", hash="h2", amostra="A2", tecnica="egt", grupo_grafico=1),
+            ]
+            arquivos = {"a1_egt.csv": b1, "a2_egt.csv": b2}
+            params = {**tec.parametros_padrao, "legenda_loc": "fora_direita", "diferenciar_ida_volta": True}
+            subs1 = L.calcular_grupo([linhas[0]], tec, lambda l: arquivos[l.arquivo], params)
+            subs2 = L.calcular_grupo([linhas[1]], tec, lambda l: arquivos[l.arquivo], params)
+
+            for sid in ("transferencia_double_y", "comparacao_merito", "legenda_isolada"):
+                fig = L.gerar_figura_grupo_tecnica(
+                    tec,
+                    [("A1", subs1[0]), ("A2", subs2[0])],
+                    sid,
+                    cfg,
+                    rotulos_custom={"A1": "Kraft A1"},
+                    titulo_custom="Grupo Externo",
+                )
+                assert fig.patch.get_facecolor()[:3] == pytest.approx((1.0, 1.0, 1.0))
+                plt.close(fig)
+            assert plt.get_fignums() == []
+        finally:
+            R.limpar(tudo=True)
+
+    def test_lote_egt_preparar_exibicao_deduplica_e_zip_extra_preserva_amostra_canonica(self):
+        pytest.importorskip("xlrd")
+        R.limpar(tudo=True)
+        try:
+            df_v1 = _gerar_curva_egt_sintetica(vth_ida=0.70, vth_volta=0.45, vds=0.5)
+            df_v2 = _gerar_curva_egt_sintetica(vth_ida=0.90, vth_volta=0.60, vds=1.5)
+
+            def _tabela(df: pd.DataFrame) -> List[List[Any]]:
+                return [["BaseV", "CollectorI", "CollectorV", "BaseI"]] + [
+                    [float(r.VGS), float(r.IDS), float(r.VDS), float(r.IGS)] for r in df.itertuples()
+                ]
+
+            xls_bytes = _criar_xls_keithley_bytes(
+                [
+                    ("Settings", [["Test Name", "transfer-vds"]]),
+                    ("Data", _tabela(df_v1)),
+                    ("Append1", _tabela(df_v2)),
+                ]
+            )
+            tec = egt.get_batch_spec()
+            linha = L.LinhaPlano(
+                arquivo="ArquivoBruto_k4200.xls",
+                hash="hx_can",
+                amostra="AmostraCanonica",
+                tecnica="egt",
+            )
+            subs = L.calcular_grupo([linha], tec, lambda l: xls_bytes, tec.parametros_padrao)
+            assert len(subs) == 2
+
+            pares = tec.preparar_subs_exibicao(
+                "AmostraCanonica",
+                subs,
+                ["transferencia_double_y", "evolucao_vds", "comparacao_merito"],
+            )
+            assert pares[0][1] == ["transferencia_double_y", "evolucao_vds", "comparacao_merito"]
+            assert pares[1][1] == ["transferencia_double_y"]
+            assert pares[0][0].dados["resultado"].curva.amostra == "AmostraCanonica"
+
+            cfg = _cfg_plot_padrao(usar_virgula=False)
+            pacote = PE.PacoteExportacaoZip(cfg)
+            tec.exportar_zip_extra(pacote, [("AmostraCanonica", subs)], cfg, tec.parametros_padrao)
+            zbytes = pacote.finalizar()
+
+            with zipfile.ZipFile(io.BytesIO(zbytes), "r") as zf:
+                nomes = set(zf.namelist())
+                assert "tabelas/egt_resumo_lote.csv" in nomes
+                assert "figuras/egt_legenda_transferencia.png" in nomes
+                assert "figuras/egt_comparacao_figuras_merito.png" in nomes
+                df_res = pd.read_csv(io.BytesIO(zf.read("tabelas/egt_resumo_lote.csv")))
+                assert set(df_res["Amostra"].unique()) == {"AmostraCanonica"}
+            assert plt.get_fignums() == []
+        finally:
+            R.limpar(tudo=True)
+
 
