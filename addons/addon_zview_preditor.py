@@ -1711,7 +1711,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         ax_n.set_xlabel(f"Z' ({unid_zv_plot})", fontsize=cfg_plot["font_labels"])
         ax_n.set_ylabel(f"-Z'' ({unid_zv_plot})", fontsize=cfg_plot["font_labels"])
         ax_n.set_title("Nyquist (Exp. vs Fit)", fontsize=cfg_plot["font_labels"])
-        ax_n.legend(fontsize=max(8, cfg_plot["font_legend"] - 1), frameon=True, edgecolor="black")
+        legenda_origin(ax_n, cfg_plot, loc="best", fontsize=max(8, cfg_plot["font_legend"] - 1))
         aplicar_estilo_origin(ax_n, cfg_plot)
 
     def _popular_bode(ax_b_left):
@@ -1738,7 +1738,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         ax_r.set_xlabel("Frequência (Hz)", fontsize=cfg_plot["font_labels"])
         ax_r.set_ylabel("Resíduo Relativo (%)", fontsize=cfg_plot["font_labels"])
         ax_r.set_title("Qualidade dos Resíduos", fontsize=cfg_plot["font_labels"])
-        ax_r.legend(fontsize=max(8, cfg_plot["font_legend"] - 1), frameon=True, edgecolor="black")
+        legenda_origin(ax_r, cfg_plot, loc="best", fontsize=max(8, cfg_plot["font_legend"] - 1))
         aplicar_estilo_origin(ax_r, cfg_plot, log_x=True)
 
     fig_ver_dl: plt.Figure

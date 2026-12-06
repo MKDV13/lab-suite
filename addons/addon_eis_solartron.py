@@ -658,9 +658,11 @@ def render(cfg_plot: dict) -> None:
     itens_leg.append(Line2D([0], [0], color="none", label=titulo_grupo_2))
     itens_leg.extend(handles_dir)
 
-    ax_b1.legend(
-        handles=itens_leg,
+    legenda_origin(
+        ax_b1,
+        cfg_plot,
         loc=pos_leg_bode,
+        handles=itens_leg,
         frameon=False,
         fontsize=max(7, cfg_plot["font_legend"] - 1),
     )
@@ -747,7 +749,7 @@ def render(cfg_plot: dict) -> None:
             fontsize=cfg_plot["font_labels"],
         )
 
-    ax_nyq.legend(loc="upper right", frameon=False, fontsize=cfg_plot["font_legend"])
+    legenda_origin(ax_nyq, cfg_plot, loc="upper right", frameon=False, fontsize=cfg_plot["font_legend"])
     aplicar_estilo_origin(ax_nyq, cfg_plot)
     plt.tight_layout()
 

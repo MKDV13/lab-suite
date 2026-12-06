@@ -1746,15 +1746,7 @@ def plotar_nyquist_por_amostra(
         fontsize=int(cfg_plot.get("font_labels", 12)),
         pad=8,
     )
-    leg = ax.legend(
-        handles=handles_legenda,
-        loc="best",
-        frameon=True,
-        fancybox=False,
-        edgecolor="black",
-        fontsize=int(cfg_plot.get("font_legend", 10)),
-    )
-    leg.get_frame().set_linewidth(0.9)
+    legenda_origin(ax, cfg_plot, loc="best", handles=handles_legenda)
     fig.tight_layout()
     return fig
 
@@ -1891,15 +1883,7 @@ def plotar_bode_comparativo(
     if titulo and titulo.strip():
         ax_mod.set_title(titulo.strip(), fontsize=font_labels, pad=8)
 
-    leg = ax_mod.legend(
-        handles=handles_legenda,
-        loc="best",
-        frameon=True,
-        fancybox=False,
-        edgecolor="black",
-        fontsize=int(cfg_plot.get("font_legend", 10)),
-    )
-    leg.get_frame().set_linewidth(0.9)
+    legenda_origin(ax_mod, cfg_plot, loc="best", handles=handles_legenda)
     fig.tight_layout()
     return fig
 

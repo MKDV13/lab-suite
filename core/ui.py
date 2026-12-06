@@ -20,6 +20,7 @@ Convenção de chaves de widget: `f"{key_prefix}_<função>"` (ex.: `tpl_uploade
 Use um key_prefix exclusivo por add-on para evitar colisão de estado entre abas.
 """
 
+import math
 import zlib
 from collections import Counter
 from contextlib import contextmanager
@@ -46,6 +47,7 @@ from core.plotting import (
     botao_download_csv,
     botao_download_figura,
     fmt_num,
+    normalizar_modo_legenda,
 )
 
 # Tipo do objeto devolvido por st.file_uploader (UploadedFile); Any evita depender de caminho interno do Streamlit.
@@ -490,19 +492,166 @@ def nova_figura_origin(
     return fig, ax
 
 
-def legenda_origin(ax: Axes, cfg_plot: dict, loc: str = "best", **kwargs: Any) -> Any:
-    """Legenda no padrão Origin (moldura preta fina, sem cantos arredondados). Retorna None se não há rótulos."""
-    handles, _ = ax.get_legend_handles_labels()
-    if not handles:
+def _detectar_eixo_twinx(ax: Axes) -> Optional[Axes]:
+    """Retorna o eixo irmão `twinx` (eixo Y à direita na mesma posição) se existir."""
+    fig = getattr(ax, "figure", None)
+    if fig is None or not hasattr(fig, "axes"):
         return None
+    try:
+        shared_x = set(ax.get_shared_x_axes().get_siblings(ax))
+    except Exception:
+        shared_x = set()
+    try:
+        pos_ax = ax.get_position().bounds
+    except Exception:
+        pos_ax = None
+
+    for outro in fig.axes:
+        if outro is ax:
+            continue
+        if outro.yaxis.get_label_position() != "right":
+            continue
+        mesma_pos = False
+        try:
+            ss_a, ss_b = ax.get_subplotspec(), outro.get_subplotspec()
+            if ss_a is not None and ss_b is not None:
+                mesma_pos = bool(ss_a == ss_b)
+        except Exception:
+            pass
+        if not mesma_pos and pos_ax is not None:
+            try:
+                pos_b = outro.get_position().bounds
+                mesma_pos = all(abs(x - y) < 1e-3 for x, y in zip(pos_ax, pos_b))
+            except Exception:
+                mesma_pos = False
+        if mesma_pos or (outro in shared_x and pos_ax is not None):
+            return outro
+    return None
+
+
+def legenda_origin(ax: Axes, cfg_plot: dict, loc: str = "best", **kwargs: Any) -> Any:
+    """
+    Legenda no padrão Origin (moldura preta fina, sem cantos arredondados).
+    Respeita `cfg_plot.get("legend_mode", "interna")`:
+      - `"interna"`: comportamento padrão interno ao eixo
+      - `"fora_direita"`, `"fora_acima"`, `"fora_abaixo"`: posiciona fora sem comprimir o gráfico
+      - `"ocultar"`: oculta a legenda no eixo (preservando entradas para legenda isolada)
+    Retorna None se não há rótulos ou quando ocultada.
+    """
+    cfg_ef = cfg_plot or {}
+    params_in = dict(kwargs)
+    if "handles" in params_in and params_in["handles"] is not None:
+        raw_h = list(params_in["handles"])
+        if "labels" in params_in and params_in["labels"] is not None:
+            raw_l = [str(x) for x in params_in["labels"]]
+        else:
+            raw_l = [str(getattr(h, "get_label", lambda: "")() or "") for h in raw_h]
+        ax._lab_suite_legend_entries = (raw_h, raw_l)
+    else:
+        raw_h, raw_l = ax.get_legend_handles_labels()
+
+    if not raw_h:
+        return None
+
+    modo = normalizar_modo_legenda(cfg_ef.get("legend_mode"))
+    fig = getattr(ax, "figure", None)
+
+    if modo == "ocultar":
+        leg_ant = ax.get_legend()
+        if leg_ant is not None:
+            leg_ant.remove()
+        if fig is not None and hasattr(fig, "_lab_suite_base_figsize"):
+            exp_map = getattr(fig, "_lab_suite_legend_expansions", {})
+            if isinstance(exp_map, dict) and id(ax) in exp_map:
+                exp_map[id(ax)] = (0.0, 0.0)
+                base_w, base_h = fig._lab_suite_base_figsize
+                total_ew = max((v[0] for v in exp_map.values()), default=0.0)
+                total_eh = max((v[1] for v in exp_map.values()), default=0.0)
+                fig.set_size_inches(base_w + total_ew, base_h + total_eh, forward=True)
+        return None
+
     params: Dict[str, Any] = dict(
         loc=loc,
         frameon=True,
         fancybox=False,
         edgecolor="black",
-        fontsize=int(cfg_plot.get("font_legend", 10)),
+        fontsize=int(cfg_ef.get("font_legend", 10)),
     )
-    params.update(kwargs)
+    params.update(params_in)
+
+    if modo == "interna":
+        leg = ax.legend(**params)
+        leg.get_frame().set_linewidth(0.9)
+        return leg
+
+    # Modos externos: expande o figsize proporcionalmente sem encolher a área do gráfico
+    labels_vis = [
+        str(l).strip() for l in raw_l if str(l or "").strip() and not str(l).strip().startswith("_")
+    ] or [str(l) for l in raw_l]
+    n_itens = max(1, len(labels_vis))
+    max_chars = max((len(lbl) for lbl in labels_vis), default=8)
+    font_leg = max(6, int(params.get("fontsize", 10)))
+    item_w_in = max(1.15, min(4.2, 0.72 + max_chars * font_leg * 0.0085))
+    row_h_in = max(0.24, font_leg * 0.030)
+
+    if fig is not None:
+        if not hasattr(fig, "_lab_suite_base_figsize"):
+            sz = fig.get_size_inches()
+            fig._lab_suite_base_figsize = (float(sz[0]), float(sz[1]))
+        base_w, base_h = fig._lab_suite_base_figsize
+        exp_map = getattr(fig, "_lab_suite_legend_expansions", None)
+        if not isinstance(exp_map, dict):
+            exp_map = {}
+            fig._lab_suite_legend_expansions = exp_map
+    else:
+        base_w, base_h = float(cfg_ef.get("fig_w", 7.8)), float(cfg_ef.get("fig_h", 5.5))
+        exp_map = {}
+
+    extra_w = 0.0
+    extra_h = 0.0
+
+    if modo == "fora_direita":
+        ncol_eff = max(1, int(params.get("ncol", 1) or 1))
+        ax_twin = _detectar_eixo_twinx(ax)
+        dx_twinx = 0.0
+        if ax_twin is not None:
+            dx_twinx = 0.14 if bool(ax_twin.get_ylabel().strip()) else 0.09
+        extra_w = max(1.6, min(5.5, ncol_eff * item_w_in + (0.95 if ax_twin is not None else 0.45)))
+        params["loc"] = "upper left"
+        params["bbox_to_anchor"] = (1.02 + dx_twinx, 1.0)
+        params.setdefault("borderaxespad", 0.0)
+    elif modo == "fora_acima":
+        if "ncol" not in params:
+            ncol_auto = max(1, min(4, n_itens, int(max(1.0, (base_w - 0.6) // max(item_w_in, 1.0)))))
+            params["ncol"] = ncol_auto
+        else:
+            ncol_auto = max(1, int(params["ncol"]))
+        n_rows = math.ceil(n_itens / ncol_auto)
+        tem_titulo = bool((ax.get_title() or "").strip())
+        extra_h = max(0.55, min(3.5, n_rows * row_h_in + (0.65 if tem_titulo else 0.35)))
+        params["loc"] = "lower center"
+        params["bbox_to_anchor"] = (0.5, 1.13 if tem_titulo else 1.04)
+        params.setdefault("borderaxespad", 0.0)
+    elif modo == "fora_abaixo":
+        if "ncol" not in params:
+            ncol_auto = max(1, min(4, n_itens, int(max(1.0, (base_w - 0.6) // max(item_w_in, 1.0)))))
+            params["ncol"] = ncol_auto
+        else:
+            ncol_auto = max(1, int(params["ncol"]))
+        n_rows = math.ceil(n_itens / ncol_auto)
+        tem_xlabel = bool((ax.get_xlabel() or "").strip())
+        gap_in = 0.52 if tem_xlabel else 0.28
+        extra_h = max(0.55, min(3.5, n_rows * row_h_in + gap_in + 0.2))
+        params["loc"] = "upper center"
+        params["bbox_to_anchor"] = (0.5, -(gap_in / max(base_h, 2.5)))
+        params.setdefault("borderaxespad", 0.0)
+
+    if fig is not None:
+        exp_map[id(ax)] = (extra_w, extra_h)
+        total_ew = max((v[0] for v in exp_map.values()), default=0.0)
+        total_eh = max((v[1] for v in exp_map.values()), default=0.0)
+        fig.set_size_inches(base_w + total_ew, base_h + total_eh, forward=True)
+
     leg = ax.legend(**params)
     leg.get_frame().set_linewidth(0.9)
     return leg

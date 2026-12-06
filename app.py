@@ -26,6 +26,7 @@ BASE_DIR = Path(__file__).resolve().parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
+from core import plotting as core_plotting  # noqa: E402
 from core import ui_theme  # noqa: E402
 
 ADDONS_DIR = BASE_DIR / "addons"
@@ -560,6 +561,16 @@ def render_sidebar_global(
         font_legend = int(c_f3.number_input("Fonte Legenda", 7, 22, 10, key="glb_fleg"))
         spine_lw = float(c_f4.number_input("Espessura Borda", 0.5, 3.5, 1.1, step=0.1, key="glb_slw"))
 
+        legend_mode = str(
+            st.selectbox(
+                "Posição da Legenda",
+                options=list(core_plotting.MODOS_LEGENDA),
+                format_func=lambda m: core_plotting.ROTULOS_MODOS_LEGENDA.get(m, m),
+                index=0,
+                key="glb_legend_mode",
+            )
+        )
+
     with st.sidebar.expander("🖼️ Dimensões, Imagem e CSV", expanded=True):
         c_w, c_h = st.columns(2)
         fig_w = float(c_w.number_input("Largura (pol)", 4.0, 18.0, 7.8, step=0.2, key="glb_figw"))
@@ -735,6 +746,7 @@ def render_sidebar_global(
         "font_labels": font_labels,
         "font_ticks": font_ticks,
         "font_legend": font_legend,
+        "legend_mode": core_plotting.normalizar_modo_legenda(legend_mode),
         "spine_lw": spine_lw,
         "fig_w": fig_w,
         "fig_h": fig_h,

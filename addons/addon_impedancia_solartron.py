@@ -1775,9 +1775,11 @@ def plotar_bode_impedancia(
         if handle_duv is not None:
             itens_leg.append(handle_duv)
         if itens_leg:
-            ax1.legend(
-                handles=itens_leg,
+            legenda_origin(
+                ax1,
+                dict(cfg_plot),
                 loc=legenda_loc,
+                handles=itens_leg,
                 frameon=False,
                 fontsize=max(7, font_legend - 1),
             )
@@ -1975,9 +1977,11 @@ def plotar_capacitancia_impedancia(
                 itens_leg.append(Line2D([0], [0], color="none", label=grp2))
                 itens_leg.extend(handles_dir)
             if itens_leg:
-                ax1.legend(
-                    handles=itens_leg,
+                legenda_origin(
+                    ax1,
+                    dict(cfg_plot),
                     loc=legenda_loc,
+                    handles=itens_leg,
                     frameon=False,
                     fontsize=max(7, font_legend - 1),
                 )
