@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 tests/test_egt_transferencia.py
-Testes unitários para o add-on `community_community_addons/addon_egt_transferencia.py`:
+Testes unitários para o add-on `community_addons/addon_egt_transferencia.py`:
   - Leitura nativa de `.xls` multi-aba do Keithley 4200 (em memória, com `Settings`, `Calc`, `Data`, `Append1`)
   - Tratamento gracioso quando `xlrd` está ausente e fallback `.csv`
   - Segmentação Ida/Volta (com e sem vértice duplicado, varredura simples e tipo-p)
@@ -559,6 +559,495 @@ class TestPlotagemEExportacaoZip:
             for col in ("VGS", "IDS", "|IDS|", "log10_|IDS|", "sqrt_|IDS|", "gm_uS", "|IGS|", "trecho"):
                 assert col in df_trat.columns
             assert set(df_trat["trecho"].unique()) == {"ida", "volta"}
+            assert "figuras/legenda_transferencia.png" in nomes
+            assert "figuras/comparacao_figuras_merito.png" in nomes
+
+
+class TestMobilidadePortadores:
+    @pytest.mark.parametrize(
+        "w,slope,const_esp,mu_esp",
+        [
+            (2.0, 8.0e-4, 100000.0, 0.064),
+            (1.5, 0.0025, 400000.0 / 3.0, 0.8333333333333334),
+            (1.25, 0.003, 160000.0, 1.44),
+            (1.0, 0.002, 200000.0, 0.8),
+        ],
+    )
+    def test_casos_referencia_planilha_origin(self, w, slope, const_esp, mu_esp):
+        mob = egt.calcular_mobilidade_saturacao(
+            slope,
+            w=w,
+            l=0.5,
+            ci=5.0e-6,
+            unidade_w="mm",
+            unidade_l="mm",
+            unidade_ci="F/cm²",
+        )
+        assert mob is not None
+        assert mob.constante_cm2_F == pytest.approx(const_esp, rel=1e-12)
+        assert mob.mu_sat_cm2_Vs == pytest.approx(mu_esp, rel=1e-12)
+        assert mob.mu_ci_A_V2 == pytest.approx((2.0 * 0.5 / w) * (slope ** 2), rel=1e-12)
+
+    def test_conversao_unidades_e_sem_ci_e_integracao_override(self):
+        # Mesma razão física: W = 2000 µm (= 2 mm), L = 500 µm (= 0,5 mm), Ci = 5 µF/cm² (= 5e-6 F/cm²)
+        mob_um = egt.calcular_mobilidade_saturacao(
+            8.0e-4,
+            w=2000.0,
+            l=0.5,
+            ci=5.0,
+            unidade_w="µm",
+            unidade_l="mm",
+            unidade_ci="µF/cm²",
+        )
+        assert mob_um is not None
+        assert mob_um.constante_cm2_F == pytest.approx(100000.0, rel=1e-12)
+        assert mob_um.mu_sat_cm2_Vs == pytest.approx(0.064, rel=1e-12)
+
+        # Sem Ci -> calcula apenas mu*Ci
+        mob_sem_ci = egt.calcular_mobilidade_saturacao(8.0e-4, w=2.0, l=0.5, ci=None, unidade_w="mm")
+        assert mob_sem_ci is not None
+        assert mob_sem_ci.ci_F_cm2 is None
+        assert math.isnan(mob_sem_ci.constante_cm2_F)
+        assert math.isnan(mob_sem_ci.mu_sat_cm2_Vs)
+        assert mob_sem_ci.mu_ci_A_V2 == pytest.approx(0.5 * (8.0e-4) ** 2, rel=1e-12)
+
+        # Integração em analisar_curva_egt + reação a override manual de Vth + tabela resumo
+        df = _gerar_curva_egt_sintetica(vth_ida=0.90, vth_volta=0.55, dupla=True, k_lin=4.0e-5)
+        curva = egt.CurvaEGTCarregada(arquivo="m.xls", amostra="Mel", aba="Data", vds=1.5, df=df)
+        res_auto = egt.analisar_curva_egt(curva, w=2.0, l=0.5, ci=5.0, unidade_w="mm", unidade_ci="µF/cm²")
+        res_ovr = egt.analisar_curva_egt(
+            curva,
+            faixa_vth_ida=(1.6, 2.6),
+            w=2.0,
+            l=0.5,
+            ci=5.0,
+            unidade_w="mm",
+            unidade_ci="µF/cm²",
+        )
+        assert res_auto.ida.mobilidade is not None
+        assert res_auto.volta is not None and res_auto.volta.mobilidade is not None
+        assert res_ovr.ida.mobilidade is not None
+        assert res_ovr.ida.vth_ajuste is not None and res_ovr.ida.vth_ajuste.manual is True
+        assert res_ovr.ida.mobilidade.mu_sat_cm2_Vs > 0.0
+
+        df_tab = egt.montar_tabela_resumo_egt([res_auto], usar_virgula=False)
+        for col in (
+            "W",
+            "Canais",
+            "W_eff",
+            "L",
+            "W_eff/L",
+            "Origem Geometria",
+            "Ci (F/cm²)",
+            "Slope sqrt(|IDS|) Ida (A^1/2/V)",
+            "Constante 2L/(W*Ci) (cm²/F)",
+            "mu*Ci Ida (A/V²)",
+            "Mobilidade Ida (cm²/V.s)",
+            "Mobilidade Volta (cm²/V.s)",
+        ):
+            assert col in df_tab.columns
+        assert df_tab["Canais"].iloc[0] == 1
+        assert df_tab["W_eff"].iloc[0] == pytest.approx(2.0)
+        assert df_tab["W_eff/L"].iloc[0] == pytest.approx(4.0)
+        assert df_tab["Ci (F/cm²)"].iloc[0] == pytest.approx(5.0e-6)
+        assert df_tab["Mobilidade Ida (cm²/V.s)"].iloc[0] == pytest.approx(res_auto.ida.mobilidade.mu_sat_cm2_Vs)
+        assert df_tab["Mobilidade Volta (cm²/V.s)"].iloc[0] == pytest.approx(res_auto.volta.mobilidade.mu_sat_cm2_Vs)
+
+    def test_mobilidade_unidades_independentes_e_interdigitado_e_alerta_inversao(self):
+        # 1) Preset Ossila ITO Interdigitado: W = 30 mm, L = 50 µm, n_canais = 1 -> W_eff/L = 600
+        mob_ossila = egt.calcular_mobilidade_saturacao(
+            8.0e-4,
+            w=30.0,
+            l=50.0,
+            ci=5.0,
+            unidade_w="mm",
+            unidade_l="µm",
+            unidade_ci="µF/cm²",
+            n_canais=1,
+        )
+        assert mob_ossila is not None
+        assert mob_ossila.n_canais == 1
+        assert mob_ossila.w_eff == pytest.approx(30.0, rel=1e-12)
+        assert mob_ossila.razao_w_l == pytest.approx(600.0, rel=1e-12)
+        assert mob_ossila.raz_l_w == pytest.approx(1.0 / 600.0, rel=1e-12)
+        assert mob_ossila.alerta_l_maior_w is False
+
+        # 2) IDE customizado: W_dedo = 1 mm, L = 250 µm, 10 dedos -> 9 canais -> W_eff = 9 mm -> W_eff/L = 36
+        assert egt.calcular_canais_ide(10) == 9
+        mob_ide_dedos = egt.calcular_mobilidade_saturacao(
+            1.2e-3,
+            w=1.0,
+            l=250.0,
+            ci=5.0,
+            unidade_w="mm",
+            unidade_l="µm",
+            unidade_ci="µF/cm²",
+            n_dedos=10,
+        )
+        mob_ide_canais = egt.calcular_mobilidade_saturacao(
+            1.2e-3,
+            w=1.0,
+            l=250.0,
+            ci=5.0,
+            unidade_w="mm",
+            unidade_l="µm",
+            unidade_ci="µF/cm²",
+            n_canais=9,
+        )
+        assert mob_ide_dedos is not None and mob_ide_canais is not None
+        assert mob_ide_dedos.n_canais == 9
+        assert mob_ide_dedos.w_eff == pytest.approx(9.0, rel=1e-12)
+        assert mob_ide_dedos.razao_w_l == pytest.approx(36.0, rel=1e-12)
+        assert mob_ide_dedos.alerta_l_maior_w is False
+        assert mob_ide_dedos.mu_sat_cm2_Vs == pytest.approx(mob_ide_canais.mu_sat_cm2_Vs, rel=1e-12)
+        const_esp_ide = (2.0 / 36.0) / 5.0e-6
+        assert mob_ide_canais.constante_cm2_F == pytest.approx(const_esp_ide, rel=1e-12)
+        assert mob_ide_canais.mu_sat_cm2_Vs == pytest.approx(const_esp_ide * (1.2e-3) ** 2, rel=1e-12)
+
+        # 3) Trava de inversão L > W_eff: W = 0,25 mm, L = 1 mm
+        mob_inv = egt.calcular_mobilidade_saturacao(
+            8.0e-4,
+            w=0.25,
+            l=1.0,
+            ci=5.0,
+            unidade_w="mm",
+            unidade_l="mm",
+            unidade_ci="µF/cm²",
+        )
+        assert mob_inv is not None
+        assert mob_inv.alerta_l_maior_w is True
+        assert mob_inv.razao_w_l == pytest.approx(0.25, rel=1e-12)
+        assert mob_inv.aviso is not None and "L > W_eff" in mob_inv.aviso
+
+        # 4) Propagação completa para ResultadoCurvaEGT e tabela resumo com origem medida
+        df = _gerar_curva_egt_sintetica(vth_ida=0.85, vth_volta=0.50, dupla=True, k_lin=5.0e-5)
+        curva = egt.CurvaEGTCarregada(arquivo="ide.xls", amostra="ZnO_IDE", aba="Data", vds=1.5, df=df)
+        res_ide = egt.analisar_curva_egt(
+            curva,
+            w=1.0,
+            l=250.0,
+            ci=5.0,
+            unidade_w="mm",
+            unidade_l="µm",
+            unidade_ci="µF/cm²",
+            n_canais=9,
+            origem_geometria="Medida (microscopia)",
+        )
+        assert res_ide.n_canais == 9
+        assert res_ide.w_eff == pytest.approx(9.0)
+        assert res_ide.origem_geometria == "Medida (microscopia)"
+        df_res = egt.montar_tabela_resumo_egt([res_ide], usar_virgula=False)
+        assert df_res["Canais"].iloc[0] == 9
+        assert df_res["W_eff"].iloc[0] == pytest.approx(9.0)
+        assert df_res["W_eff/L"].iloc[0] == pytest.approx(36.0)
+        assert df_res["Origem Geometria"].iloc[0] == "Medida (microscopia)"
+
+
+class TestComparacaoFigurasMeritoELegenda:
+    def _resultados_amostras(self) -> List[egt.ResultadoCurvaEGT]:
+        especs = [
+            ("Honey", "Data", 1.0, 0.90, 0.55, 4.0e-5, 2.0),
+            ("Honey", "Append1", 1.5, 0.85, 0.50, 5.0e-5, 2.0),
+            ("Molasses", "Data", 1.0, 0.65, 0.35, 7.0e-5, 1.5),
+            ("Molasses", "Append1", 1.5, 0.60, 0.30, 8.0e-5, 1.5),
+        ]
+        out: List[egt.ResultadoCurvaEGT] = []
+        for am, aba, vds, vi, vv, k, w in especs:
+            c = egt.CurvaEGTCarregada(
+                arquivo=f"{am}.xls",
+                amostra=am,
+                aba=aba,
+                vds=vds,
+                df=_gerar_curva_egt_sintetica(vds=vds, vth_ida=vi, vth_volta=vv, k_lin=k, dupla=True),
+                rotulo_padrao=f"{am} | VDS = {vds:.1f} V",
+            )
+            out.append(egt.analisar_curva_egt(c, w=w, l=0.5, ci=5.0, unidade_w="mm", unidade_ci="µF/cm²"))
+        return out
+
+    def _resultados_grade_amostras_vds(self) -> List[egt.ResultadoCurvaEGT]:
+        especs = [
+            ("T11", "Data", 1.0, 0.90, 0.55, 4.0e-5, 2.0),
+            ("T11", "Rep", 1.0, 0.80, 0.45, 5.0e-5, 2.0),  # réplica no mesmo (T11, 1.0 V)
+            ("T11", "Append1", 1.5, 0.85, 0.50, 5.5e-5, 2.0),
+            ("T11", "Append2", 2.0, 0.78, 0.42, 6.2e-5, 2.0),
+            ("T21", "Data", 1.0, 0.70, 0.40, 6.5e-5, 2.0),
+            ("T21", "Append1", 1.5, 0.65, 0.35, 7.2e-5, 2.0),
+            ("T21", "Append2", 2.0, 0.60, 0.30, 8.0e-5, 2.0),
+            ("T31", "Data", 1.0, 0.95, 0.60, 3.8e-5, 2.0),
+            ("T31", "Append1", 1.5, 0.88, 0.54, 4.6e-5, 2.0),
+            ("T31", "Append2", 2.0, 0.82, 0.48, 5.3e-5, 2.0),
+        ]
+        out: List[egt.ResultadoCurvaEGT] = []
+        for am, aba, vds, vi, vv, k, w in especs:
+            c = egt.CurvaEGTCarregada(
+                arquivo=f"{am}_{aba}.xls",
+                amostra=am,
+                aba=aba,
+                vds=vds,
+                df=_gerar_curva_egt_sintetica(vds=vds, vth_ida=vi, vth_volta=vv, k_lin=k, dupla=True),
+                rotulo_padrao=f"{am} | VDS = {vds:.1f} V",
+            )
+            out.append(egt.analisar_curva_egt(c, w=w, l=0.5, ci=5.0, unidade_w="mm", unidade_l="mm", unidade_ci="µF/cm²"))
+        return out
+
+    def test_comparacao_nunca_mistura_vds_e_agrupa_mesmo_par_amostra_vds(self):
+        cfg = _cfg_plot_padrao(usar_virgula=True)
+        resultados = self._resultados_amostras()  # Honey@1.0, Honey@1.5, Molasses@1.0, Molasses@1.5
+
+        # Mesmo com agrupar_por_amostra=True, VDS diferentes NUNCA são misturados
+        fig_dist = egt.plotar_comparacao_figuras_merito(
+            resultados,
+            cfg,
+            agrupar_por_amostra=True,
+            incluir_volta=True,
+        )
+        axes_vis = [ax for ax in fig_dist.axes if ax.get_visible()]
+        assert len(axes_vis) == 6  # grade 2x3
+        # Linha superior (0..2) tem xticklabels suprimidos; linha inferior (3..5) exibe rótulos
+        for ax_top in axes_vis[:3]:
+            assert all(t.get_text() == "" for t in ax_top.get_xticklabels())
+        labels_inf = [t.get_text() for t in axes_vis[3].get_xticklabels()]
+        assert len(labels_inf) == 4
+        assert all("(n=" not in lb for lb in labels_inf)
+        plt.close(fig_dist)
+
+        # Réplicas com o MESMO (Amostra, VDS) são agregadas em média ± DP
+        c_rep1 = resultados[0]
+        df_rep2 = _gerar_curva_egt_sintetica(vds=1.0, vth_ida=0.72, vth_volta=0.40, k_lin=6.0e-5, dupla=True)
+        res_rep2 = egt.analisar_curva_egt(
+            egt.CurvaEGTCarregada(
+                arquivo="Honey_rep.xls",
+                amostra="Honey",
+                aba="Data",
+                vds=1.0,
+                df=df_rep2,
+                rotulo_padrao="Honey | VDS = 1.0 V",
+            ),
+            w=2.0,
+            l=0.5,
+            ci=5.0,
+            unidade_w="mm",
+            unidade_l="mm",
+            unidade_ci="µF/cm²",
+        )
+        fig_rep = egt.plotar_comparacao_figuras_merito(
+            [c_rep1, res_rep2, resultados[1]],
+            cfg,
+            agrupar_por_amostra=True,
+            incluir_volta=False,
+        )
+        axes_rep = [ax for ax in fig_rep.axes if ax.get_visible()]
+        labels_rep = [t.get_text() for t in axes_rep[3].get_xticklabels()]
+        assert len(labels_rep) == 2  # (Honey, 1.0 V) (n=2) e (Honey, 1.5 V)
+        assert any("(n=2)" in lb for lb in labels_rep)
+        # Barra média para Vth Ida em (Honey, 1.0 V) deve coincidir com a média exata das duas réplicas
+        vth_esp = float(np.mean([c_rep1.ida.vth_ajuste.valor_parametro, res_rep2.ida.vth_ajuste.valor_parametro]))
+        ax_vth = axes_rep[2]  # Vth está no índice 2 (ion_ioff=0, ss=1, vth=2)
+        alturas_vth = [p.get_height() for p in ax_vth.patches]
+        assert alturas_vth[0] == pytest.approx(vth_esp, rel=1e-6)
+        plt.close(fig_rep)
+
+    def test_comparacao_tres_modos_filtro_vds_e_supressao_linha_superior(self):
+        cfg = _cfg_plot_padrao(usar_virgula=True)
+        resultados = self._resultados_grade_amostras_vds()
+
+        # 1) Modo por_curva: rótulos encurtados com '\n' e supressão de xticklabels na linha superior (grade 2x2)
+        fig_curva = egt.plotar_comparacao_figuras_merito(
+            resultados[:4],
+            cfg,
+            modo_comparacao="por_curva",
+            incluir_volta=True,
+            metricas=["ion_ioff", "ss", "vth", "gm_max"],
+        )
+        axes_2x2 = [ax for ax in fig_curva.axes if ax.get_visible()]
+        assert len(axes_2x2) == 4
+        for ax_top in axes_2x2[:2]:
+            assert all(t.get_text() == "" for t in ax_top.get_xticklabels())
+            assert len(ax_top.get_xticks()) == 4
+        labels_2x2 = [t.get_text() for t in axes_2x2[2].get_xticklabels()]
+        assert len(labels_2x2) == 4
+        assert all("\n" in lb and "VDS =" not in lb for lb in labels_2x2)
+        plt.close(fig_curva)
+
+        # 2) Modo amostra_x_vds: apenas nomes de amostras no eixo X + legenda global única + sem mistura de VDS
+        fig_axv = egt.plotar_comparacao_figuras_merito(
+            resultados,
+            cfg,
+            modo_comparacao="amostra_x_vds",
+            incluir_volta=True,
+        )
+        axes_axv = [ax for ax in fig_axv.axes if ax.get_visible()]
+        assert len(axes_axv) == 6
+        assert len(fig_axv.legends) == 1
+        leg_texts = [t.get_text() for t in fig_axv.legends[0].get_texts()]
+        assert any("1,0 V" in tx for tx in leg_texts)
+        assert any("1,5 V" in tx for tx in leg_texts)
+        assert any("2,0 V" in tx for tx in leg_texts)
+        for ax in axes_axv:
+            assert ax.get_legend() is None
+        for ax_top in axes_axv[:3]:
+            assert all(t.get_text() == "" for t in ax_top.get_xticklabels())
+        labels_axv = [t.get_text() for t in axes_axv[3].get_xticklabels()]
+        assert labels_axv == ["T11", "T21", "T31"]
+        plt.close(fig_axv)
+
+        # 3) Modo media_por_vds: agrega amostras por cada valor de VDS
+        fig_vds = egt.plotar_comparacao_figuras_merito(
+            resultados,
+            cfg,
+            modo_comparacao="media_por_vds",
+            incluir_volta=False,
+        )
+        axes_vds = [ax for ax in fig_vds.axes if ax.get_visible()]
+        assert len(axes_vds) == 6
+        labels_vds = [t.get_text() for t in axes_vds[4].get_xticklabels()]
+        assert len(labels_vds) == 3
+        assert "1,0 V\n(n=4)" in labels_vds
+        assert "1,5 V\n(n=3)" in labels_vds
+        assert "2,0 V\n(n=3)" in labels_vds
+        plt.close(fig_vds)
+
+        # 4) Filtro de VDS + propagação no pacote ZIP
+        fig_filt = egt.plotar_comparacao_figuras_merito(
+            resultados,
+            cfg,
+            modo_comparacao="por_curva",
+            vds_filtro=1.5,
+            incluir_volta=False,
+        )
+        axes_f = [ax for ax in fig_filt.axes if ax.get_visible()]
+        labels_f = [t.get_text() for t in axes_f[3].get_xticklabels()]
+        assert len(labels_f) == 3
+        assert all("1.5 V" in lb and "\n" in lb for lb in labels_f)
+        plt.close(fig_filt)
+
+        df_resumo = egt.montar_tabela_resumo_egt(resultados, usar_virgula=True)
+        zip_bytes = egt.construir_pacote_zip_egt(
+            resultados,
+            df_resumo,
+            cfg,
+            opts_plot={
+                "cmp_modo": "amostra_x_vds",
+                "cmp_vds_filtro": 1.5,
+                "cmp_incluir_volta": False,
+                "preset_geometria": "ossila_ito_ide",
+                "origem_geometria": "Nominal (desenho)",
+                "unidade_w": "mm",
+                "unidade_l": "µm",
+                "unidade_ci": "µF/cm²",
+            },
+        )
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+            nomes = set(zf.namelist())
+            assert "figuras/comparacao_figuras_merito.png" in nomes
+            manifesto = json.loads(zf.read("MANIFEST.json").decode("utf-8"))
+            assert manifesto["metadados"]["geometria"]["preset"] == "ossila_ito_ide"
+            assert manifesto["metadados"]["opcoes_grafico"]["cmp_modo"] == "amostra_x_vds"
+            assert manifesto["metadados"]["opcoes_grafico"]["cmp_vds_filtro"] == 1.5
+
+    def test_diferenciar_ida_volta_posicoes_legenda_e_legenda_isolada(self):
+        cfg = _cfg_plot_padrao(usar_virgula=False)
+        resultados = self._resultados_amostras()[:2]
+
+        fig_diff = egt.plotar_transferencia_double_y(
+            resultados,
+            cfg,
+            diferenciar_ida_volta=True,
+            legenda_loc="fora_direita",
+        )
+        ax_left = fig_diff.axes[0]
+        ax_right = fig_diff.axes[1]
+        linestyles_left = [ln.get_linestyle() for ln in ax_left.get_lines()]
+        assert "-" in linestyles_left and "--" in linestyles_left
+        assert ax_right.get_legend() is not None
+        plt.close(fig_diff)
+
+        for pos in ("fora_acima", "fora_abaixo"):
+            fig_ext = egt.plotar_transferencia_double_y(resultados, cfg, legenda_loc=pos)
+            assert fig_ext.axes[1].get_legend() is not None
+            plt.close(fig_ext)
+
+        fig_oculto = egt.plotar_transferencia_double_y(resultados, cfg, legenda_loc="ocultar")
+        assert fig_oculto.axes[0].get_legend() is None
+        assert fig_oculto.axes[1].get_legend() is None
+        plt.close(fig_oculto)
+
+        fig_leg = egt.plotar_legenda_isolada(
+            resultados,
+            cfg,
+            mostrar_igs=True,
+            mostrar_marcadores=True,
+            diferenciar_ida_volta=True,
+            ncol=2,
+        )
+        leg = fig_leg.axes[0].get_legend()
+        assert leg is not None
+        assert len(leg.get_texts()) == 6  # 2x(Ida + Volta) + 2x IGS
+        plt.close(fig_leg)
+
+
+class TestRefinamentosTecnicos:
+    def test_paridade_avisos_xlsx_e_fallback_metadados_nome(self, monkeypatch):
+        df_ok = _gerar_curva_egt_sintetica(vds=1.5, dupla=True)
+        rows_ok = [["CollectorI", "CollectorV", "BaseI", "BaseV"]] + [
+            [float(r.IDS), float(r.VDS), float(r.IGS), float(r.VGS)] for r in df_ok.itertuples()
+        ]
+        rows_invalida = [["ColA", "ColB"], ["texto", "invalido"], ["x", "y"], ["z", "w"]]
+
+        class _FakeWS:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def iter_rows(self, values_only=True):
+                del values_only
+                return iter(self._rows)
+
+        class _FakeWB:
+            def __init__(self):
+                self.sheetnames = ["Data", "Auxiliar"]
+                self._map = {"Data": _FakeWS(rows_ok), "Auxiliar": _FakeWS(rows_invalida)}
+
+            def __getitem__(self, name):
+                return self._map[name]
+
+            def close(self):
+                return None
+
+        fake_openpyxl = type(sys)("openpyxl")
+        fake_openpyxl.load_workbook = lambda *args, **kwargs: _FakeWB()
+        monkeypatch.setitem(sys.modules, "openpyxl", fake_openpyxl)
+
+        real_find_spec = egt.importlib.util.find_spec
+        monkeypatch.setattr(
+            egt.importlib.util,
+            "find_spec",
+            lambda name, *a, **kw: object() if name == "openpyxl" else real_find_spec(name, *a, **kw),
+        )
+
+        lido = egt.ler_arquivo_egt(b"fake-xlsx", nome_arquivo="Kraft_Mel_20260508.xlsx", usar_virgula_rotulo=True)
+        assert lido.formato == "xlsx"
+        assert "Auxiliar" in lido.abas_ignoradas
+        assert any("Auxiliar" in av for av in lido.avisos)
+        assert len(lido.curvas) == 1
+        assert lido.curvas[0].metadados_settings.get("Origem Metadados") == "Nome do arquivo"
+        assert lido.curvas[0].metadados_settings.get("Data") == "2026-05-08"
+
+    def test_calcular_passo_slider_curtas_e_normais(self):
+        v_curto_1 = np.linspace(0.0, 0.1, 21)
+        step_1 = egt.calcular_passo_slider(0.0, 0.1, v_curto_1)
+        assert 0.0 < step_1 < 0.01
+
+        v_curto_2 = np.linspace(0.50, 0.52, 21)
+        step_2 = egt.calcular_passo_slider(0.50, 0.52, v_curto_2)
+        assert 0.0 < step_2 <= 0.001
+
+        v_normal = np.linspace(-1.0, 3.0, 81)
+        step_norm = egt.calcular_passo_slider(-1.0, 3.0, v_normal)
+        assert step_norm == pytest.approx(0.05)
+
+        step_sem_arr = egt.calcular_passo_slider(0.0, 0.02, None)
+        assert 0.0 < step_sem_arr < 0.02
+
 
 
 class TestIntegracaoLoteEGT:
@@ -668,6 +1157,52 @@ class TestIntegracaoLoteEGT:
                 assert "tabelas/egt_resumo_lote.csv" in nomes
                 tratados = [n for n in nomes if n.startswith("dados/egt/") and n.endswith("_tratada.csv")]
                 assert len(tratados) == 4
+        finally:
+            R.limpar(tudo=True)
+
+    def test_lote_egt_com_geometria_e_mobilidade_publica_metricas_pr2(self):
+        R.limpar(tudo=True)
+        try:
+            df_curva = _gerar_curva_egt_sintetica(dupla=True, vds=1.0)
+            csv_bytes = df_curva.to_csv(index=False).encode("utf-8")
+
+            tec = egt.get_batch_spec()
+            linhas = [
+                L.LinhaPlano(
+                    arquivo="Ossila_egt.csv",
+                    hash="h_mob",
+                    amostra="OssilaSample",
+                    tecnica="egt",
+                )
+            ]
+            res_lote = L.processar_lote(
+                linhas,
+                {"egt": tec},
+                lambda l: csv_bytes,
+                parametros={
+                    "egt": {
+                        "calcular_mobilidade": True,
+                        "w": 30.0,
+                        "unidade_w": "mm",
+                        "l": 50.0,
+                        "unidade_l": "µm",
+                        "n_canais": 1,
+                        "ci": 10.0,
+                        "unidade_ci": "µF/cm²",
+                    }
+                },
+            )
+            assert res_lote.totais(linhas)["arquivos_ok"] == 1
+
+            reg = R.obter("OssilaSample", egt.TEC_EGT)
+            assert reg is not None
+            assert reg.metricas["W_eff"] == pytest.approx(30.0)
+            assert reg.metricas["Razao_Weff_L"] == pytest.approx(600.0)
+            assert math.isfinite(reg.metricas["Slope_sqrt_IDS_ida"])
+            assert math.isfinite(reg.metricas["mu_Ci_ida_A_V2"])
+            assert math.isfinite(reg.metricas["mu_sat_ida_cm2_Vs"])
+            assert reg.unidades["W_eff"] == "mm"
+            assert reg.unidades["mu_sat_ida_cm2_Vs"] == "cm²/(V·s)"
         finally:
             R.limpar(tudo=True)
 
