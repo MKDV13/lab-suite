@@ -18,7 +18,7 @@ import re
 import sys
 import traceback
 from pathlib import Path
-from typing import Any, Callable, Dict, List, MutableMapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, MutableMapping, Optional, Sequence, Tuple
 
 import streamlit as st
 
@@ -26,13 +26,17 @@ BASE_DIR = Path(__file__).resolve().parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
+from core import ui_theme  # noqa: E402
+
 ADDONS_DIR = BASE_DIR / "addons"
+COMMUNITY_ADDONS_DIR = BASE_DIR / "community_addons"
 CORE_DIR = BASE_DIR / "core"
+APP_ICON_PATH = BASE_DIR / "assets" / "icons" / "lab_suite.ico"
 ADDONS_DIR.mkdir(parents=True, exist_ok=True)
 
 st.set_page_config(
     page_title="Suíte Analítica Modular",
-    page_icon="⚡",
+    page_icon=str(APP_ICON_PATH) if APP_ICON_PATH.is_file() else "⚡",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -44,6 +48,7 @@ _FRAGMENT = getattr(st, "fragment", None) or getattr(st, "experimental_fragment"
 _PREFIXO_VISIBILIDADE_ADDON = "glb_addon_vis_"
 _CHAVE_ABA_ATIVA = "glb_aba_ativa"
 _CHAVE_ROTULOS_ANTERIORES = "_glb_abas_visiveis_prev"
+CHAVE_MODULOS_ATIVOS = "_suite_modulos_ativos"
 
 
 def _chave_visibilidade_addon(stem: str) -> str:
@@ -203,12 +208,17 @@ def _assinatura_projeto(pasta_addons: Path, pasta_core: Path) -> Tuple[Tuple[str
     return tuple(assinatura)
 
 
-def _importar_addons(pasta_addons: Path) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
+def _importar_addons(
+    pasta_addons: Path,
+    *,
+    limpar_core: bool = True,
+    prefixo_modulo: str = "addons",
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
     """
-    Descobre e importa dinamicamente todos os arquivos .py de addons/ (ignorando iniciados por '_').
+    Descobre e importa dinamicamente todos os arquivos .py de uma pasta (ignorando iniciados por '_').
     Ordena pelo atributo ORDER (padrão 999) seguido de TITLE.
-    Antes de importar, descarta os submódulos de `core` já carregados para que os add-ons
-    sempre se liguem à versão mais recente de core/parsers.py e core/plotting.py.
+    Quando `limpar_core=True`, descarta submódulos de `core` antes de importar para que os
+    add-ons se liguem à versão mais recente de `core/`.
     """
     modulos_carregados: List[Dict[str, Any]] = []
     erros_importacao: List[Dict[str, str]] = []
@@ -216,11 +226,12 @@ def _importar_addons(pasta_addons: Path) -> Tuple[List[Dict[str, Any]], List[Dic
     if not pasta_addons.exists():
         return modulos_carregados, erros_importacao
 
-    for nome_mod in [n for n in sys.modules if n == "core" or n.startswith("core.")]:
-        del sys.modules[nome_mod]
+    if limpar_core:
+        for nome_mod in [n for n in sys.modules if n == "core" or n.startswith("core.")]:
+            del sys.modules[nome_mod]
 
     for caminho_py in _listar_arquivos_addons(pasta_addons):
-        nome_modulo = f"addons.{caminho_py.stem}"
+        nome_modulo = f"{prefixo_modulo}.{caminho_py.stem}"
         try:
             spec = importlib.util.spec_from_file_location(nome_modulo, str(caminho_py))
             if spec is None or spec.loader is None:
@@ -260,6 +271,7 @@ def _importar_addons(pasta_addons: Path) -> Tuple[List[Dict[str, Any]], List[Dic
                     "title": titulo,
                     "icon": icone,
                     "order": ordem,
+                    "source": prefixo_modulo,
                     "module": modulo,
                 }
             )
@@ -300,6 +312,132 @@ def carregar_addons(pasta_addons: Path) -> Tuple[List[Dict[str, Any]], List[Dict
     return modulos, erros
 
 
+def _assinatura_suite(
+    pasta_addons: Path,
+    pasta_comunidade: Path,
+    pasta_core: Path,
+) -> Tuple[Tuple[str, int, int], ...]:
+    """Assinatura combinada de `addons/`, `community_addons/` e `core/` para invalidar cache."""
+    arquivos = _listar_arquivos_addons(pasta_addons) + _listar_arquivos_addons(pasta_comunidade)
+    if pasta_core.exists():
+        arquivos += sorted(pasta_core.glob("*.py"), key=lambda p: p.name.lower())
+
+    assinatura: List[Tuple[str, int, int]] = []
+    for caminho in arquivos:
+        try:
+            info = caminho.stat()
+        except OSError:
+            continue
+        assinatura.append((str(caminho), info.st_mtime_ns, info.st_size))
+    return tuple(assinatura)
+
+
+@st.cache_resource(show_spinner=False, max_entries=2)
+def _carregar_suite_cacheada(
+    caminho_addons: str,
+    caminho_comunidade: str,
+    assinatura: Tuple[Tuple[str, int, int], ...],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]], List[Dict[str, Any]], List[Dict[str, str]]]:
+    """Carrega `addons/` e `community_addons/` numa mesma recarga limpa de `core/`."""
+    del assinatura
+    oficiais, erros_of = _importar_addons(Path(caminho_addons), limpar_core=True, prefixo_modulo="addons")
+    comunidade, erros_comm = _importar_addons(
+        Path(caminho_comunidade), limpar_core=False, prefixo_modulo="community_addons"
+    )
+    return oficiais, erros_of, comunidade, erros_comm
+
+
+def carregar_addons_suite(
+    pasta_addons: Path = ADDONS_DIR,
+    pasta_comunidade: Path = COMMUNITY_ADDONS_DIR,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]], List[Dict[str, Any]], List[Dict[str, str]]]:
+    """Retorna módulos oficiais e da comunidade mantendo `sys.modules` sincronizado."""
+    assinatura = _assinatura_suite(pasta_addons, pasta_comunidade, CORE_DIR)
+    oficiais, erros_of, comunidade, erros_comm = _carregar_suite_cacheada(
+        str(pasta_addons), str(pasta_comunidade), assinatura
+    )
+    for item in oficiais:
+        sys.modules.setdefault(f"addons.{item['stem']}", item["module"])
+    for item in comunidade:
+        sys.modules.setdefault(f"community_addons.{item['stem']}", item["module"])
+    return oficiais, erros_of, comunidade, erros_comm
+
+
+def _chave_toggle_comunidade(filename: str) -> str:
+    return f"glb_comm_toggle_{re.sub(r'\W', '_', str(filename))}"
+
+
+def filtrar_community_addons_ativos(
+    community_addons: Sequence[Dict[str, Any]],
+    habilitados: Sequence[str],
+) -> List[Dict[str, Any]]:
+    """Filtra os add-ons da comunidade habilitados (começam desativados por padrão)."""
+    chaves = {str(h).strip() for h in habilitados if isinstance(h, str) and str(h).strip()}
+    if not chaves:
+        return []
+    return [
+        item
+        for item in community_addons
+        if item["filename"] in chaves or item["stem"] in chaves
+    ]
+
+
+def combinar_addons_ativos(
+    addons_oficiais: Sequence[Dict[str, Any]],
+    community_ativos: Sequence[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Une add-ons oficiais e da comunidade habilitados ordenados por `ORDER`, sem copiar arquivos."""
+    nomes_oficiais = {item["filename"] for item in addons_oficiais}
+    combinados: List[Dict[str, Any]] = list(addons_oficiais)
+    for item in community_ativos:
+        if item["filename"] not in nomes_oficiais:
+            combinados.append(item)
+    combinados.sort(key=lambda item: (item["order"], item["title"].lower(), item["filename"]))
+    return combinados
+
+
+def extrair_descritores_modulos_ativos(
+    addons_carregados: Sequence[Mapping[str, Any]],
+) -> List[Tuple[str, str, float]]:
+    """Extrai apenas descritores primitivos `(namespace, stem, order)` dos add-ons ativos."""
+    descritores: List[Tuple[str, str, float]] = []
+    for info in addons_carregados:
+        stem = str(info.get("stem", "") or "").strip()
+        if not stem:
+            continue
+        src = str(info.get("source", "") or "").strip()
+        mod_nome = str(getattr(info.get("module"), "__name__", "") or "")
+        ns = "community_addons" if (src in ("community", "community_addons") or mod_nome.startswith("community_addons.")) else "addons"
+        ordem_raw = info.get("order", 500.0)
+        ordem = float(ordem_raw) if isinstance(ordem_raw, (int, float)) and not isinstance(ordem_raw, bool) else 500.0
+        descritores.append((ns, stem, ordem))
+    return descritores
+
+
+def alternar_community_addon_prefs(
+    prefs: Mapping[str, Any],
+    filename: str,
+    ativo: bool,
+) -> Dict[str, Any]:
+    """Retorna cópia atualizada das preferências ligando/desligando um add-on da comunidade."""
+    limpas = ui_theme.sanitizar_preferencias(prefs)
+    habilitados = list(limpas["enabled_community_addons"])
+    alvo = str(filename).strip()
+    if not alvo:
+        return limpas
+    alvo_stem = Path(alvo).stem
+    if ativo:
+        if alvo not in habilitados and alvo_stem not in habilitados:
+            habilitados.append(alvo)
+    else:
+        habilitados = [
+            item for item in habilitados
+            if item != alvo and Path(item).stem != alvo_stem
+        ]
+    limpas["enabled_community_addons"] = habilitados
+    return ui_theme.sanitizar_preferencias(limpas)
+
+
 # ==============================================================================
 # FRAGMENTOS POR ABA
 # ==============================================================================
@@ -335,8 +473,30 @@ def _criar_fragmento_aba(info_addon: Dict[str, Any]) -> Callable[[Dict[str, Any]
 def render_sidebar_global(
     addons_ativos: List[Dict[str, Any]],
     erros_addons: List[Dict[str, str]],
+    *,
+    community_addons: Optional[List[Dict[str, Any]]] = None,
+    erros_comunidade: Optional[List[Dict[str, str]]] = None,
+    prefs: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Constrói a barra lateral global de padronização OriginPro, exportação CSV e instalador de Add-ons."""
+    """Constrói a barra lateral global de tema, biblioteca comunitária, padrão OriginPro e instalador."""
+    prefs_atuais = ui_theme.sanitizar_preferencias(prefs) if prefs is not None else ui_theme.carregar_preferencias()
+    tema_atual = ui_theme.normalizar_tema(prefs_atuais.get("theme"))
+
+    ui_theme.render_cabecalho_sidebar(APP_ICON_PATH)
+
+    tema_sel = st.sidebar.selectbox(
+        "🎨 Tema da Interface",
+        options=list(ui_theme.TEMAS_VALIDOS),
+        format_func=lambda k: ui_theme.ROTULOS_TEMAS.get(k, k),
+        index=list(ui_theme.TEMAS_VALIDOS).index(tema_atual),
+        key="glb_ui_theme",
+    )
+    if tema_sel != tema_atual:
+        prefs_atuais["theme"] = tema_sel
+        ui_theme.salvar_preferencias(prefs_atuais)
+        st.rerun()
+
+    st.sidebar.markdown("---")
     st.sidebar.title("⚙️ Padrão Gráfico (Origin)")
 
     with st.sidebar.expander("🖋️ Fontes, Eixos e Ticks", expanded=True):
@@ -430,18 +590,18 @@ def render_sidebar_global(
                 if bool(st.session_state.get(_chave_visibilidade_addon(a["stem"]), True))
             )
             st.markdown(f"**Abas visíveis ({n_visiveis}/{len(addons_ativos)}):**")
-            st.caption("Marque quais add-ons aparecem nas abas superiores (não apaga arquivos de `addons/`).")
+            st.caption("Ative quais add-ons aparecem nas abas superiores (não apaga arquivos de `addons/`).")
 
             c_vis_1, c_vis_2 = st.columns(2)
             c_vis_1.button(
-                "Marcar todos",
+                "Todos",
                 use_container_width=True,
                 key="btn_addons_marcar_todos",
                 on_click=_definir_visibilidade_todos_addons,
                 args=(stems_disponiveis, True),
             )
             c_vis_2.button(
-                "Desmarcar todos",
+                "Nenhum",
                 use_container_width=True,
                 key="btn_addons_desmarcar_todos",
                 on_click=_definir_visibilidade_todos_addons,
@@ -450,7 +610,7 @@ def render_sidebar_global(
 
             for a in addons_ativos:
                 ordem_fmt = int(a["order"]) if float(a["order"]).is_integer() else a["order"]
-                st.checkbox(
+                st.toggle(
                     f"{a['icon']} {a['title']}",
                     key=_chave_visibilidade_addon(a["stem"]),
                     help=f"ORDER = {ordem_fmt} | Arquivo: {a['filename']}",
@@ -517,11 +677,51 @@ def render_sidebar_global(
         )
         if st.button("🔄 Recarregar Pasta addons/", use_container_width=True, key="btn_reload_addons"):
             _carregar_addons_cacheado.clear()
+            _carregar_suite_cacheada.clear()
             st.rerun()
 
         if erros_addons:
             st.warning(f"{len(erros_addons)} módulo(s) com falha de importação:")
             for err in erros_addons:
+                st.caption(f"❌ `{err['arquivo']}`")
+                st.code(err["erro"], language="text")
+
+    community_lista = community_addons if community_addons is not None else []
+    erros_comm_lista = erros_comunidade if erros_comunidade is not None else []
+    habilitados_comm = set(prefs_atuais.get("enabled_community_addons", []))
+    arquivos_oficiais = {p.name for p in _listar_arquivos_addons(ADDONS_DIR)}
+
+    with st.sidebar.expander("🌐 Biblioteca da Comunidade", expanded=False):
+        st.caption(
+            "Ative add-ons opcionais de `community_addons/` sem copiar arquivos para `addons/` "
+            "(preserva atualizações via Git)."
+        )
+        if not community_lista:
+            st.caption("Nenhum add-on disponível em `community_addons/`.")
+        else:
+            for ca in community_lista:
+                if ca["filename"] in arquivos_oficiais:
+                    st.caption(f"{ca['icon']} **{ca['title']}** — já presente em `addons/`.")
+                    continue
+
+                habilitado_pref = ca["filename"] in habilitados_comm or ca["stem"] in habilitados_comm
+                ordem_fmt = int(ca["order"]) if float(ca["order"]).is_integer() else ca["order"]
+                novo_estado = st.toggle(
+                    f"{ca['icon']} {ca['title']}",
+                    value=habilitado_pref,
+                    key=_chave_toggle_comunidade(ca["filename"]),
+                    help=f"community_addons/{ca['filename']} | ORDER = {ordem_fmt}",
+                )
+                if bool(novo_estado) != bool(habilitado_pref):
+                    novas_prefs = alternar_community_addon_prefs(prefs_atuais, ca["filename"], bool(novo_estado))
+                    ui_theme.salvar_preferencias(novas_prefs)
+                    if novo_estado:
+                        st.session_state[_chave_visibilidade_addon(ca["stem"])] = True
+                    st.rerun()
+
+        if erros_comm_lista:
+            st.warning(f"{len(erros_comm_lista)} módulo(s) comunitário(s) com erro:")
+            for err in erros_comm_lista:
                 st.caption(f"❌ `{err['arquivo']}`")
                 st.code(err["erro"], language="text")
 
@@ -546,9 +746,26 @@ def render_sidebar_global(
 
 
 def main() -> None:
-    addons_carregados, erros_addons = carregar_addons(ADDONS_DIR)
+    prefs = ui_theme.carregar_preferencias()
+    ui_theme.aplicar_tema(prefs["theme"])
+
+    addons_oficiais, erros_oficiais, community_disponiveis, erros_comunidade = carregar_addons_suite(
+        ADDONS_DIR, COMMUNITY_ADDONS_DIR
+    )
+    community_ativos = filtrar_community_addons_ativos(
+        community_disponiveis, prefs["enabled_community_addons"]
+    )
+    addons_carregados = combinar_addons_ativos(addons_oficiais, community_ativos)
+    st.session_state[CHAVE_MODULOS_ATIVOS] = extrair_descritores_modulos_ativos(addons_carregados)
     _sincronizar_visibilidade_addons(addons_carregados, st.session_state)
-    cfg_plot = render_sidebar_global(addons_carregados, erros_addons)
+
+    cfg_plot = render_sidebar_global(
+        addons_carregados,
+        erros_oficiais,
+        community_addons=community_disponiveis,
+        erros_comunidade=erros_comunidade,
+        prefs=prefs,
+    )
 
     st.title("⚡ Central Analítica Modular")
     st.caption(
@@ -559,11 +776,11 @@ def main() -> None:
     if not addons_carregados:
         st.info(
             "Nenhum Add-on ativo encontrado na pasta `addons/`. "
-            "Adicione seus arquivos `addon_*.py` na pasta `addons/` ou instale-os pela barra lateral esquerda."
+            "Adicione seus arquivos `addon_*.py` na pasta `addons/` ou ative módulos da comunidade na barra lateral."
         )
-        if erros_addons:
+        if erros_oficiais:
             st.error("Foram detectados erros ao carregar arquivos presentes em `addons/`:")
-            for err in erros_addons:
+            for err in erros_oficiais:
                 with st.expander(f"Ver detalhes de erro em `{err['arquivo']}`", expanded=True):
                     st.code(err["erro"], language="python")
         return

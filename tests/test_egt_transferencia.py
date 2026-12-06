@@ -35,6 +35,9 @@ if str(RAIZ_PROJETO) not in sys.path:
     sys.path.insert(0, str(RAIZ_PROJETO))
 
 from community_addons import addon_egt_transferencia as egt  # noqa: E402
+from core import lote as L  # noqa: E402
+from core import presets_export as PE  # noqa: E402
+from core import resultados as R  # noqa: E402
 
 
 def _cfg_plot_padrao(usar_virgula: bool = False) -> Dict[str, Any]:
@@ -1045,5 +1048,162 @@ class TestRefinamentosTecnicos:
         step_sem_arr = egt.calcular_passo_slider(0.0, 0.02, None)
         assert 0.0 < step_sem_arr < 0.02
 
+
+
+class TestIntegracaoLoteEGT:
+    def test_lote_egt_csv_simples_registra_metricas_e_figuras(self):
+        R.limpar(tudo=True)
+        try:
+            df_curva = _gerar_curva_egt_sintetica(dupla=True, vds=1.2)
+            csv_bytes = df_curva.to_csv(index=False).encode("utf-8")
+
+            tec = egt.get_batch_spec()
+            catalogo = {"egt": tec}
+            linhas = [
+                L.LinhaPlano(
+                    arquivo="AmostraA_egt.csv",
+                    hash="h_csv",
+                    amostra="AmostraA",
+                    tecnica="egt",
+                )
+            ]
+            res_lote = L.processar_lote(linhas, catalogo, lambda l: csv_bytes)
+            assert res_lote.totais(linhas)["arquivos_ok"] == 1
+
+            reg = R.obter("AmostraA", egt.TEC_EGT)
+            assert reg is not None
+            assert math.isfinite(reg.metricas["Ion_Ioff"])
+            assert math.isfinite(reg.metricas["SS_ida_mV_dec"])
+            assert math.isfinite(reg.metricas["Vth_ida_V"])
+            assert math.isfinite(reg.metricas["gm_max_ida_uS"])
+            assert math.isfinite(reg.metricas["Delta_Vth_V"])
+
+            subs = L.calcular_grupo(linhas, tec, lambda l: csv_bytes, tec.parametros_padrao)
+            assert len(subs) == 1
+            cfg = _cfg_plot_padrao(usar_virgula=False)
+
+            fig1 = tec.gerar_saida(subs[0], "transferencia_double_y", cfg)
+            assert len(fig1.axes) == 2
+            plt.close(fig1)
+
+            fig2 = tec.gerar_saida(subs[0], "auditoria_ajustes", cfg)
+            assert len(fig2.axes) == 3
+            plt.close(fig2)
+        finally:
+            R.limpar(tudo=True)
+
+    def test_lote_egt_xls_multi_aba_vds_grupo_e_zip_extra(self):
+        pytest.importorskip("xlrd")
+        R.limpar(tudo=True)
+        try:
+            df_v1 = _gerar_curva_egt_sintetica(vth_ida=0.70, vth_volta=0.45, vds=0.5)
+            df_v2 = _gerar_curva_egt_sintetica(vth_ida=0.90, vth_volta=0.60, vds=1.5)
+
+            def _tabela(df: pd.DataFrame) -> List[List[Any]]:
+                return [["BaseV", "CollectorI", "CollectorV", "BaseI"]] + [
+                    [float(r.VGS), float(r.IDS), float(r.VDS), float(r.IGS)] for r in df.itertuples()
+                ]
+
+            xls_bytes = _criar_xls_keithley_bytes(
+                [
+                    ("Settings", [["Test Name", "transfer-vds"]]),
+                    ("Calc", [["Resumo", 123]]),
+                    ("Data", _tabela(df_v1)),
+                    ("Append1", _tabela(df_v2)),
+                ]
+            )
+            tec = egt.get_batch_spec()
+            catalogo = {"egt": tec}
+            linhas = [
+                L.LinhaPlano(arquivo="KraftA_vds.xls", hash="hx1", amostra="KraftA", tecnica="egt", grupo_grafico=1),
+                L.LinhaPlano(arquivo="KraftB_vds.xls", hash="hx2", amostra="KraftB", tecnica="egt", grupo_grafico=1),
+            ]
+            arquivos = {"KraftA_vds.xls": xls_bytes, "KraftB_vds.xls": xls_bytes}
+
+            res_lote = L.processar_lote(linhas, catalogo, lambda l: arquivos[l.arquivo])
+            assert res_lote.totais(linhas)["arquivos_ok"] == 2
+            assert res_lote.totais(linhas)["registros"] == 4
+
+            reg_a_05 = R.obter("KraftA · VDS=0.5V", egt.TEC_EGT)
+            reg_a_15 = R.obter("KraftA · VDS=1.5V", egt.TEC_EGT)
+            assert reg_a_05 is not None and reg_a_15 is not None
+            assert reg_a_05.metricas["VDS_V"] == pytest.approx(0.5)
+            assert reg_a_15.metricas["VDS_V"] == pytest.approx(1.5)
+
+            subs_a = L.calcular_grupo([linhas[0]], tec, lambda l: arquivos[l.arquivo], tec.parametros_padrao)
+            subs_b = L.calcular_grupo([linhas[1]], tec, lambda l: arquivos[l.arquivo], tec.parametros_padrao)
+            cfg = _cfg_plot_padrao(usar_virgula=True)
+
+            fig_evol = tec.gerar_saida(subs_a[0], "evolucao_vds", cfg)
+            assert len(fig_evol.axes) >= 4
+            plt.close(fig_evol)
+
+            fig_grp = L.gerar_figura_grupo_tecnica(
+                tec,
+                [("KraftA", subs_a[0]), ("KraftB", subs_b[1])],
+                "transferencia_double_y",
+                cfg,
+                rotulos_custom={"KraftA": "Ref. Kraft"},
+                titulo_custom="Comparativo EGT em Lote",
+            )
+            assert fig_grp.axes[0].get_title() == "Comparativo EGT em Lote"
+            plt.close(fig_grp)
+
+            pacote = PE.PacoteExportacaoZip(cfg)
+            tec.exportar_zip_extra(pacote, [("KraftA", subs_a), ("KraftB", subs_b)], cfg, tec.parametros_padrao)
+            zip_bytes = pacote.finalizar()
+            with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+                nomes = set(zf.namelist())
+                assert "tabelas/egt_resumo_lote.csv" in nomes
+                tratados = [n for n in nomes if n.startswith("dados/egt/") and n.endswith("_tratada.csv")]
+                assert len(tratados) == 4
+        finally:
+            R.limpar(tudo=True)
+
+    def test_lote_egt_com_geometria_e_mobilidade_publica_metricas_pr2(self):
+        R.limpar(tudo=True)
+        try:
+            df_curva = _gerar_curva_egt_sintetica(dupla=True, vds=1.0)
+            csv_bytes = df_curva.to_csv(index=False).encode("utf-8")
+
+            tec = egt.get_batch_spec()
+            linhas = [
+                L.LinhaPlano(
+                    arquivo="Ossila_egt.csv",
+                    hash="h_mob",
+                    amostra="OssilaSample",
+                    tecnica="egt",
+                )
+            ]
+            res_lote = L.processar_lote(
+                linhas,
+                {"egt": tec},
+                lambda l: csv_bytes,
+                parametros={
+                    "egt": {
+                        "calcular_mobilidade": True,
+                        "w": 30.0,
+                        "unidade_w": "mm",
+                        "l": 50.0,
+                        "unidade_l": "µm",
+                        "n_canais": 1,
+                        "ci": 10.0,
+                        "unidade_ci": "µF/cm²",
+                    }
+                },
+            )
+            assert res_lote.totais(linhas)["arquivos_ok"] == 1
+
+            reg = R.obter("OssilaSample", egt.TEC_EGT)
+            assert reg is not None
+            assert reg.metricas["W_eff"] == pytest.approx(30.0)
+            assert reg.metricas["Razao_Weff_L"] == pytest.approx(600.0)
+            assert math.isfinite(reg.metricas["Slope_sqrt_IDS_ida"])
+            assert math.isfinite(reg.metricas["mu_Ci_ida_A_V2"])
+            assert math.isfinite(reg.metricas["mu_sat_ida_cm2_Vs"])
+            assert reg.unidades["W_eff"] == "mm"
+            assert reg.unidades["mu_sat_ida_cm2_Vs"] == "cm²/(V·s)"
+        finally:
+            R.limpar(tudo=True)
 
 

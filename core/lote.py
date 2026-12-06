@@ -21,7 +21,9 @@ espelham o próprio estado com `sincronizar`) nunca apagam registros do lote.
 
 import hashlib
 import json
+import math
 import re
+import sys
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
@@ -63,9 +65,13 @@ MODOS_DATA = (DATA_NENHUMA, DATA_FIXA, DATA_NOME)
 NIVEL_ERRO = "erro"
 NIVEL_AVISO = "aviso"
 
+CHAVE_MODULOS_ATIVOS = "_suite_modulos_ativos"
+TIPOS_PARAMETRO_LOTE = ("bool", "int", "float", "select", "text", "range_optional")
+_RE_ID_TECNICA = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
 
 # ==============================================================================
-# CONTRATO DAS TÉCNICAS (injetado; implementado em core/lote_tecnicas.py)
+# CONTRATO DAS TÉCNICAS (injetado ou descoberto dinamicamente de add-ons)
 # ==============================================================================
 @dataclass(frozen=True)
 class SaidaLote:
@@ -73,6 +79,24 @@ class SaidaLote:
 
     id: str
     rotulo: str
+
+
+@dataclass(frozen=True)
+class ParametroLote:
+    """Definição declarativa de um parâmetro configurável na UI do lote (zero chamadas st.*)."""
+
+    chave: str
+    rotulo: str
+    tipo: str  # "bool" | "int" | "float" | "select" | "text" | "range_optional"
+    padrao: Any
+    opcoes: Tuple[Any, ...] = ()
+    rotulos_opcoes: Mapping[Any, str] = field(default_factory=dict)
+    min_val: Optional[float] = None
+    max_val: Optional[float] = None
+    step: Optional[float] = None
+    formato: Optional[str] = None
+    ajuda: str = ""
+    visivel_se: Optional[Tuple[str, Any]] = None
 
 
 @dataclass
@@ -122,9 +146,366 @@ class TecnicaLote:
     gerar_saida: Optional[Callable[[SubResultado, str, dict], Any]] = None
     permite_replicas: bool = True
     descricao: str = ""
+    gerar_figura_grupo: Optional[Callable[..., Any]] = None
+    parametros_schema: Tuple[ParametroLote, ...] = ()
+    render_parametros: Optional[Callable[[str, Dict[str, Any], Callable[[str], str]], Dict[str, Any]]] = None
+    preparar_subs_exibicao: Optional[Callable[[str, List[SubResultado], Sequence[str]], List[Tuple[SubResultado, List[str]]]]] = None
+    exportar_zip_extra: Optional[Callable[[Any, Sequence[Tuple[str, List[SubResultado]]], dict, Dict[str, Any]], None]] = None
+    substitui_zip_figuras_padrao: bool = False
+    ordem: float = 500.0
+    origem_modulo: str = ""
 
 
 Tecnicas = Mapping[str, TecnicaLote]
+
+
+def _campo_spec(obj: Any, nome: str, padrao: Any = ...) -> Any:
+    if isinstance(obj, Mapping):
+        return obj.get(nome, padrao) if padrao is not ... else obj[nome]
+    if padrao is not ...:
+        return getattr(obj, nome, padrao)
+    return getattr(obj, nome)
+
+
+def _normalizar_saida(item: Any) -> SaidaLote:
+    if isinstance(item, SaidaLote):
+        sid, rot = item.id, item.rotulo
+    elif isinstance(item, Mapping):
+        sid, rot = item.get("id"), item.get("rotulo")
+    elif isinstance(item, (tuple, list)) and len(item) == 2:
+        sid, rot = item[0], item[1]
+    elif hasattr(item, "id") and hasattr(item, "rotulo"):
+        sid, rot = getattr(item, "id"), getattr(item, "rotulo")
+    else:
+        raise ValueError(f"Saída de lote inválida: {item!r}")
+    sid_s = str(sid or "").strip()
+    rot_s = str(rot or "").strip()
+    if not sid_s or not rot_s:
+        raise ValueError(f"SaidaLote requer 'id' e 'rotulo' não vazios: {item!r}")
+    return SaidaLote(id=sid_s, rotulo=rot_s)
+
+
+def _normalizar_parametro(item: Any) -> ParametroLote:
+    if isinstance(item, Mapping):
+        chave = item.get("chave")
+        rotulo = item.get("rotulo")
+        tipo = item.get("tipo")
+        padrao = item.get("padrao")
+        opcoes = item.get("opcoes", ())
+        rotulos_opcoes = item.get("rotulos_opcoes", {})
+        min_val = item.get("min_val")
+        max_val = item.get("max_val")
+        step = item.get("step")
+        formato = item.get("formato")
+        ajuda = item.get("ajuda", "")
+        visivel_se = item.get("visivel_se")
+    elif hasattr(item, "chave") and hasattr(item, "rotulo") and hasattr(item, "tipo"):
+        chave = getattr(item, "chave")
+        rotulo = getattr(item, "rotulo")
+        tipo = getattr(item, "tipo")
+        padrao = getattr(item, "padrao")
+        opcoes = getattr(item, "opcoes", ())
+        rotulos_opcoes = getattr(item, "rotulos_opcoes", {})
+        min_val = getattr(item, "min_val", None)
+        max_val = getattr(item, "max_val", None)
+        step = getattr(item, "step", None)
+        formato = getattr(item, "formato", None)
+        ajuda = getattr(item, "ajuda", "")
+        visivel_se = getattr(item, "visivel_se", None)
+    else:
+        raise ValueError(f"ParametroLote inválido: {item!r}")
+
+    chave_s = str(chave or "").strip()
+    rotulo_s = str(rotulo or "").strip()
+    tipo_s = str(tipo or "").strip()
+    if not chave_s or not rotulo_s:
+        raise ValueError(f"ParametroLote requer 'chave' e 'rotulo' não vazios: {item!r}")
+    if tipo_s not in TIPOS_PARAMETRO_LOTE:
+        raise ValueError(f"Tipo de parâmetro inválido '{tipo_s}' em '{chave_s}'.")
+    opcoes_t = tuple(opcoes or ())
+    if tipo_s == "select" and not opcoes_t:
+        raise ValueError(f"Parâmetro select '{chave_s}' requer 'opcoes' não vazias.")
+    if visivel_se is not None:
+        if not isinstance(visivel_se, (tuple, list)) or len(visivel_se) != 2 or not str(visivel_se[0]).strip():
+            raise ValueError(f"'visivel_se' inválido em '{chave_s}': {visivel_se!r}")
+        visivel_norm: Optional[Tuple[str, Any]] = (str(visivel_se[0]).strip(), visivel_se[1])
+    else:
+        visivel_norm = None
+
+    return ParametroLote(
+        chave=chave_s,
+        rotulo=rotulo_s,
+        tipo=tipo_s,
+        padrao=padrao,
+        opcoes=opcoes_t,
+        rotulos_opcoes=dict(rotulos_opcoes or {}),
+        min_val=float(min_val) if min_val is not None else None,
+        max_val=float(max_val) if max_val is not None else None,
+        step=float(step) if step is not None else None,
+        formato=str(formato) if formato is not None else None,
+        ajuda=str(ajuda or ""),
+        visivel_se=visivel_norm,
+    )
+
+
+def normalizar_spec_lote(
+    spec: Any,
+    *,
+    ordem_padrao: float = 500.0,
+    origem_modulo: str = "",
+) -> TecnicaLote:
+    """Valida e normaliza uma especificação (`TecnicaLote`, duck-typed ou `dict`) para `TecnicaLote`."""
+    try:
+        tid_raw = _campo_spec(spec, "id")
+        rotulo_raw = _campo_spec(spec, "rotulo")
+        tec_res_raw = _campo_spec(spec, "tecnica_resultados", None)
+        parsear = _campo_spec(spec, "parsear")
+        calcular = _campo_spec(spec, "calcular")
+    except (KeyError, AttributeError) as exc:
+        raise ValueError(f"Especificação de lote incompleta: falta {exc}") from exc
+
+    tid = str(tid_raw or "").strip()
+    if not tid or not _RE_ID_TECNICA.match(tid):
+        raise ValueError(f"ID de técnica inválido '{tid_raw}': use apenas [a-z0-9_-] começando por letra/dígito.")
+    rotulo = str(rotulo_raw or "").strip()
+    if not rotulo:
+        raise ValueError(f"Técnica '{tid}': 'rotulo' não pode ser vazio.")
+    tec_res = str(tec_res_raw if tec_res_raw is not None else rotulo).strip()
+    if not tec_res:
+        raise ValueError(f"Técnica '{tid}': 'tecnica_resultados' não pode ser vazio.")
+    if not callable(parsear):
+        raise ValueError(f"Técnica '{tid}': 'parsear' deve ser chamável.")
+    if not callable(calcular):
+        raise ValueError(f"Técnica '{tid}': 'calcular' deve ser chamável.")
+
+    callbacks_opc = {
+        "gerar_saida": _campo_spec(spec, "gerar_saida", None),
+        "gerar_figura_grupo": _campo_spec(spec, "gerar_figura_grupo", None),
+        "render_parametros": _campo_spec(spec, "render_parametros", None),
+        "preparar_subs_exibicao": _campo_spec(spec, "preparar_subs_exibicao", None),
+        "exportar_zip_extra": _campo_spec(spec, "exportar_zip_extra", None),
+    }
+    for nome_cb, fn_cb in callbacks_opc.items():
+        if fn_cb is not None and not callable(fn_cb):
+            raise ValueError(f"Técnica '{tid}': '{nome_cb}' deve ser chamável ou None.")
+
+    ext_brutas = _campo_spec(spec, "extensoes", ()) or ()
+    extensoes = tuple(
+        e if e.startswith(".") else f".{e}"
+        for e in (str(x).strip().casefold() for x in ext_brutas)
+        if e
+    )
+    kw_brutas = _campo_spec(spec, "palavras_chave", ()) or ()
+    palavras_chave = tuple(
+        k for k in (str(x).strip().casefold() for x in kw_brutas) if k
+    )
+
+    saidas = tuple(_normalizar_saida(s) for s in (_campo_spec(spec, "saidas", ()) or ()))
+    ids_saidas = [s.id for s in saidas]
+    if len(ids_saidas) != len(set(ids_saidas)):
+        raise ValueError(f"Técnica '{tid}': IDs de saída duplicados em 'saidas'.")
+    ids_validos = set(ids_saidas)
+    saidas_padrao = tuple(str(x).strip() for x in (_campo_spec(spec, "saidas_padrao", ()) or ()) if str(x).strip())
+    for sp in saidas_padrao:
+        if sp not in ids_validos:
+            raise ValueError(f"Técnica '{tid}': saída padrão '{sp}' não existe em 'saidas'.")
+
+    params_brutos = _campo_spec(spec, "parametros_padrao", {})
+    if params_brutos is None:
+        params_brutos = {}
+    if not isinstance(params_brutos, Mapping):
+        raise ValueError(f"Técnica '{tid}': 'parametros_padrao' deve ser um mapeamento.")
+    parametros_padrao = {str(k): v for k, v in params_brutos.items()}
+    try:
+        json.dumps(parametros_padrao, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Técnica '{tid}': 'parametros_padrao' não é serializável em JSON: {exc}") from exc
+
+    schema_bruto = _campo_spec(spec, "parametros_schema", ()) or ()
+    parametros_schema = tuple(_normalizar_parametro(p) for p in schema_bruto)
+    chaves_schema = [p.chave for p in parametros_schema]
+    if len(chaves_schema) != len(set(chaves_schema)):
+        raise ValueError(f"Técnica '{tid}': chaves duplicadas em 'parametros_schema'.")
+
+    ordem_val = _campo_spec(spec, "ordem", None)
+    if ordem_val is None:
+        ordem_num = float(ordem_padrao)
+    elif isinstance(ordem_val, bool) or not isinstance(ordem_val, (int, float)) or not math.isfinite(float(ordem_val)):
+        raise ValueError(f"Técnica '{tid}': 'ordem' deve ser número finito.")
+    else:
+        ordem_num = float(ordem_val)
+
+    origem_val = str(_campo_spec(spec, "origem_modulo", "") or origem_modulo or "").strip()
+
+    return TecnicaLote(
+        id=tid,
+        rotulo=rotulo,
+        tecnica_resultados=tec_res,
+        extensoes=extensoes,
+        palavras_chave=palavras_chave,
+        saidas=saidas,
+        saidas_padrao=saidas_padrao,
+        parametros_padrao=parametros_padrao,
+        parsear=parsear,
+        calcular=calcular,
+        gerar_saida=callbacks_opc["gerar_saida"],
+        permite_replicas=bool(_campo_spec(spec, "permite_replicas", True)),
+        descricao=str(_campo_spec(spec, "descricao", "") or ""),
+        gerar_figura_grupo=callbacks_opc["gerar_figura_grupo"],
+        parametros_schema=parametros_schema,
+        render_parametros=callbacks_opc["render_parametros"],
+        preparar_subs_exibicao=callbacks_opc["preparar_subs_exibicao"],
+        exportar_zip_extra=callbacks_opc["exportar_zip_extra"],
+        substitui_zip_figuras_padrao=bool(_campo_spec(spec, "substitui_zip_figuras_padrao", False)),
+        ordem=ordem_num,
+        origem_modulo=origem_val,
+    )
+
+
+def extrair_specs_modulo(
+    modulo: Any,
+    *,
+    ordem_padrao: float = 500.0,
+    origem_modulo: str = "",
+) -> List[TecnicaLote]:
+    """Lê `get_batch_spec()` ou `BATCH_SPEC`/`BATCH_SPECS` de um módulo e devolve specs normalizadas."""
+    origem = origem_modulo or str(getattr(modulo, "__name__", "") or "")
+    ordem_mod = getattr(modulo, "ORDER", ordem_padrao)
+    if isinstance(ordem_mod, (int, float)) and not isinstance(ordem_mod, bool) and math.isfinite(float(ordem_mod)):
+        ordem_eff = float(ordem_mod)
+    else:
+        ordem_eff = float(ordem_padrao)
+
+    fn_spec = getattr(modulo, "get_batch_spec", None)
+    if fn_spec is not None:
+        if not callable(fn_spec):
+            raise ValueError(f"Módulo '{origem}': 'get_batch_spec' deve ser uma função.")
+        bruto = fn_spec()
+    elif hasattr(modulo, "BATCH_SPEC"):
+        bruto = getattr(modulo, "BATCH_SPEC")
+    elif hasattr(modulo, "BATCH_SPECS"):
+        bruto = getattr(modulo, "BATCH_SPECS")
+    else:
+        return []
+
+    if bruto is None:
+        return []
+    itens = list(bruto) if isinstance(bruto, (list, tuple)) else [bruto]
+    return [normalizar_spec_lote(item, ordem_padrao=ordem_eff, origem_modulo=origem) for item in itens]
+
+
+def resolver_modulos_ativos(descritores: Optional[Sequence[Any]]) -> List[Tuple[str, Any, float]]:
+    """Resolve descritores primitivos `(namespace, stem, order)`, dicts do `app.py` ou módulos Python."""
+    if not descritores:
+        return []
+    resolvidos: List[Tuple[str, Any, float]] = []
+    for item in descritores:
+        if isinstance(item, (tuple, list)) and len(item) >= 2:
+            ns = str(item[0] or "").strip()
+            stem = str(item[1] or "").strip()
+            ordem_raw = item[2] if len(item) >= 3 else 500.0
+            ordem = float(ordem_raw) if isinstance(ordem_raw, (int, float)) and not isinstance(ordem_raw, bool) else 500.0
+            if not ns or not stem:
+                continue
+            mod_name = f"{ns}.{stem}"
+            mod = sys.modules.get(mod_name)
+            if mod is not None:
+                resolvidos.append((mod_name, mod, ordem))
+        elif isinstance(item, Mapping):
+            mod = item.get("module")
+            if mod is None:
+                continue
+            src = str(item.get("source", "") or "").strip()
+            mod_nome = str(getattr(mod, "__name__", "") or "")
+            ns = "community_addons" if (src in ("community", "community_addons") or mod_nome.startswith("community_addons.")) else "addons"
+            stem = str(item.get("stem") or "").strip()
+            origem = f"{ns}.{stem}" if stem else str(getattr(mod, "__name__", "") or "")
+            ordem_raw = item.get("order", 500.0)
+            ordem = float(ordem_raw) if isinstance(ordem_raw, (int, float)) and not isinstance(ordem_raw, bool) else 500.0
+            resolvidos.append((origem, mod, ordem))
+        elif hasattr(item, "__name__"):
+            ordem_raw = getattr(item, "ORDER", 500.0)
+            ordem = float(ordem_raw) if isinstance(ordem_raw, (int, float)) and not isinstance(ordem_raw, bool) else 500.0
+            resolvidos.append((str(getattr(item, "__name__", "") or ""), item, ordem))
+    return resolvidos
+
+
+def descobrir_tecnicas_lote(
+    modulos_ativos: Optional[Sequence[Any]] = None,
+    *,
+    tecnicas_legado: Optional[Mapping[str, TecnicaLote]] = None,
+) -> Tuple[Dict[str, TecnicaLote], List[str]]:
+    """
+    Descobre dinamicamente `TecnicaLote` dos módulos ativos e mescla com `tecnicas_legado`
+    apenas para IDs ainda não fornecidos via plug-in. Isola falhas e retorna `(catalogo, avisos)`.
+    """
+    avisos: List[str] = []
+    catalogo: Dict[str, TecnicaLote] = {}
+
+    resolvidos = resolver_modulos_ativos(modulos_ativos)
+    oficiais = [r for r in resolvidos if not r[0].startswith("community_addons.")]
+    comunitarios = [r for r in resolvidos if r[0].startswith("community_addons.")]
+
+    for origem, mod, ordem in oficiais + comunitarios:
+        try:
+            specs = extrair_specs_modulo(mod, ordem_padrao=ordem, origem_modulo=origem)
+        except Exception as exc:  # noqa: BLE001 - falha de um plug-in não pode derrubar o lote
+            avisos.append(f"Plug-in de lote inválido em '{origem}': {_msg_excecao(exc)}")
+            continue
+        for tec in specs:
+            if tec.id in catalogo:
+                avisos.append(
+                    f"Técnica '{tec.id}' de '{origem}' ignorada por colisão com '{catalogo[tec.id].origem_modulo or catalogo[tec.id].rotulo}'."
+                )
+                continue
+            catalogo[tec.id] = tec
+
+    if tecnicas_legado:
+        for tid, tec_leg in tecnicas_legado.items():
+            if tid in catalogo:
+                continue
+            try:
+                norm = normalizar_spec_lote(tec_leg, ordem_padrao=getattr(tec_leg, "ordem", 500.0), origem_modulo=getattr(tec_leg, "origem_modulo", "core.lote_tecnicas"))
+                catalogo[norm.id] = norm
+            except Exception as exc:  # noqa: BLE001
+                avisos.append(f"Técnica legada '{tid}' inválida: {_msg_excecao(exc)}")
+
+    ordenado = OrderedDict(
+        sorted(catalogo.items(), key=lambda par: (par[1].ordem, par[1].rotulo.casefold(), par[0]))
+    )
+    return dict(ordenado), avisos
+
+
+def gerar_figura_grupo_tecnica(
+    tec: TecnicaLote,
+    series: Sequence[Tuple[str, SubResultado]],
+    id_saida: str,
+    cfg_plot: dict,
+    *,
+    rotulos_custom: Optional[Dict[str, str]] = None,
+    titulo_custom: Optional[str] = None,
+) -> Any:
+    """Despacha geração de gráfico conjunto via gancho da técnica ou fallback para `gerar_saida`."""
+    if not series:
+        raise ValueError("Nenhuma série disponível para gerar o gráfico conjunto.")
+    if tec.gerar_figura_grupo is not None:
+        return tec.gerar_figura_grupo(
+            series,
+            id_saida,
+            cfg_plot,
+            rotulos_custom=rotulos_custom,
+            titulo_custom=titulo_custom,
+        )
+    if tec.gerar_saida is None:
+        raise ValueError(f"A técnica '{tec.rotulo}' não possui gerador gráfico.")
+    return tec.gerar_saida(series[0][1], id_saida, cfg_plot)
+
+
+def assinatura_tecnicas(tecnicas: Tecnicas) -> str:
+    """Assinatura estável do catálogo ativo (usada para atualizar o seletor da grade)."""
+    return hashlib.sha1(
+        "|".join(f"{tid}:{tec.rotulo}" for tid, tec in sorted(tecnicas.items())).encode("utf-8")
+    ).hexdigest()[:8]
 
 
 # ==============================================================================
@@ -263,6 +644,21 @@ _TOKENS_TECNICA = {
 }
 
 
+def tokens_tecnicas(tecnicas: Optional[Tecnicas] = None) -> set:
+    """Retorna tokens de técnica derivados do catálogo ativo (ou fallback `_TOKENS_TECNICA`)."""
+    if not tecnicas:
+        return set(_TOKENS_TECNICA)
+    tokens = set(_TOKENS_TECNICA) if tecnicas is None else set()
+    for tid, tec in tecnicas.items():
+        if str(tid).strip():
+            tokens.add(str(tid).strip().casefold())
+        for kw in tec.palavras_chave:
+            kw_norm = str(kw).strip().casefold()
+            if kw_norm:
+                tokens.add(kw_norm)
+    return tokens or set(_TOKENS_TECNICA)
+
+
 def extrair_data_do_nome(nome_arquivo: str) -> Optional[str]:
     """Primeira data válida AAAA-MM-DD / AAAAMMDD / AAAA_MM_DD no nome; devolve ISO 'AAAA-MM-DD' ou None."""
     for m in _RE_DATA.finditer(nome_arquivo):
@@ -279,6 +675,7 @@ def sugerir_amostra(
     modo_data: str = DATA_NENHUMA,
     data_fixa: Optional[date] = None,
     remover_tokens_tecnica: bool = True,
+    tecnicas: Optional[Tecnicas] = None,
 ) -> str:
     """
     Sugere a amostra canônica: [prefixo][AAAA-MM-DD_]<nome base>.
@@ -297,7 +694,8 @@ def sugerir_amostra(
 
     partes = [p for p in re.split(_SEPARADORES, base) if p]
     if remover_tokens_tecnica:
-        sem_tecnica = [p for p in partes if p.casefold() not in _TOKENS_TECNICA]
+        toks = tokens_tecnicas(tecnicas)
+        sem_tecnica = [p for p in partes if p.casefold() not in toks]
         partes = sem_tecnica or partes
     base = "_".join(partes) if partes else registro_central.amostra_de_arquivo(nome_arquivo)
 
@@ -344,7 +742,14 @@ def aplicar_sugestoes(
     for i in alvo:
         linha = linhas[i]
         if sobrescrever or not linha.amostra:
-            nova = sugerir_amostra(linha.arquivo, prefixo, modo_data, data_fixa, remover_tokens_tecnica)
+            nova = sugerir_amostra(
+                linha.arquivo,
+                prefixo,
+                modo_data,
+                data_fixa,
+                remover_tokens_tecnica,
+                tecnicas=tecnicas,
+            )
             if nova and nova != linha.amostra:
                 linha.amostra, alterados = nova, alterados + 1
         if sobrescrever or not linha.tecnica:
@@ -518,7 +923,10 @@ def aplicar_edicao_editor(
     for i, linha in enumerate(linhas):
         reg = editado.iloc[i]
         nova_am = nome_amostra_limpo(reg["Amostra canônica"]) if pd.notna(reg["Amostra canônica"]) else ""
-        nova_tec = id_por_rotulo.get(str(reg["Técnica"]) if pd.notna(reg["Técnica"]) else "", "")
+        if pd.isna(reg["Técnica"]) and linha.tecnica and linha.tecnica not in tecnicas:
+            nova_tec = linha.tecnica
+        else:
+            nova_tec = id_por_rotulo.get(str(reg["Técnica"]) if pd.notna(reg["Técnica"]) else "", "")
         novo_grp = normalizar_grupo_grafico(reg["Gráfico"]) if "Gráfico" in reg.index else linha.grupo_grafico
         novo_perfil = str(reg["Saídas"]) if str(reg["Saídas"]) in PERFIS_SAIDA else PERFIL_PADRAO
         novo_proc = bool(reg["Processar"])

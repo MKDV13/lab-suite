@@ -70,6 +70,26 @@ def _validar_contrato_modulo(mod, caminho: Path, nome_arquivo: str) -> None:
     assert not _usa_st_sidebar(caminho), f"{nome_arquivo}: add-on não deve chamar st.sidebar"
 
 
+def _validar_contrato_lote_opcional(mod, nome_arquivo: str) -> list:
+    tem_spec = any(hasattr(mod, attr) for attr in ("get_batch_spec", "BATCH_SPEC", "BATCH_SPECS"))
+    if not tem_spec:
+        return []
+
+    from core import lote as nucleo_lote  # noqa: PLC0415
+
+    specs = nucleo_lote.extrair_specs_modulo(mod, origem_modulo=nome_arquivo)
+    assert specs, f"{nome_arquivo}: plug-in de lote declarado não retornou nenhuma especificação válida"
+    ids_ret = []
+    for tec in specs:
+        assert isinstance(tec, nucleo_lote.TecnicaLote)
+        assert tec.id and tec.rotulo and tec.tecnica_resultados
+        assert callable(tec.parsear) and callable(tec.calcular)
+        ids_saidas = {s.id for s in tec.saidas}
+        assert set(tec.saidas_padrao).issubset(ids_saidas)
+        ids_ret.append(tec.id)
+    return ids_ret
+
+
 def _validar_pasta_addons(pasta: Path, *, min_modulos: int = 0) -> list:
     descobertos = app._listar_arquivos_addons(pasta)
     assert all(not p.name.startswith("_") for p in descobertos)
@@ -79,8 +99,14 @@ def _validar_pasta_addons(pasta: Path, *, min_modulos: int = 0) -> list:
     assert erros == [], f"Erros ao importar add-ons em {pasta.name}: {erros}"
     assert len(modulos) == len(descobertos)
 
+    ids_lote_vistos = {}
     for info in modulos:
         _validar_contrato_modulo(info["module"], pasta / info["filename"], info["filename"])
+        for tid in _validar_contrato_lote_opcional(info["module"], info["filename"]):
+            assert tid not in ids_lote_vistos, (
+                f"ID de lote '{tid}' duplicado em {pasta.name}: {ids_lote_vistos[tid]} e {info['filename']}"
+            )
+            ids_lote_vistos[tid] = info["filename"]
 
     return modulos
 
@@ -226,3 +252,22 @@ class TestContratoAddons:
         )
         assert fig is not None
         plt.close(fig)
+
+    def test_contrato_lote_opcional_rejeita_plugin_invalido(self):
+        import types
+
+        mod_invalido = types.ModuleType("addon_lote_invalido")
+        mod_invalido.get_batch_spec = lambda: {
+            "id": "demo_bad",
+            "rotulo": "Demo Inválida",
+            "saidas": [{"id": "a", "rotulo": "A"}],
+            "saidas_padrao": ["inexistente"],
+            "parsear": lambda *a, **kw: None,
+            "calcular": lambda *a, **kw: [],
+        }
+        try:
+            _validar_contrato_lote_opcional(mod_invalido, "addon_lote_invalido.py")
+        except ValueError as exc:
+            assert "saída padrão" in str(exc)
+        else:
+            raise AssertionError("Era esperado ValueError para saída padrão inexistente.")

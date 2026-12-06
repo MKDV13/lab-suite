@@ -35,3 +35,6 @@ logs/
 Thumbs.db
 .vscode/
 .idea/
+
+# Preferencias locais da interface (tema e add-ons da comunidade habilitados)
+.lab_suite_prefs.json

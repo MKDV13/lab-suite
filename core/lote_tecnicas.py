@@ -41,13 +41,20 @@ from core.eis_core import (
     EspectroEIS,
     MetadadosEIS,
     analisar_espectro_eis,
+    escrever_pacote_eis_no_zip,
     ler_csv_eis,
     metricas_para_registro,
     plotar_bode_comparativo,
     plotar_nyquist_por_amostra,
     plotar_residuos_kk_ajuste,
 )
-from core.lote import ArquivoParseado, SaidaLote, SubResultado, TecnicaLote
+from core.lote import (
+    ArquivoParseado,
+    SaidaLote,
+    SubResultado,
+    TecnicaLote,
+    gerar_figura_grupo_tecnica,
+)
 from core.parsers import (
     OpcoesParser,
     extrair_cary_uvvis,
@@ -1220,6 +1227,50 @@ def _eis_eec_figura(sub: SubResultado, id_saida: str, cfg_plot: dict) -> Any:
     return plotar_residuos_kk_ajuste(an, cfg_plot, modo="ambos" if an.ajuste is not None else "kk")
 
 
+def _eis_eec_preparar_exibicao(
+    amostra: str,
+    subs: List[SubResultado],
+    ids_saida: Sequence[str],
+) -> List[Tuple[SubResultado, List[str]]]:
+    analises_amostra = [
+        _clonar_analise_com_rotulo(s.dados["analise"], amostra)
+        for s in subs
+    ]
+    for s in subs:
+        s.dados["analise"] = _clonar_analise_com_rotulo(s.dados["analise"], amostra)
+        s.dados["analises_amostra"] = analises_amostra
+    return [
+        (s, [sid for sid in ids_saida if not (sid == "nyquist_eec" and idx_s > 0)])
+        for idx_s, s in enumerate(subs)
+    ]
+
+
+def _eis_eec_exportar_zip(
+    pacote: Any,
+    itens_subs: Sequence[Tuple[str, List[SubResultado]]],
+    cfg_plot: dict,
+    params: Dict[str, Any],
+) -> None:
+    analises_eis: List[AnaliseEspectroEIS] = []
+    for amostra, subs_eis in itens_subs:
+        for sub_eis in subs_eis:
+            an_eis = sub_eis.dados["analise"]
+            analises_eis.append(_clonar_analise_com_rotulo(an_eis, amostra))
+    if not analises_eis:
+        return
+    aspecto_1_1 = bool(params.get("aspecto_1_1", True))
+    falhas_eis = escrever_pacote_eis_no_zip(
+        pacote.zipfile,
+        analises_eis,
+        cfg_plot,
+        prefixo_pasta="eis_eec/",
+        aspecto_1_1=aspecto_1_1,
+        pacote_rastreador=pacote,
+    )
+    for f_eis in falhas_eis:
+        pacote.registrar_aviso(f_eis)
+
+
 def _eis_eec_figura_grupo(
     series: Sequence[Tuple[str, SubResultado]],
     id_saida: str,
@@ -1307,6 +1358,15 @@ def gerar_figura_grupo(
     """
     if not series:
         raise ValueError("Nenhuma série disponível para gerar o gráfico conjunto.")
+    if tecnicas and tid in tecnicas and tecnicas[tid].gerar_figura_grupo is not None:
+        return gerar_figura_grupo_tecnica(
+            tecnicas[tid],
+            series,
+            id_saida,
+            cfg_plot,
+            rotulos_custom=rotulos_custom,
+            titulo_custom=titulo_custom,
+        )
     fn_grupo = FIGURAS_GRUPO_POR_TECNICA.get(tid)
     if fn_grupo is not None:
         return fn_grupo(
@@ -1318,9 +1378,14 @@ def gerar_figura_grupo(
         )
     catalogo = tecnicas or construir_tecnicas()
     tec = catalogo[tid]
-    if tec.gerar_saida is None:
-        raise ValueError(f"A técnica '{tec.rotulo}' não possui gerador gráfico.")
-    return tec.gerar_saida(series[0][1], id_saida, cfg_plot)
+    return gerar_figura_grupo_tecnica(
+        tec,
+        series,
+        id_saida,
+        cfg_plot,
+        rotulos_custom=rotulos_custom,
+        titulo_custom=titulo_custom,
+    )
 
 
 def construir_tecnicas() -> Dict[str, TecnicaLote]:
@@ -1332,6 +1397,7 @@ def construir_tecnicas() -> Dict[str, TecnicaLote]:
             saidas=(SaidaLote("curva_iv", "Curva I×V + ajuste linear"),), saidas_padrao=("curva_iv",),
             parametros_padrao=dict(IV_PARAMETROS), parsear=_iv_parsear, calcular=_iv_calcular, gerar_saida=_iv_figura,
             permite_replicas=True, descricao="Réplicas viram uma curva média (mesma lógica do add-on I×V).",
+            gerar_figura_grupo=_iv_figura_grupo, ordem=10.0,
         ),
         "it": TecnicaLote(
             id="it", rotulo="I×t (Keithley)", tecnica_resultados=registro_central.TEC_IT,
@@ -1339,6 +1405,7 @@ def construir_tecnicas() -> Dict[str, TecnicaLote]:
             saidas=(SaidaLote("curva_it", "Corrente × tempo com faixas de gás"),), saidas_padrao=("curva_it",),
             parametros_padrao=dict(IT_PARAMETROS), parsear=_it_parsear, calcular=_it_calcular, gerar_saida=_it_figura,
             permite_replicas=True, descricao="Métricas por ciclo + todos os CoVs (sem o 1º ciclo) como no add-on I×t; réplicas pela média.",
+            gerar_figura_grupo=_it_figura_grupo, ordem=20.0,
         ),
         "eis": TecnicaLote(
             id="eis", rotulo="EIS (Solartron)", tecnica_resultados=registro_central.TEC_EIS,
@@ -1346,6 +1413,7 @@ def construir_tecnicas() -> Dict[str, TecnicaLote]:
             saidas=(SaidaLote("nyquist", "Diagrama de Nyquist"), SaidaLote("bode", "Diagrama de Bode")), saidas_padrao=("nyquist",),
             parametros_padrao=dict(EIS_PARAMETROS), parsear=_eis_parsear, calcular=_eis_calcular, gerar_saida=_eis_figura,
             permite_replicas=True, descricao="Resumo espectral (Z' alta f, Z' máx., -Z'' pico, f_pico); réplicas pela média.",
+            gerar_figura_grupo=_eis_figura_grupo, ordem=30.0,
         ),
         "eis_eec": TecnicaLote(
             id="eis_eec", rotulo="EIS Quantitativo (EEC & KK)", tecnica_resultados=registro_central.TEC_EIS_EEC,
@@ -1359,6 +1427,11 @@ def construir_tecnicas() -> Dict[str, TecnicaLote]:
             parametros_padrao=dict(EIS_EEC_PARAMETROS), parsear=_eis_eec_parsear, calcular=_eis_eec_calcular, gerar_saida=_eis_eec_figura,
             permite_replicas=True,
             descricao="Validação Linear KK (Voigt) + ajuste EEC (Randles C/CPE ou 2 arcos); múltiplas condições na mesma amostra são mantidas separadas.",
+            gerar_figura_grupo=_eis_eec_figura_grupo,
+            preparar_subs_exibicao=_eis_eec_preparar_exibicao,
+            exportar_zip_extra=_eis_eec_exportar_zip,
+            substitui_zip_figuras_padrao=True,
+            ordem=35.0,
         ),
         "zview": TecnicaLote(
             id="zview", rotulo="Circuito equivalente (ZView)", tecnica_resultados=registro_central.TEC_ZVIEW,
@@ -1367,6 +1440,7 @@ def construir_tecnicas() -> Dict[str, TecnicaLote]:
             saidas_padrao=("nyquist_ajuste",),
             parametros_padrao=dict(ZV_PARAMETROS), parsear=_eis_parsear, calcular=_zv_calcular, gerar_saida=_zv_figura,
             permite_replicas=False, descricao="Ajusta a biblioteca de circuitos e registra o modelo recomendado (1 arquivo por amostra).",
+            gerar_figura_grupo=_zv_figura_grupo, ordem=40.0,
         ),
         "uvvis": TecnicaLote(
             id="uvvis", rotulo="UV-Vis (Cary)", tecnica_resultados=registro_central.TEC_UVVIS,
@@ -1375,5 +1449,6 @@ def construir_tecnicas() -> Dict[str, TecnicaLote]:
             parametros_padrao=dict(UV_PARAMETROS), parsear=_uv_parsear, calcular=_uv_calcular, gerar_saida=_uv_figura,
             permite_replicas=True,
             descricao="λ_max, A0-0/A0-1, W de Spano e Eg (Tauc). Arquivo multi-espectro gera '<amostra> · <espectro>'.",
+            gerar_figura_grupo=_uv_figura_grupo, ordem=50.0,
         ),
     }
