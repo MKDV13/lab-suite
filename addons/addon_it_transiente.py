@@ -37,6 +37,7 @@ from core.it_core import (
     analisar_dinamica_temporal_it,
     analisar_estabilidade_it,
     analisar_fotoresposta_it,
+    converter_corrente_foto_para_eixo_y,
     extrair_coluna_tensao_it,
     montar_tabela_comparativa_fotoresposta,
     plotar_comparacao_fotoresposta_it,
@@ -934,7 +935,11 @@ def _podar_estado_it(
     store: Optional[MutableMapping[str, Any]] = None,
 ) -> int:
     """Remove chaves órfãs por modo em I×t e limpa somente o prefixo de séries do modo vazio."""
-    pref_estado = str(getattr(estado, "prefixo", "it") or "it").strip()
+    pref_estado = (
+        estado.strip()
+        if isinstance(estado, str)
+        else str(getattr(estado, "prefixo", "it") or "it").strip()
+    ) or "it"
     st_state = st.session_state if store is None else store
     removidas = 0
     for chave_leg in ("it_leg", "it_cor_c"):
@@ -946,6 +951,7 @@ def _podar_estado_it(
     chave_foto_sel_at = f"{pref_foto_sel}{assin_arqs_foto_ativa}" if assin_arqs_foto_ativa else None
     pref_foto_lim = f"{pref_estado}_foto_lim_"
     chave_slider_foto = f"{pref_estado}_slider_corte_{_MODO_FOTORESPOSTA_IT}"
+    chave_escala_foto = f"{pref_estado}_foto_escala_t_prev"
 
     for k in list(st_state.keys()):
         if not isinstance(k, str):
@@ -969,16 +975,18 @@ def _podar_estado_it(
                 del st_state[k_sens]
                 removidas += 1
     elif modo_ativo == _MODO_SENSORES_IT:
-        if chave_slider_foto in st_state:
-            del st_state[chave_slider_foto]
-            removidas += 1
+        for k_foto_in in (chave_slider_foto, chave_escala_foto):
+            if k_foto_in in st_state:
+                del st_state[k_foto_in]
+                removidas += 1
 
     if limpar_series:
         if modo_ativo == _MODO_FOTORESPOSTA_IT:
             removidas += limpar_estado_controle_series(_KEY_SERIES_IT_FOTO, estado=st_state)
-            if chave_slider_foto in st_state:
-                del st_state[chave_slider_foto]
-                removidas += 1
+            for k_foto_l in (chave_slider_foto, chave_escala_foto):
+                if k_foto_l in st_state:
+                    del st_state[k_foto_l]
+                    removidas += 1
         else:
             removidas += limpar_estado_controle_series(_KEY_SERIES_IT, estado=st_state)
             for chave_limpar in ("it_slider_corte", "it_cov_sel_todos", "it_cov_sel_sem_1o"):
@@ -999,12 +1007,16 @@ def _ao_trocar_modo_it(
 ) -> int:
     """Callback `on_change` ao alternar entre Sensores e Fotoresposta sem `st.rerun()` global."""
     st_state = st.session_state if store is None else store
-    pref_estado = str(getattr(estado, "prefixo", "it") or "it").strip()
+    pref_estado = (
+        estado.strip()
+        if isinstance(estado, str)
+        else str(getattr(estado, "prefixo", "it") or "it").strip()
+    ) or "it"
     chave_modo = f"{pref_estado}_modo_trabalho"
     modo_bruto = st_state.get(chave_modo, _MODO_SENSORES_IT)
     modo_atual = str(modo_bruto) if modo_bruto in _MODOS_TRABALHO_IT else _MODO_SENSORES_IT
     removidas = _podar_estado_it(
-        estado,
+        pref_estado,
         modo_ativo=modo_atual,
         limpar_series=False,
         store=st_state,
@@ -1733,15 +1745,15 @@ def _render_modo_fotoresposta_it(
     )
 
     with st.expander("🔍 Seleção de Curvas / Condições Carregadas", expanded=len(curvas_foto) > 1):
-        nomes_disp_foto = [c["nome"] for c in curvas_foto]
+        nomes_disp_foto = [c["nome_canonico"] for c in curvas_foto]
         selecionados_foto = st.multiselect(
-            "Arquivos incluídos na comparação:",
+            "Curvas incluídas na comparação:",
             options=nomes_disp_foto,
             default=nomes_disp_foto,
             key=estado.key("foto_sel_files", assin_arqs_foto),
         )
 
-    ativas_foto = [c for c in curvas_foto if c["nome"] in selecionados_foto]
+    ativas_foto = [c for c in curvas_foto if c["nome_canonico"] in selecionados_foto]
     if not ativas_foto:
         _podar_estado_it(
             estado,
@@ -1775,6 +1787,12 @@ def _render_modo_fotoresposta_it(
         return
 
     chave_sl_foto = estado.key("slider_corte", _MODO_FOTORESPOSTA_IT)
+    chave_escala_t = estado.key("foto_escala_t_prev")
+    escala_t_atual = (unid_tempo_entrada, sigla_t_plot, bool(zerar_t0))
+    if st.session_state.get(chave_escala_t) != escala_t_atual:
+        st.session_state[chave_escala_t] = escala_t_atual
+        st.session_state[chave_sl_foto] = (t_min_abs, t_max_abs)
+
     if chave_sl_foto in st.session_state:
         prev_tf = st.session_state[chave_sl_foto]
         if isinstance(prev_tf, (tuple, list)) and len(prev_tf) == 2:
@@ -1824,6 +1842,13 @@ def _render_modo_fotoresposta_it(
     if not series_foto:
         msg_aviso("Nenhuma curva possui pontos suficientes dentro da janela temporal selecionada.")
         return
+
+    avisos_vistos: set[str] = set()
+    for item_av in series_foto:
+        for txt_av in item_av["foto"].get("avisos", ()):
+            if txt_av not in avisos_vistos:
+                avisos_vistos.add(txt_av)
+                st.info(f"ℹ️ {txt_av}")
 
     for item_f in series_foto:
         foto = item_f["foto"]
@@ -1893,11 +1918,9 @@ def _render_modo_fotoresposta_it(
     fig_foto = executar_com_aviso_ui(_gerar_fig_foto, contexto="plotagem de fotoresposta I×t", fallback=None)
     rotulo_base_foto = series_foto[0]["label"]
 
-    from core.it_core import _converter_corrente_foto_para_eixo_y  # noqa: PLC0415
-
     frames_curvas_foto: List[pd.DataFrame] = []
     for item_f in series_foto:
-        y_conv_f, lbl_y_f = _converter_corrente_foto_para_eixo_y(
+        y_conv_f, lbl_y_f = converter_corrente_foto_para_eixo_y(
             item_f["i_si"],
             modo_y=modo_y_foto,
             i_escuro_ref_a=item_f["foto"]["i_escuro_ref_a"],
@@ -2011,25 +2034,30 @@ def _render_modo_fotoresposta_it(
             tabelas_zip["tabelas/ciclos_on_off_fotoresposta.csv"] = df_ciclos_foto
 
         figuras_zip: Dict[str, Figure] = {}
-        if tem_fig_foto:
-            figuras_zip[f"figuras/fotoresposta_{nome_seguro_arquivo(rotulo_base_foto)}"] = _gerar_fig_foto()
+        try:
+            if tem_fig_foto:
+                figuras_zip[f"figuras/fotoresposta_{nome_seguro_arquivo(rotulo_base_foto)}"] = _gerar_fig_foto()
 
-        return exportar_resultados_zip(
-            cfg_efetivo,
-            tabelas=tabelas_zip,
-            figuras=figuras_zip,
-            metadados={
-                "modulo": TITLE,
-                "modo_trabalho": _MODO_FOTORESPOSTA_IT,
-                "arquivos": [s["nome"] for s in series_foto],
-                "nomes_canonicos": [s["nome_canonico"] for s in series_foto],
-                "series_config": cfg_series_foto,
-                "unidade_tempo": sigla_t_plot,
-                "modo_y": modo_y_foto,
-                "janelas_luz": janelas_validas,
-            },
-            fechar_figuras=True,
-        )
+            return exportar_resultados_zip(
+                cfg_efetivo,
+                tabelas=tabelas_zip,
+                figuras=figuras_zip,
+                metadados={
+                    "modulo": TITLE,
+                    "modo_trabalho": _MODO_FOTORESPOSTA_IT,
+                    "arquivos": [s["nome"] for s in series_foto],
+                    "nomes_canonicos": [s["nome_canonico"] for s in series_foto],
+                    "series_config": cfg_series_foto,
+                    "unidade_tempo": sigla_t_plot,
+                    "modo_y": modo_y_foto,
+                    "janelas_luz": janelas_validas,
+                },
+                fechar_figuras=True,
+            )
+        except Exception:
+            for fig_aberta in figuras_zip.values():
+                plt.close(fig_aberta)
+            raise
 
     render_botao_exportacao_zip(
         estado,
@@ -2063,7 +2091,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         horizontal=True,
         key=chave_modo_it,
         on_change=_ao_trocar_modo_it,
-        args=(estado,),
+        args=(estado.prefixo,),
     )
     modo_trabalho = str(modo_sel) if modo_sel in _MODOS_TRABALHO_IT else _MODO_SENSORES_IT
 
@@ -2073,7 +2101,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         else "Carregar arquivo(s) I × t de fotoresposta / luz AM 1,5G (com ou sem extensão)"
     )
     entrada = painel_entrada(
-        "it",
+        "it_foto" if modo_trabalho == _MODO_FOTORESPOSTA_IT else "it",
         rotulo_uploader_it,
         tipos=None,
         multiplos=(modo_trabalho == _MODO_FOTORESPOSTA_IT),
@@ -2680,36 +2708,40 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         if res_bloco_sem_1o.get("df_ciclos") is not None:
             tabelas_zip["tabelas/metricas_sem_1o_ciclo.csv"] = res_bloco_sem_1o["df_ciclos"]
 
-        figuras_zip: Dict[str, Figure] = {
-            f"figuras/ixt_{nome_seguro_arquivo(rotulo_curva_it)}_todos": res_bloco_todos["construtor_fig"](),
-            f"figuras/ixt_{nome_seguro_arquivo(rotulo_curva_it)}_sem_1o": res_bloco_sem_1o["construtor_fig"](),
-        }
-        if res_vt_opt is not None:
-            tabelas_zip["dados/perfil_tensao_vt.csv"] = res_vt_opt["df_csv"]
-            figuras_zip["figuras/tensao_vt"] = res_vt_opt["construtor_fig"]()
-        if res_est_opt is not None:
-            tabelas_zip["dados/estabilidade_patamar_i_i0.csv"] = res_est_opt["df_csv"]
-            figuras_zip["figuras/estabilidade_patamar"] = res_est_opt["construtor_fig"]()
-        if res_din_opt is not None:
-            tabelas_zip["dados/dinamica_temporal_didt.csv"] = res_din_opt["df_csv"]
-            figuras_zip["figuras/dinamica_temporal_didt"] = res_din_opt["construtor_fig"]()
+        figuras_zip: Dict[str, Figure] = {}
+        try:
+            figuras_zip[f"figuras/ixt_{nome_seguro_arquivo(rotulo_curva_it)}_todos"] = res_bloco_todos["construtor_fig"]()
+            figuras_zip[f"figuras/ixt_{nome_seguro_arquivo(rotulo_curva_it)}_sem_1o"] = res_bloco_sem_1o["construtor_fig"]()
+            if res_vt_opt is not None:
+                tabelas_zip["dados/perfil_tensao_vt.csv"] = res_vt_opt["df_csv"]
+                figuras_zip["figuras/tensao_vt"] = res_vt_opt["construtor_fig"]()
+            if res_est_opt is not None:
+                tabelas_zip["dados/estabilidade_patamar_i_i0.csv"] = res_est_opt["df_csv"]
+                figuras_zip["figuras/estabilidade_patamar"] = res_est_opt["construtor_fig"]()
+            if res_din_opt is not None:
+                tabelas_zip["dados/dinamica_temporal_didt.csv"] = res_din_opt["df_csv"]
+                figuras_zip["figuras/dinamica_temporal_didt"] = res_din_opt["construtor_fig"]()
 
-        return exportar_resultados_zip(
-            cfg_efetivo,
-            tabelas=tabelas_zip,
-            figuras=figuras_zip,
-            metadados={
-                "modulo": TITLE,
-                "modo_trabalho": _MODO_SENSORES_IT,
-                "arquivo": nome_arquivo_it,
-                "nome_canonico": nome_canonico_it,
-                "amostra": rotulo_curva_it,
-                "series_config": cfg_series_it,
-                "unidade_tempo": sigla_t_plot,
-                "correcao_drift": modo_drift,
-            },
-            fechar_figuras=True,
-        )
+            return exportar_resultados_zip(
+                cfg_efetivo,
+                tabelas=tabelas_zip,
+                figuras=figuras_zip,
+                metadados={
+                    "modulo": TITLE,
+                    "modo_trabalho": _MODO_SENSORES_IT,
+                    "arquivo": nome_arquivo_it,
+                    "nome_canonico": nome_canonico_it,
+                    "amostra": rotulo_curva_it,
+                    "series_config": cfg_series_it,
+                    "unidade_tempo": sigla_t_plot,
+                    "correcao_drift": modo_drift,
+                },
+                fechar_figuras=True,
+            )
+        except Exception:
+            for fig_aberta in figuras_zip.values():
+                plt.close(fig_aberta)
+            raise
 
     render_botao_exportacao_zip(
         estado,

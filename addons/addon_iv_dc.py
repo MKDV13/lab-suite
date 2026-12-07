@@ -57,6 +57,7 @@ from core.iv_core import (
     IRRADIANCIA_AM15G_MW_CM2,
     UNIDADES_AREA_PV,
     UNIDADES_IRRADIANCIA_PV,
+    UNIDADES_J_PV,
     converter_area_para_cm2,
     converter_irradiancia_para_mw_cm2,
     plotar_jv_opv,
@@ -547,16 +548,17 @@ def _ao_trocar_modo_iv(
 ) -> int:
     """Callback `on_change` ao alternar entre Sensores e OPVs sem `st.rerun()` global."""
     st_state = st.session_state if store is None else store
-    modo_bruto = st_state.get(estado.key("modo_trabalho"), _MODO_SENSORES)
+    est_norm = namespace_estado(estado, store=st_state) if isinstance(estado, str) else estado
+    modo_bruto = st_state.get(est_norm.key("modo_trabalho"), _MODO_SENSORES)
     modo_atual = str(modo_bruto) if modo_bruto in _MODOS_TRABALHO_IV else _MODO_SENSORES
     removidas = _podar_estado_iv(
-        estado,
+        est_norm,
         modo_ativo=modo_atual,
         limpar_series=False,
         store=st_state,
     )
     for suf_zip in ("cache_zip", "zip_bytes", "zip_sig"):
-        k_zip = estado.key(suf_zip)
+        k_zip = est_norm.key(suf_zip)
         if k_zip in st_state:
             del st_state[k_zip]
             removidas += 1
@@ -1463,6 +1465,9 @@ def _render_modo_opv(
     irr_opv_unid: str,
     ramo_opv: str,
     inv_j_opv: bool,
+    entrada_eh_j_opv: Optional[bool],
+    unid_j_opv: str,
+    tipo_entrada_opv: str,
     destacar_mpp: bool,
     eixos_zero_opv: bool,
     limites_manuais_opv: bool,
@@ -1492,6 +1497,8 @@ def _render_modo_opv(
         v_max=v_max_sel,
         sinal_ramo=sinal_ramo_opv,
         inverter_corrente=inv_j_opv,
+        entrada_eh_j=entrada_eh_j_opv,
+        unidade_j_entrada=unid_j_opv,
         contexto="análise fotovoltaica OPV",
         fallback=None,
     )
@@ -1499,8 +1506,17 @@ def _render_modo_opv(
         return
     series_opv, df_resumo_pv = prep_opv
     if not series_opv:
-        msg_aviso("Nenhuma curva com pontos suficientes no intervalo/ramo selecionado para análise OPV.")
+        if not df_resumo_pv.empty:
+            st.dataframe(df_resumo_pv, use_container_width=True, hide_index=True)
+        msg_aviso("Nenhuma curva válida com pontos suficientes no intervalo/ramo selecionado para análise OPV.")
         return
+
+    invalidas_df = df_resumo_pv[df_resumo_pv["Condição"] == "Inválida / Insuficiente"]
+    if not invalidas_df.empty:
+        msg_aviso(
+            f"⚠️ {len(invalidas_df)} curva(s) ignorada(s) nos gráficos OPV por falha no recorte/ramo "
+            "(detalhes na coluna `Observação` da tabela abaixo)."
+        )
 
     series_validas = [s for s in series_opv if s["pv"]["valido_pv"]]
     melhor_eta = max((float(s["pv"]["eta_pct"]) for s in series_validas), default=float("nan"))
@@ -1590,12 +1606,18 @@ def _render_modo_opv(
     if limites_manuais_opv and x_ext_list and y_ext_list:
         x_cat = np.concatenate(x_ext_list)
         y_cat = np.concatenate(y_ext_list)
+        y_span = max(1e-6, float(np.max(y_cat) - np.min(y_cat)))
+        ymin_def = float(np.min(y_cat) - 0.10 * y_span)
+        ymax_def = float(np.max(y_cat) + 0.10 * y_span)
         lc1, lc2, lc3, lc4 = st.columns(4)
-        xmin_m = lc1.number_input("X mín", value=float(np.min(x_cat)), key=estado.key("lim_xmin", _MODO_OPV, "jv"))
-        xmax_m = lc2.number_input("X máx", value=float(np.max(x_cat)), key=estado.key("lim_xmax", _MODO_OPV, "jv"))
-        ymin_m = lc3.number_input("Y mín", value=float(np.min(y_cat) * 1.1), key=estado.key("lim_ymin", _MODO_OPV, "jv"))
-        ymax_m = lc4.number_input("Y máx", value=float(np.max(y_cat) * 1.1), key=estado.key("lim_ymax", _MODO_OPV, "jv"))
-        limites_jv = (float(xmin_m), float(xmax_m), float(ymin_m), float(ymax_m))
+        xmin_m = float(lc1.number_input("X mín", value=float(np.min(x_cat)), key=estado.key("lim_xmin", _MODO_OPV, "jv")))
+        xmax_m = float(lc2.number_input("X máx", value=float(np.max(x_cat)), key=estado.key("lim_xmax", _MODO_OPV, "jv")))
+        ymin_m = float(lc3.number_input("Y mín", value=ymin_def, key=estado.key("lim_ymin", _MODO_OPV, "jv")))
+        ymax_m = float(lc4.number_input("Y máx", value=ymax_def, key=estado.key("lim_ymax", _MODO_OPV, "jv")))
+        if xmax_m > xmin_m and ymax_m > ymin_m:
+            limites_jv = (xmin_m, xmax_m, ymin_m, ymax_m)
+        else:
+            msg_aviso("⚠️ Limites manuais ignorados: X máx deve ser > X mín e Y máx deve ser > Y mín.")
 
     def _gerar_fig_jv() -> Figure:
         return plotar_jv_opv(
@@ -1655,9 +1677,11 @@ def _render_modo_opv(
             fig_pv = executar_com_aviso_ui(_gerar_fig_pv, contexto="plotagem P×V OPV", fallback=None)
             if fig_pv is not None:
                 fig_pv_fn = _gerar_fig_pv
-                st.pyplot(fig_pv)
-                botao_download_figura(fig_pv, f"OPV_PxV_{rotulo_base_opv}", cfg_efetivo, estado.key("fig_opv_pv"))
-                plt.close(fig_pv)
+                try:
+                    st.pyplot(fig_pv)
+                    botao_download_figura(fig_pv, f"OPV_PxV_{rotulo_base_opv}", cfg_efetivo, estado.key("fig_opv_pv"))
+                finally:
+                    plt.close(fig_pv)
         else:
             st.info("ℹ️ Curva P × V disponível apenas quando há geração fotovoltaica no 4º quadrante.")
 
@@ -1667,8 +1691,8 @@ def _render_modo_opv(
         curvas_log_opv = [
             {
                 "rotulo": item_opv["label"],
-                "voltage": item_opv["df_filtrado"]["Voltage"].to_numpy(dtype=float),
-                "current": item_opv["df_filtrado"]["Current"].to_numpy(dtype=float),
+                "voltage": item_opv["pv"]["v_ordenado"],
+                "current": np.asarray(item_opv["pv"]["j_ma_cm2"], dtype=float) * 1e-3,
                 "cor": item_opv["color"],
             }
             for item_opv in series_opv
@@ -1682,15 +1706,17 @@ def _render_modo_opv(
                 ylabel="|J| (mA/cm²)",
                 unid_v=unid_v,
                 unid_i="mA",
-                area_cm2=area_opv_cm2,
+                area_cm2=None,
             )
 
         fig_log_opv = executar_com_aviso_ui(_gerar_fig_log_opv, contexto="plotagem semilog OPV", fallback=None)
         if fig_log_opv is not None:
             fig_log_fn = _gerar_fig_log_opv
-            st.pyplot(fig_log_opv)
-            botao_download_figura(fig_log_opv, f"OPV_Semilog_{rotulo_base_opv}", cfg_efetivo, estado.key("fig_opv_log"))
-            plt.close(fig_log_opv)
+            try:
+                st.pyplot(fig_log_opv)
+                botao_download_figura(fig_log_opv, f"OPV_Semilog_{rotulo_base_opv}", cfg_efetivo, estado.key("fig_opv_log"))
+            finally:
+                plt.close(fig_log_opv)
 
     st.divider()
     assinatura_zip_opv = hashlib.sha1(
@@ -1703,8 +1729,13 @@ def _render_modo_opv(
                 f"{irr_opv_mw_cm2:.8g}",
                 ramo_opv,
                 str(inv_j_opv),
+                tipo_entrada_opv,
+                unid_j_opv,
                 str(destacar_mpp),
                 str(eixos_zero_opv),
+                str(limites_jv),
+                xlabel_opv,
+                ylabel_opv,
                 str(mostrar_pv),
                 str(mostrar_semilog_opv),
                 str(v_min_sel),
@@ -1720,36 +1751,43 @@ def _render_modo_opv(
 
     def _construir_zip_opv() -> bytes:
         figuras_zip: Dict[str, Figure] = {}
-        if tem_fig_jv:
-            figuras_zip[f"figuras/opv_jv_{nome_seguro_arquivo(rotulo_base_opv)}"] = _gerar_fig_jv()
-        if fig_pv_fn is not None:
-            figuras_zip[f"figuras/opv_pv_{nome_seguro_arquivo(rotulo_base_opv)}"] = fig_pv_fn()
-        if fig_log_fn is not None:
-            figuras_zip[f"figuras/opv_semilog_{nome_seguro_arquivo(rotulo_base_opv)}"] = fig_log_fn()
+        try:
+            if tem_fig_jv:
+                figuras_zip[f"figuras/opv_jv_{nome_seguro_arquivo(rotulo_base_opv)}"] = _gerar_fig_jv()
+            if fig_pv_fn is not None:
+                figuras_zip[f"figuras/opv_pv_{nome_seguro_arquivo(rotulo_base_opv)}"] = fig_pv_fn()
+            if fig_log_fn is not None:
+                figuras_zip[f"figuras/opv_semilog_{nome_seguro_arquivo(rotulo_base_opv)}"] = fig_log_fn()
 
-        return construir_pacote_zip_iv(
-            cfg_efetivo,
-            df_resumo=df_resumo_pv,
-            df_curvas=df_curvas_jv,
-            df_diagnostico=df_diag_ativas,
-            figuras=figuras_zip,
-            metadados={
-                "modulo": TITLE,
-                "modo_trabalho": _MODO_OPV,
-                "area_ativa_input": f"{area_opv_val} {area_opv_unid}",
-                "area_cm2": area_opv_cm2,
-                "irradiancia_input": f"{irr_opv_val} {irr_opv_unid}",
-                "irradiancia_mw_cm2": irr_opv_mw_cm2,
-                "ramo": ramo_opv,
-                "inverter_corrente": inv_j_opv,
-                "arquivos": [a["nome"] for a in ativas_ord],
-                "nomes_canonicos": [a["nome_canonico"] for a in ativas_ord],
-                "rotulos_series": [a["label"] for a in ativas_ord],
-                "cores_series": {a["nome_canonico"]: a["color"] for a in ativas_ord},
-                "v_min_V": v_min_sel,
-                "v_max_V": v_max_sel,
-            },
-        )
+            return construir_pacote_zip_iv(
+                cfg_efetivo,
+                df_resumo=df_resumo_pv,
+                df_curvas=df_curvas_jv,
+                df_diagnostico=df_diag_ativas,
+                figuras=figuras_zip,
+                metadados={
+                    "modulo": TITLE,
+                    "modo_trabalho": _MODO_OPV,
+                    "area_ativa_input": f"{area_opv_val} {area_opv_unid}",
+                    "area_cm2": area_opv_cm2,
+                    "irradiancia_input": f"{irr_opv_val} {irr_opv_unid}",
+                    "irradiancia_mw_cm2": irr_opv_mw_cm2,
+                    "ramo": ramo_opv,
+                    "inverter_corrente": inv_j_opv,
+                    "tipo_entrada": tipo_entrada_opv,
+                    "unid_j_entrada": unid_j_opv,
+                    "arquivos": [a["nome"] for a in ativas_ord],
+                    "nomes_canonicos": [a["nome_canonico"] for a in ativas_ord],
+                    "rotulos_series": [a["label"] for a in ativas_ord],
+                    "cores_series": {a["nome_canonico"]: a["color"] for a in ativas_ord},
+                    "v_min_V": v_min_sel,
+                    "v_max_V": v_max_sel,
+                },
+            )
+        except Exception:
+            for fig_aberta in figuras_zip.values():
+                plt.close(fig_aberta)
+            raise
 
     render_botao_exportacao_zip(
         estado,
@@ -1783,7 +1821,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         horizontal=True,
         key=chave_modo_iv,
         on_change=_ao_trocar_modo_iv,
-        args=(estado,),
+        args=(estado.prefixo,),
     )
     modo_trabalho = str(modo_sel) if modo_sel in _MODOS_TRABALHO_IV else _MODO_SENSORES
 
@@ -2075,8 +2113,53 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 key=estado.key("opv_unid_v"),
             )
 
-            area_opv_cm2 = converter_area_para_cm2(area_opv_val, area_opv_unid)
-            irr_opv_mw_cm2 = converter_irradiancia_para_mw_cm2(irr_opv_val, irr_opv_unid)
+            area_opv_cm2 = executar_com_aviso_ui(
+                converter_area_para_cm2,
+                area_opv_val,
+                area_opv_unid,
+                contexto="conversão da área ativa OPV",
+                fallback=None,
+            )
+            irr_opv_mw_cm2 = executar_com_aviso_ui(
+                converter_irradiancia_para_mw_cm2,
+                irr_opv_val,
+                irr_opv_unid,
+                contexto="conversão da irradiância OPV",
+                fallback=None,
+            )
+
+            algum_j_auto = any(getattr(c, "entrada_eh_densidade_j", False) for c in curvas_lidas)
+            unid_j_padrao = next(
+                (getattr(c, "unidade_j_origem", None) for c in curvas_lidas if getattr(c, "unidade_j_origem", None)),
+                "mA/cm²",
+            )
+            op_t1, op_t2 = st.columns([1.65, 1.0])
+            tipo_entrada_opv = op_t1.selectbox(
+                "Grandeza gravada no arquivo",
+                [
+                    "Automático (detectar cabeçalho I vs. J)",
+                    "Corrente I (dividir pela área ativa)",
+                    "Já em Densidade de Corrente J (não dividir pela área)",
+                ],
+                index=0,
+                key=estado.key("opv_tipo_entrada"),
+            )
+            if tipo_entrada_opv.startswith("Automático"):
+                entrada_eh_j_opv: Optional[bool] = None
+            elif tipo_entrada_opv.startswith("Corrente I"):
+                entrada_eh_j_opv = False
+            else:
+                entrada_eh_j_opv = True
+
+            opcoes_unid_j = list(UNIDADES_J_PV.keys())
+            idx_unid_j = opcoes_unid_j.index(unid_j_padrao) if unid_j_padrao in opcoes_unid_j else 0
+            unid_j_opv = op_t2.selectbox(
+                "Unidade de J (quando arquivo já em J)",
+                opcoes_unid_j,
+                index=idx_unid_j,
+                disabled=(entrada_eh_j_opv is False or (entrada_eh_j_opv is None and not algum_j_auto)),
+                key=estado.key("opv_unid_j_in"),
+            )
 
             op6, op7, op8, op9 = st.columns([1.2, 1.0, 1.0, 1.0])
             ramo_opv = op6.selectbox(
@@ -2104,6 +2187,8 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             cfg_efetivo = seletor_preset_ui(cfg_plot, estado, mostrar_paleta=True)
 
     usar_virgula = bool(cfg_efetivo.get("usar_virgula", True))
+    if modo_trabalho == _MODO_OPV and (area_opv_cm2 is None or irr_opv_mw_cm2 is None):
+        return
 
     # 4) Diagnóstico individual por arquivo & filtro de amostras
     nomes_can_lidos = _extrair_nomes_canonicos_iv([c.nome_arquivo for c in curvas_lidas])
@@ -2288,6 +2373,9 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             irr_opv_unid=irr_opv_unid,
             ramo_opv=ramo_opv,
             inv_j_opv=inv_j_opv,
+            entrada_eh_j_opv=entrada_eh_j_opv,
+            unid_j_opv=unid_j_opv,
+            tipo_entrada_opv=tipo_entrada_opv,
             destacar_mpp=destacar_mpp,
             eixos_zero_opv=eixos_zero_opv,
             limites_manuais_opv=limites_manuais_opv,
@@ -2473,6 +2561,9 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 str(ativar_histerese_aba),
                 str(ativar_diff_res),
                 str(v0_retif),
+                xlabel_iv,
+                ylabel_iv,
+                str(limites_manuais_iv),
                 str(cfg_efetivo.get("preset_id")),
                 str(cfg_efetivo.get("palette_id")),
                 str(cfg_efetivo.get("export_fmt")),
@@ -2488,78 +2579,83 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         blocos_curvas: List[pd.DataFrame] = []
         tabelas_extras: Dict[str, pd.DataFrame] = {}
 
-        if res_linear is not None:
-            figuras_zip[res_linear["nome_fig"]] = res_linear["construtor_fig"]()
-            linhas_resumo.extend(res_linear["resumo_linhas"])
-            blocos_curvas.append(res_linear["df_curvas"])
+        try:
+            if res_linear is not None:
+                figuras_zip[res_linear["nome_fig"]] = res_linear["construtor_fig"]()
+                linhas_resumo.extend(res_linear["resumo_linhas"])
+                blocos_curvas.append(res_linear["df_curvas"])
 
-        if res_semilog is not None:
-            figuras_zip[res_semilog["nome_fig"]] = res_semilog["construtor_fig"]()
-            ret = res_semilog["retificacao"]
-            linhas_resumo.append(
-                {
-                    "Série": f"{rotulo_principal_iv} (Retificação ±{v0_retif:g} V)",
-                    "Razão_Retificação": ret.get("razao_retificacao"),
-                    "log10_RR": ret.get("log10_rr"),
-                    "I_+V0 (A)": ret.get("i_pos"),
-                    "I_-V0 (A)": ret.get("i_neg"),
-                }
+            if res_semilog is not None:
+                figuras_zip[res_semilog["nome_fig"]] = res_semilog["construtor_fig"]()
+                ret = res_semilog["retificacao"]
+                linhas_resumo.append(
+                    {
+                        "Série": f"{rotulo_principal_iv} (Retificação ±{v0_retif:g} V)",
+                        "Razão_Retificação": ret.get("razao_retificacao"),
+                        "log10_RR": ret.get("log10_rr"),
+                        "I_+V0 (A)": ret.get("i_pos"),
+                        "I_-V0 (A)": ret.get("i_neg"),
+                    }
+                )
+                if not blocos_curvas:
+                    blocos_curvas.append(res_semilog["df_curvas"])
+
+            if res_hist is not None:
+                figuras_zip[res_hist["nome_fig"]] = res_hist["construtor_fig"]()
+                mh = res_hist["metricas"]
+                linhas_resumo.append(
+                    {
+                        "Série": f"{rotulo_principal_iv} (Histerese)",
+                        "Area_Histerese (W)": mh["area_histerese_w"],
+                        "Abertura_Max (A)": mh["abertura_max_a"],
+                        "V_Abertura_Max (V)": mh["v_abertura_max_v"],
+                        "Desvio_Max (%)": mh["desvio_max_histerese_pct"],
+                    }
+                )
+                if not blocos_curvas:
+                    blocos_curvas.append(res_hist["df_curvas"])
+
+            if res_diff_res is not None:
+                if res_diff_res.get("construtor_fig_diff") is not None:
+                    figuras_zip[res_diff_res["nome_fig_diff"]] = res_diff_res["construtor_fig_diff"]()
+                if res_diff_res.get("construtor_fig_res") is not None:
+                    figuras_zip[res_diff_res["nome_fig_res"]] = res_diff_res["construtor_fig_res"]()
+                tabelas_extras["dados/condutancia_diferencial_didv.csv"] = res_diff_res["df_diff"]
+                tabelas_extras["dados/residuo_linear_iv.csv"] = res_diff_res["df_res"]
+                linhas_resumo.extend(res_diff_res["resumo_linhas"])
+                if not blocos_curvas:
+                    blocos_curvas.append(res_diff_res["df_diff"])
+
+            df_resumo_out = pd.DataFrame(linhas_resumo) if linhas_resumo else df_diag_ativas
+            df_curvas_out = blocos_curvas[0] if blocos_curvas else pd.concat([a["df"] for a in ativas_ord], ignore_index=True)
+
+            return construir_pacote_zip_iv(
+                cfg_efetivo,
+                df_resumo=df_resumo_out,
+                df_curvas=df_curvas_out,
+                df_diagnostico=df_diag_ativas,
+                figuras=figuras_zip,
+                tabelas_extras=tabelas_extras,
+                metadados={
+                    "modulo": TITLE,
+                    "modo_trabalho": modo_trabalho,
+                    "amostra": rotulo_principal_iv,
+                    "nome_canonico": nome_canonico_reg,
+                    "arquivos": [a["nome"] for a in ativas_ord],
+                    "nomes_canonicos": [a["nome_canonico"] for a in ativas_ord],
+                    "rotulos_series": [a["label"] for a in ativas_ord],
+                    "cores_series": {a["nome_canonico"]: a["color"] for a in ativas_ord},
+                    "unid_v": unid_v,
+                    "unid_i": rotulo_unid_y,
+                    "area_cm2": area_cm2,
+                    "v_min_V": v_min_sel,
+                    "v_max_V": v_max_sel,
+                },
             )
-            if not blocos_curvas:
-                blocos_curvas.append(res_semilog["df_curvas"])
-
-        if res_hist is not None:
-            figuras_zip[res_hist["nome_fig"]] = res_hist["construtor_fig"]()
-            mh = res_hist["metricas"]
-            linhas_resumo.append(
-                {
-                    "Série": f"{rotulo_principal_iv} (Histerese)",
-                    "Area_Histerese (W)": mh["area_histerese_w"],
-                    "Abertura_Max (A)": mh["abertura_max_a"],
-                    "V_Abertura_Max (V)": mh["v_abertura_max_v"],
-                    "Desvio_Max (%)": mh["desvio_max_histerese_pct"],
-                }
-            )
-            if not blocos_curvas:
-                blocos_curvas.append(res_hist["df_curvas"])
-
-        if res_diff_res is not None:
-            if res_diff_res.get("construtor_fig_diff") is not None:
-                figuras_zip[res_diff_res["nome_fig_diff"]] = res_diff_res["construtor_fig_diff"]()
-            if res_diff_res.get("construtor_fig_res") is not None:
-                figuras_zip[res_diff_res["nome_fig_res"]] = res_diff_res["construtor_fig_res"]()
-            tabelas_extras["dados/condutancia_diferencial_didv.csv"] = res_diff_res["df_diff"]
-            tabelas_extras["dados/residuo_linear_iv.csv"] = res_diff_res["df_res"]
-            linhas_resumo.extend(res_diff_res["resumo_linhas"])
-            if not blocos_curvas:
-                blocos_curvas.append(res_diff_res["df_diff"])
-
-        df_resumo_out = pd.DataFrame(linhas_resumo) if linhas_resumo else df_diag_ativas
-        df_curvas_out = blocos_curvas[0] if blocos_curvas else pd.concat([a["df"] for a in ativas_ord], ignore_index=True)
-
-        return construir_pacote_zip_iv(
-            cfg_efetivo,
-            df_resumo=df_resumo_out,
-            df_curvas=df_curvas_out,
-            df_diagnostico=df_diag_ativas,
-            figuras=figuras_zip,
-            tabelas_extras=tabelas_extras,
-            metadados={
-                "modulo": TITLE,
-                "modo_trabalho": modo_trabalho,
-                "amostra": rotulo_principal_iv,
-                "nome_canonico": nome_canonico_reg,
-                "arquivos": [a["nome"] for a in ativas_ord],
-                "nomes_canonicos": [a["nome_canonico"] for a in ativas_ord],
-                "rotulos_series": [a["label"] for a in ativas_ord],
-                "cores_series": {a["nome_canonico"]: a["color"] for a in ativas_ord},
-                "unid_v": unid_v,
-                "unid_i": rotulo_unid_y,
-                "area_cm2": area_cm2,
-                "v_min_V": v_min_sel,
-                "v_max_V": v_max_sel,
-            },
-        )
+        except Exception:
+            for fig_aberta in figuras_zip.values():
+                plt.close(fig_aberta)
+            raise
 
     render_botao_exportacao_zip(
         estado,

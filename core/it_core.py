@@ -30,6 +30,7 @@ _FATOR_ESCALA_CORRENTE: Dict[str, float] = {
     "µA": 1e6,
     "nA": 1e9,
 }
+_TOL_CORRENTE_REF_A: float = 1e-12  # 1 pA: piso físico seguro para evitar explosão numérica 1/I₀
 
 UNIDADES_FOTORESPOSTA_REGISTRO: Dict[str, str] = {
     "foto_i_escuro": "A",
@@ -212,20 +213,26 @@ def analisar_estabilidade_it(
 
     n_ref = max(1, min(int(n_pontos_t0), len(i_pat)))
     i_t0 = float(i_pat[0]) if n_ref == 1 else float(np.median(i_pat[:n_ref]))
-    if abs(i_t0) < 1e-18:
-        i_t0_seg = 1e-18 if i_t0 >= 0 else -1e-18
+    if not np.isfinite(i_t0) or abs(i_t0) <= _TOL_CORRENTE_REF_A:
+        i_norm_full = np.full_like(i_arr, np.nan, dtype=float)
+        var_pct_full = np.full_like(i_arr, np.nan, dtype=float)
+        i_norm_pat = np.full_like(i_pat, np.nan, dtype=float)
+        var_pct_pat = np.full_like(i_pat, np.nan, dtype=float)
+        razao_final = float("nan")
+        var_final_pct = float("nan")
+        var_max_abs_pct = float("nan")
     else:
-        i_t0_seg = i_t0
-
-    i_norm_full = i_arr / i_t0_seg
-    var_pct_full = ((i_arr - i_t0) / abs(i_t0_seg)) * 100.0
-
-    i_norm_pat = i_pat / i_t0_seg
-    var_pct_pat = ((i_pat - i_t0) / abs(i_t0_seg)) * 100.0
+        i_norm_full = i_arr / i_t0
+        var_pct_full = ((i_arr - i_t0) / abs(i_t0)) * 100.0
+        i_norm_pat = i_pat / i_t0
+        var_pct_pat = ((i_pat - i_t0) / abs(i_t0)) * 100.0
+        razao_final = float(i_norm_pat[-1])
+        var_final_pct = float(var_pct_pat[-1])
+        var_max_abs_pct = float(np.max(np.abs(var_pct_pat)))
 
     media_pat = float(np.mean(i_pat))
     desvio_pat = float(np.std(i_pat, ddof=1)) if len(i_pat) > 1 else 0.0
-    cov_pat = float((desvio_pat / abs(media_pat)) * 100.0) if abs(media_pat) > 1e-18 else float("nan")
+    cov_pat = float((desvio_pat / abs(media_pat)) * 100.0) if abs(media_pat) > _TOL_CORRENTE_REF_A else float("nan")
 
     return {
         "t_full": t_arr,
@@ -238,9 +245,9 @@ def analisar_estabilidade_it(
         "variacao_acumulada_patamar_pct": var_pct_pat,
         "i_t0_a": float(i_t0),
         "i_final_patamar_a": float(i_pat[-1]),
-        "razao_final_i_i0": float(i_norm_pat[-1]),
-        "variacao_acumulada_final_pct": float(var_pct_pat[-1]),
-        "variacao_max_abs_pct": float(np.max(np.abs(var_pct_pat))),
+        "razao_final_i_i0": razao_final,
+        "variacao_acumulada_final_pct": var_final_pct,
+        "variacao_max_abs_pct": var_max_abs_pct,
         "media_patamar_a": media_pat,
         "desvio_patamar_a": desvio_pat,
         "cov_patamar_pct": cov_pat,
@@ -304,8 +311,8 @@ def analisar_dinamica_temporal_it(
     ss_tot = float(np.sum((i_u - np.mean(i_u)) ** 2))
     r2_deriva = 1.0 - (ss_res / ss_tot) if ss_tot > 0.0 else 1.0
 
-    ref_i0 = max(1e-18, abs(float(i_u[0])))
-    taxa_pct_min = float((slope * 60.0 / ref_i0) * 100.0)
+    i0_din = abs(float(i_u[0]))
+    taxa_pct_min = float((slope * 60.0 / i0_din) * 100.0) if i0_din > _TOL_CORRENTE_REF_A else float("nan")
 
     t_picos = np.array([], dtype=float)
     i_picos = np.array([], dtype=float)
@@ -545,11 +552,12 @@ def plotar_dinamica_it(
 # ==============================================================================
 # FOTORESPOSTA / LUZ (AM 1,5G — CICLOS ON/OFF & COMPARAÇÃO MULTI-AMOSTRA)
 # ==============================================================================
-def _converter_corrente_foto_para_eixo_y(
-    i_si: np.ndarray,
+def converter_corrente_foto_para_eixo_y(
+    i_si: Sequence[float] | np.ndarray,
     *,
     modo_y: str,
     i_escuro_ref_a: float,
+    tol_ref_a: float = _TOL_CORRENTE_REF_A,
 ) -> Tuple[np.ndarray, str]:
     """Converte vetor de corrente SI (A) para a grandeza selecionada no eixo Y de fotoresposta."""
     arr = np.asarray(i_si, dtype=float)
@@ -563,12 +571,68 @@ def _converter_corrente_foto_para_eixo_y(
         return arr, "Corrente, I (A)"
 
     ref = float(i_escuro_ref_a)
-    ref_seg = (1e-18 if ref >= 0.0 else -1e-18) if abs(ref) < 1e-18 else ref
     if modo_y == "Resposta Relativa ΔI/I₀ (%)":
-        return ((arr - ref) / abs(ref_seg)) * 100.0, "Fotoresposta Relativa, ΔI/I$_0$ (%)"
+        lbl = "Fotoresposta Relativa, ΔI/I$_0$ (%)"
+        if not np.isfinite(ref) or abs(ref) <= float(tol_ref_a):
+            return np.full_like(arr, np.nan, dtype=float), lbl
+        return ((arr - ref) / abs(ref)) * 100.0, lbl
     if modo_y == "Corrente Normalizada (I/I₀)":
-        return arr / ref_seg, "Corrente Normalizada, I/I$_0$"
+        lbl = "Corrente Normalizada, I/I$_0$"
+        if not np.isfinite(ref) or abs(ref) <= float(tol_ref_a):
+            return np.full_like(arr, np.nan, dtype=float), lbl
+        return arr / ref, lbl
     raise ValueError(f"Modo de eixo Y desconhecido para fotoresposta: '{modo_y}'.")
+
+
+_converter_corrente_foto_para_eixo_y = converter_corrente_foto_para_eixo_y
+
+
+def _normalizar_janelas_luz_it(
+    janelas_luz: Sequence[Tuple[float, float]],
+    t_min_lim: float,
+    t_max_lim: float,
+) -> Tuple[List[Tuple[float, float]], bool]:
+    """Filtra, recorta e mescla janelas ON/OFF sobrepostas ou encostadas."""
+    candidatas: List[Tuple[float, float]] = []
+    for item in janelas_luz or ():
+        try:
+            a_raw, b_raw = float(item[0]), float(item[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if not (np.isfinite(a_raw) and np.isfinite(b_raw)) or b_raw <= a_raw:
+            continue
+        a_clip = max(float(t_min_lim), a_raw)
+        b_clip = min(float(t_max_lim), b_raw)
+        if b_clip > a_clip:
+            candidatas.append((a_clip, b_clip))
+
+    if not candidatas:
+        return [], False
+
+    candidatas.sort(key=lambda par: par[0])
+    mescladas: List[Tuple[float, float]] = [candidatas[0]]
+    houve_mescla = False
+    for a, b in candidatas[1:]:
+        prev_a, prev_b = mescladas[-1]
+        if a <= prev_b + 1e-12:
+            houve_mescla = True
+            mescladas[-1] = (prev_a, max(prev_b, b))
+        else:
+            mescladas.append((a, b))
+    return mescladas, houve_mescla
+
+
+def _estimar_ruido_linha_base_a(i_off: np.ndarray) -> float:
+    """Estima desvio-padrão de ruído de alta frequência na linha de base escura via MAD de ΔI."""
+    if len(i_off) < 4:
+        return 0.0
+    diffs = np.diff(np.asarray(i_off, dtype=float))
+    diffs = diffs[np.isfinite(diffs)]
+    if len(diffs) < 3:
+        return 0.0
+    med = float(np.median(diffs))
+    mad = float(np.median(np.abs(diffs - med)))
+    return float((1.4826 * mad) / np.sqrt(2.0))
 
 
 def analisar_fotoresposta_it(
@@ -580,12 +644,14 @@ def analisar_fotoresposta_it(
     v_arr: Optional[Sequence[float]] = None,
     excluir_zero_v_patamar: bool = True,
     tol_foto_a: float = 1e-15,
+    tol_ref_a: float = _TOL_CORRENTE_REF_A,
+    fator_ruido_foto: float = 3.0,
 ) -> Dict[str, Any]:
     """
     Analisa ciclos de fotoresposta ON/OFF (ex.: iluminação AM 1,5G vs. escuro):
       - ΔI, ganho percentual ΔI/I_OFF (%), razão claro/escuro (I_ON/I_OFF)
       - Retenção e decaimento ciclo a ciclo (%), CoV(ΔI %)
-      - Deriva linear no escuro e estabilidade acumulada
+      - Deriva linear no escuro, piso de ruído (SNR) e estabilidade acumulada
     """
     t_raw = np.asarray(t_plot, dtype=float)
     i_raw = np.asarray(i_si, dtype=float)
@@ -611,31 +677,50 @@ def analisar_fotoresposta_it(
     fator_seg = max(1e-12, float(fator_plot_para_seg))
     t_sec = t_arr * fator_seg
 
-    janelas_validas = sorted(
-        [
-            (float(a), float(b))
-            for a, b in (janelas_luz or ())
-            if float(b) > float(a) and float(b) > float(t_arr[0]) and float(a) < float(t_arr[-1])
-        ],
-        key=lambda par: par[0],
+    janelas_validas, janelas_mescladas = _normalizar_janelas_luz_it(
+        janelas_luz, float(t_arr[0]), float(t_arr[-1])
     )
-
-    if janelas_validas and np.any(t_arr <= janelas_validas[0][0]):
-        pts_pre0 = i_arr[t_arr <= janelas_validas[0][0]]
-        i_escuro_ref = float(np.median(pts_pre0[-min(len(pts_pre0), 10) :]))
-    else:
-        i_escuro_ref = float(np.median(i_arr[: max(2, min(15, len(i_arr)))]))
-
-    res_estab = analisar_estabilidade_it(
-        t_sec,
-        i_arr,
-        v_ord,
-        excluir_zero_v_patamar=excluir_zero_v_patamar,
-    )
+    avisos: List[str] = []
+    if janelas_mescladas:
+        avisos.append("Janelas ON/OFF sobrepostas ou encostadas foram mescladas automaticamente.")
 
     mask_off = np.ones(len(t_arr), dtype=bool)
     for t_ini, t_fim in janelas_validas:
         mask_off[(t_arr >= t_ini) & (t_arr <= t_fim)] = False
+
+    if janelas_validas:
+        mask_pre0 = mask_off & (t_arr < janelas_validas[0][0])
+        if np.any(mask_pre0):
+            pts_pre0 = i_arr[mask_pre0]
+            i_escuro_ref = float(np.median(pts_pre0[-min(len(pts_pre0), 10) :]))
+        elif np.any(mask_off):
+            # Pulso 1 começa já em t=0: usa o primeiro segmento OFF real após o pulso
+            idx_off = np.flatnonzero(mask_off)
+            quebras = np.flatnonzero(np.diff(idx_off) > 1)
+            fim_seg = int(quebras[0] + 1) if len(quebras) > 0 else len(idx_off)
+            pts_off0 = i_arr[idx_off[:fim_seg]]
+            i_escuro_ref = float(np.median(pts_off0[: min(len(pts_off0), 10)]))
+        else:
+            i_escuro_ref = float(np.median(i_arr[: max(2, min(15, len(i_arr)))]))
+            avisos.append("Nenhum trecho no escuro fora das janelas ON/OFF.")
+    else:
+        i_escuro_ref = float(np.median(i_arr[: max(2, min(15, len(i_arr)))]))
+
+    # Estabilidade avaliada no escuro quando há janelas ON/OFF para evitar distorção se o recorte terminar em ON
+    if janelas_validas and int(np.sum(mask_off)) >= 2:
+        res_estab = analisar_estabilidade_it(
+            t_sec[mask_off],
+            i_arr[mask_off],
+            v_ord[mask_off] if v_ord is not None else None,
+            excluir_zero_v_patamar=excluir_zero_v_patamar,
+        )
+    else:
+        res_estab = analisar_estabilidade_it(
+            t_sec,
+            i_arr,
+            v_ord,
+            excluir_zero_v_patamar=excluir_zero_v_patamar,
+        )
 
     taxa_deriva_a_s = float("nan")
     taxa_deriva_pct_min = float("nan")
@@ -651,31 +736,46 @@ def analisar_fotoresposta_it(
     except ValueError:
         pass
 
+    ruido_off_a = _estimar_ruido_linha_base_a(i_arr[mask_off]) if int(np.sum(mask_off)) >= 4 else 0.0
+    tol_ref = float(tol_ref_a)
+    limiar_foto = max(float(tol_foto_a), float(fator_ruido_foto) * ruido_off_a)
+
     ciclos: List[Dict[str, Any]] = []
+    deltas_med_abs: List[float] = []
     for idx_j, (t_ini, t_fim) in enumerate(janelas_validas):
         mask_on = (t_arr >= t_ini) & (t_arr <= t_fim)
         if not np.any(mask_on):
             continue
 
         prev_fim = janelas_validas[idx_j - 1][1] if idx_j > 0 else float(t_arr[0])
-        if idx_j == 0:
-            mask_pre = (t_arr >= prev_fim) & (t_arr <= t_ini)
-        else:
-            mask_pre = (t_arr > prev_fim) & (t_arr <= t_ini)
+        next_ini = janelas_validas[idx_j + 1][0] if (idx_j + 1) < len(janelas_validas) else float(t_arr[-1])
 
+        mask_pre = mask_off & (t_arr >= prev_fim) & (t_arr < t_ini)
         if np.any(mask_pre):
             pts_off = i_arr[mask_pre]
             i_off = float(np.median(pts_off[-min(len(pts_off), 10) :]))
         else:
-            i_off = float(i_escuro_ref)
+            # Ex.: pulso 1 iniciando em t=0 -> usa segmento OFF imediatamente posterior ao pulso
+            mask_post = mask_off & (t_arr > t_fim) & (t_arr <= next_ini)
+            if np.any(mask_post):
+                pts_post = i_arr[mask_post]
+                i_off = float(np.median(pts_post[: min(len(pts_post), 10)]))
+            else:
+                i_off = float(i_escuro_ref)
 
         i_on_pts = i_arr[mask_on]
         idx_ext = int(np.argmax(np.abs(i_on_pts - i_off)))
         i_on = float(i_on_pts[idx_ext])
         delta_i = float(i_on - i_off)
         delta_i_abs = float(abs(delta_i))
-        ganho_pct = float((delta_i / abs(i_off)) * 100.0) if abs(i_off) > 1e-18 else float("nan")
-        razao_on_off = float(abs(i_on) / abs(i_off)) if abs(i_off) > 1e-18 else float("nan")
+        deltas_med_abs.append(float(abs(float(np.median(i_on_pts)) - i_off)))
+
+        if abs(i_off) > tol_ref:
+            ganho_pct = float((delta_i / abs(i_off)) * 100.0)
+            razao_on_off = float(abs(i_on) / abs(i_off))
+        else:
+            ganho_pct = float("nan")
+            razao_on_off = float("nan")
 
         ciclos.append(
             {
@@ -692,34 +792,38 @@ def analisar_fotoresposta_it(
             }
         )
 
-    tol_f = float(tol_foto_a)
     if ciclos:
-        delta_1 = float(ciclos[0]["delta_i_abs_a"])
-        if delta_1 > tol_f:
-            for c_item in ciclos:
-                c_item["retencao_vs_c1_pct"] = float((c_item["delta_i_abs_a"] / delta_1) * 100.0)
-
         i_escuro_medio_a = float(np.mean([c["i_off_a"] for c in ciclos]))
         i_luz_medio_a = float(np.mean([c["i_on_a"] for c in ciclos]))
         delta_i_medio_a = float(np.mean([c["delta_i_a"] for c in ciclos]))
         delta_i_abs_medio_a = float(np.mean([c["delta_i_abs_a"] for c in ciclos]))
+        delta_med_medio_abs = float(np.mean(deltas_med_abs)) if deltas_med_abs else 0.0
         ganhos_validos = [c["ganho_pct"] for c in ciclos if np.isfinite(c["ganho_pct"])]
         razoes_validas = [c["razao_on_off"] for c in ciclos if np.isfinite(c["razao_on_off"])]
         ganho_medio_pct = float(np.mean(ganhos_validos)) if ganhos_validos else float("nan")
         razao_on_off_media = float(np.mean(razoes_validas)) if razoes_validas else float("nan")
-        tem_fotoresposta = bool(delta_i_abs_medio_a > tol_f)
+        tem_fotoresposta = bool(delta_med_medio_abs > limiar_foto and delta_i_abs_medio_a > limiar_foto)
 
-        if len(ciclos) >= 2 and delta_1 > tol_f:
-            delta_last = float(ciclos[-1]["delta_i_abs_a"])
-            retencao_final_pct = float((delta_last / delta_1) * 100.0)
-            decaimento_total_pct = float(((delta_1 - delta_last) / delta_1) * 100.0)
-            arr_d = np.array([c["delta_i_abs_a"] for c in ciclos], dtype=float)
-            media_d = float(np.mean(arr_d))
-            cov_delta_i_pct = (
-                float((np.std(arr_d, ddof=1) / media_d) * 100.0)
-                if media_d > tol_f
-                else float("nan")
-            )
+        if tem_fotoresposta:
+            delta_1 = float(ciclos[0]["delta_i_abs_a"])
+            if delta_1 > limiar_foto:
+                for c_item in ciclos:
+                    c_item["retencao_vs_c1_pct"] = float((c_item["delta_i_abs_a"] / delta_1) * 100.0)
+            if len(ciclos) >= 2 and delta_1 > limiar_foto:
+                delta_last = float(ciclos[-1]["delta_i_abs_a"])
+                retencao_final_pct = float((delta_last / delta_1) * 100.0)
+                decaimento_total_pct = float(((delta_1 - delta_last) / delta_1) * 100.0)
+                arr_d = np.array([c["delta_i_abs_a"] for c in ciclos], dtype=float)
+                media_d = float(np.mean(arr_d))
+                cov_delta_i_pct = (
+                    float((np.std(arr_d, ddof=1) / media_d) * 100.0)
+                    if media_d > limiar_foto
+                    else float("nan")
+                )
+            else:
+                retencao_final_pct = float("nan")
+                decaimento_total_pct = float("nan")
+                cov_delta_i_pct = float("nan")
         else:
             retencao_final_pct = float("nan")
             decaimento_total_pct = float("nan")
@@ -740,7 +844,7 @@ def analisar_fotoresposta_it(
     if n_ciclos == 0:
         observacao = "Sem faixas ON/OFF (estabilidade contínua)."
     elif not tem_fotoresposta:
-        observacao = "Sinal constante / sem fotocorrente mensurável."
+        observacao = "Sinal constante / ruído sem fotocorrente mensurável."
     elif n_ciclos == 1:
         observacao = "1 ciclo ON/OFF (retenção/CoV ciclo a ciclo requer ≥ 2 ciclos)."
     else:
@@ -765,6 +869,9 @@ def analisar_fotoresposta_it(
         "variacao_acumulada_final_pct": float(res_estab["variacao_acumulada_final_pct"]),
         "variacao_max_abs_pct": float(res_estab["variacao_max_abs_pct"]),
         "cov_estabilidade_pct": float(res_estab["cov_patamar_pct"]),
+        "ruido_off_a": float(ruido_off_a),
+        "janelas_sobrepostas_mescladas": bool(janelas_mescladas),
+        "avisos": avisos,
         "ciclos": ciclos,
         "janelas_validas": janelas_validas,
         "t_plot": t_arr,
@@ -929,23 +1036,21 @@ def plotar_comparacao_fotoresposta_it(
     if not series_foto:
         raise ValueError("Nenhuma série disponível para o gráfico de fotoresposta.")
 
-    fig, ax = plt.subplots(
-        figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.2))),
-        dpi=150,
-    )
-    lw, _ms = estilo_serie_cfg(cfg_plot)
-
+    # Pré-validação completa ANTES de abrir qualquer figura Matplotlib (evita vazamento)
+    curvas_prep: List[Tuple[np.ndarray, np.ndarray, str, str, str]] = []
     t_mins: List[float] = []
     t_maxs: List[float] = []
-    y_todos: List[np.ndarray] = []
+    y_finitos: List[np.ndarray] = []
     ylabel_auto = ylabel
 
     for idx, item in enumerate(series_foto):
         t_arr = np.asarray(item["t_plot"], dtype=float)
         i_arr = np.asarray(item["i_si"], dtype=float)
+        if len(t_arr) == 0 or len(t_arr) != len(i_arr):
+            continue
         foto_info = item.get("foto") or {}
-        i_ref = float(foto_info.get("i_escuro_ref_a", float(i_arr[0]) if len(i_arr) else 1e-12))
-        y_vals, lbl_y_conv = _converter_corrente_foto_para_eixo_y(
+        i_ref = float(foto_info.get("i_escuro_ref_a", float(i_arr[0])))
+        y_vals, lbl_y_conv = converter_corrente_foto_para_eixo_y(
             i_arr,
             modo_y=modo_y,
             i_escuro_ref_a=i_ref,
@@ -955,91 +1060,107 @@ def plotar_comparacao_fotoresposta_it(
 
         t_mins.append(float(np.min(t_arr)))
         t_maxs.append(float(np.max(t_arr)))
-        y_todos.append(y_vals)
+        y_fin = y_vals[np.isfinite(y_vals)]
+        if len(y_fin) > 0:
+            y_finitos.append(y_fin)
 
         cor = str(item.get("color") or cor_da_paleta(idx, cfg_plot))
         rotulo = str(item.get("label") or item.get("nome_canonico") or f"Série {idx + 1}")
-        ax.plot(
-            t_arr,
-            y_vals,
-            linestyle=str(item.get("linestyle", "-")),
-            color=cor,
-            linewidth=lw,
-            label=rotulo,
-            zorder=3 + idx,
+        linestyle = str(item.get("linestyle", "-"))
+        curvas_prep.append((t_arr, y_vals, linestyle, cor, rotulo))
+
+    if not curvas_prep:
+        raise ValueError("Nenhuma série válida disponível para o gráfico de fotoresposta.")
+    if not y_finitos:
+        raise ValueError(
+            "Não foi possível normalizar as curvas: corrente escura de referência I₀ ≈ 0 A."
         )
 
-    x_ini = float(limites_x[0]) if limites_x is not None else min(t_mins)
-    x_fim = float(limites_x[1]) if limites_x is not None else max(t_maxs)
-    if x_fim > x_ini:
-        ax.set_xlim(x_ini, x_fim)
-
-    y_concat = np.concatenate(y_todos)
-    y_span = max(1e-12, float(np.max(y_concat) - np.min(y_concat)))
-    if limites_y is not None:
-        ax.set_ylim(float(limites_y[0]), float(limites_y[1]))
-    else:
-        ax.set_ylim(float(np.min(y_concat)) - 0.10 * y_span, float(np.max(y_concat)) + 0.16 * y_span)
-
-    janelas_plot = sorted(
-        [
-            (max(x_ini, float(a)), min(x_fim, float(b)))
-            for a, b in (janelas_luz or ())
-            if float(b) > x_ini and float(a) < x_fim and float(b) > float(a)
-        ],
-        key=lambda p: p[0],
+    fig, ax = plt.subplots(
+        figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.2))),
+        dpi=150,
     )
-    if janelas_plot:
-        font_esc = max(7, int(cfg_plot.get("font_ticks", 9)) - 1)
-        trans_top = ax.get_xaxis_transform()
-        for a, b in janelas_plot:
-            ax.axvspan(a, b, color=cor_faixa, alpha=0.35, lw=0, zorder=1)
-            if rotulo_luz.strip():
-                ax.text(
-                    0.5 * (a + b),
-                    0.95,
-                    rotulo_luz.strip(),
-                    transform=trans_top,
-                    ha="center",
-                    va="top",
-                    fontsize=font_esc,
-                    color="#5D4037",
-                    zorder=2,
-                )
+    try:
+        lw, _ms = estilo_serie_cfg(cfg_plot)
+        for idx, (t_arr, y_vals, linestyle, cor, rotulo) in enumerate(curvas_prep):
+            if not np.any(np.isfinite(y_vals)):
+                continue
+            ax.plot(
+                t_arr,
+                y_vals,
+                linestyle=linestyle,
+                color=cor,
+                linewidth=lw,
+                label=rotulo,
+                zorder=3 + idx,
+            )
 
-        if rotulo_escuro.strip():
-            # Marca intervalos escuros relevantes entre ou antes/depois dos pulsos
-            lacunas: List[Tuple[float, float]] = []
-            cursor = x_ini
+        x_ini = float(limites_x[0]) if limites_x is not None else min(t_mins)
+        x_fim = float(limites_x[1]) if limites_x is not None else max(t_maxs)
+        if x_fim > x_ini:
+            ax.set_xlim(x_ini, x_fim)
+
+        y_concat = np.concatenate(y_finitos)
+        y_span = max(1e-12, float(np.max(y_concat) - np.min(y_concat)))
+        if limites_y is not None:
+            ax.set_ylim(float(limites_y[0]), float(limites_y[1]))
+        else:
+            ax.set_ylim(float(np.min(y_concat)) - 0.10 * y_span, float(np.max(y_concat)) + 0.16 * y_span)
+
+        janelas_plot, _ = _normalizar_janelas_luz_it(janelas_luz, x_ini, x_fim)
+        if janelas_plot:
+            font_esc = max(7, int(cfg_plot.get("font_ticks", 9)) - 1)
+            trans_top = ax.get_xaxis_transform()
             for a, b in janelas_plot:
-                if a > cursor:
-                    lacunas.append((cursor, a))
-                cursor = max(cursor, b)
-            if x_fim > cursor:
-                lacunas.append((cursor, x_fim))
-            largura_total = max(1e-12, x_fim - x_ini)
-            for l0, l1 in lacunas:
-                if (l1 - l0) >= 0.06 * largura_total:
+                ax.axvspan(a, b, color=cor_faixa, alpha=0.35, lw=0, zorder=1)
+                if rotulo_luz.strip():
                     ax.text(
-                        0.5 * (l0 + l1),
+                        0.5 * (a + b),
                         0.95,
-                        rotulo_escuro.strip(),
+                        rotulo_luz.strip(),
                         transform=trans_top,
                         ha="center",
                         va="top",
                         fontsize=font_esc,
-                        color="#444444",
+                        color="#5D4037",
                         zorder=2,
                     )
 
-    aplicar_estilo_figura(
-        fig,
-        ax,
-        cfg_plot,
-        xlabel=xlabel,
-        ylabel=ylabel_auto or "Corrente, I (µA)",
-        titulo=titulo,
-        legenda_loc=legenda_loc,
-        labelpad=7,
-    )
-    return fig
+            if rotulo_escuro.strip():
+                lacunas: List[Tuple[float, float]] = []
+                cursor = x_ini
+                for a, b in janelas_plot:
+                    if a > cursor:
+                        lacunas.append((cursor, a))
+                    cursor = max(cursor, b)
+                if x_fim > cursor:
+                    lacunas.append((cursor, x_fim))
+                largura_total = max(1e-12, x_fim - x_ini)
+                for l0, l1 in lacunas:
+                    if (l1 - l0) >= 0.06 * largura_total:
+                        ax.text(
+                            0.5 * (l0 + l1),
+                            0.95,
+                            rotulo_escuro.strip(),
+                            transform=trans_top,
+                            ha="center",
+                            va="top",
+                            fontsize=font_esc,
+                            color="#444444",
+                            zorder=2,
+                        )
+
+        aplicar_estilo_figura(
+            fig,
+            ax,
+            cfg_plot,
+            xlabel=xlabel,
+            ylabel=ylabel_auto or "Corrente, I (µA)",
+            titulo=titulo,
+            legenda_loc=legenda_loc,
+            labelpad=7,
+        )
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise

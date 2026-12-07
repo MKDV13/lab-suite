@@ -223,6 +223,79 @@ class TestOPVFotovoltaicoPuro:
         with pytest.raises(ValueError):
             IV_C.converter_irradiancia_para_mw_cm2(100.0, "lux")
 
+    def test_auditoria_jv_sem_dupla_divisao_escuro_offset_jitter_ciclico_e_pv_esparso(self):
+        # 1) CSV já exportado em J (mA/cm²): não divide novamente pela área
+        csv_jv = (
+            b"Voltage (V),J (mA/cm2)\n"
+            b"-0.2,-19.0\n"
+            b"0.0,-18.0\n"
+            b"0.4,-16.0\n"
+            b"0.8,0.0\n"
+            b"1.0,10.0\n"
+        )
+        curva_jv = IV_C.ler_arquivo_iv_universal(csv_jv, nome_arquivo="simulador_jv.csv")
+        assert curva_jv.entrada_eh_densidade_j is True
+        assert curva_jv.unidade_j_origem == "mA/cm²"
+        assert curva_jv.fator_i_origem == pytest.approx(1.0)
+
+        series_jv, df_jv = IV_C.preparar_comparacao_opv(
+            [{"nome": curva_jv.nome_arquivo, "nome_canonico": "Sim_JV", "curva": curva_jv, "df": curva_jv.df}],
+            area_cm2=0.10,
+        )
+        assert len(series_jv) == 1
+        assert df_jv.loc[0, "J_sc (mA/cm²)"] == pytest.approx(18.0, rel=1e-9)
+
+        # 2) Curva no escuro com pequeno offset negativo residual não vaza Jsc nem Voc espúrios
+        v = np.linspace(-0.2, 1.0, 61)
+        j_dark_off = 1e-8 * (np.exp(np.clip(v / 0.038, -40.0, 40.0)) - 1.0) - 1e-11
+        res_off = IV_C.extrair_parametros_fotovoltaicos(v, j_dark_off, area_cm2=0.1, entrada_eh_j=True)
+        assert res_off["valido_pv"] is False
+        assert np.isnan(res_off["j_sc_ma_cm2"])
+        assert np.isnan(res_off["v_oc_v"])
+
+        # 3) Varredura cíclica com jitter de 0.3 mV entre Ida e Volta (sem dente-de-serra)
+        v_ida = np.linspace(-0.2, 1.0, 61)
+        v_vol = v_ida[::-1] + 0.0003
+        v_cic = np.concatenate([v_ida, v_vol])
+        j_cic = _curva_opv_shockley(v_cic, j_ph=16.0, r_sh=1000.0)
+        res_cic = IV_C.extrair_parametros_fotovoltaicos(v_cic, j_cic, area_cm2=1.0, entrada_eh_j=True)
+        assert res_cic["valido_pv"] is True
+        assert res_cic["r_sh_ohm_cm2"] > 500.0
+        assert res_cic["r_s_ohm_cm2"] > 0.0
+
+        # 4) Curva degenerada isolada no lote sem abortar curvas válidas
+        s_mix, df_mix = IV_C.preparar_comparacao_opv(
+            [
+                {"nome": "ok.dat", "nome_canonico": "OK", "curva": curva_jv, "df": curva_jv.df},
+                {
+                    "nome": "dup.dat",
+                    "nome_canonico": "Dup",
+                    "df": pd.DataFrame({"Voltage": [0.5, 0.5], "Current": [-1e-3, -1e-3]}),
+                },
+            ],
+            area_cm2=0.10,
+        )
+        assert len(s_mix) == 1
+        assert len(df_mix) == 2
+        assert df_mix.loc[1, "Condição"] == "Inválida / Insuficiente"
+
+        # 5) plotar_potencia_opv inclui vértice (Vmax, Pmax) em varredura esparsa e não vaza figura em erro
+        v_esp = np.array([-0.2, 0.0, 0.8, 1.0], dtype=float)
+        j_esp = -20.0 * (1.0 - v_esp / 0.8)
+        pv_esp = IV_C.extrair_parametros_fotovoltaicos(v_esp, j_esp, area_cm2=1.0, entrada_eh_j=True)
+        fig_pv = IV_C.plotar_potencia_opv([{"label": "tri", "pv": pv_esp}], _cfg_plot())
+        try:
+            y_linha = fig_pv.axes[0].lines[0].get_ydata()
+            assert float(np.max(y_linha)) == pytest.approx(4.0, rel=1e-9)
+        finally:
+            plt.close(fig_pv)
+
+        with pytest.raises(ValueError):
+            IV_C.plotar_jv_opv([{"label": "tri", "pv": pv_esp}], _cfg_plot(), unid_v="kV")
+        with pytest.raises(ValueError):
+            IV_C.plotar_potencia_opv([{"label": "tri", "pv": pv_esp}], _cfg_plot(), unid_v="kV")
+        assert plt.get_fignums() == []
+
 
 class TestComparacaoOPVeIntegracaoSeries:
     def test_preparar_comparacao_opv_multi_amostra_e_plots(self, monkeypatch):
@@ -443,7 +516,13 @@ class TestAlternanciaModosEContratosIV:
         monkeypatch.setattr(A_IV, "linha_metricas", lambda *a, **kw: None)
         monkeypatch.setattr(A_IV, "botao_download_figura", lambda *a, **kw: None)
         monkeypatch.setattr(A_IV, "botao_download_csv", lambda *a, **kw: None)
-        monkeypatch.setattr(A_IV, "render_botao_exportacao_zip", lambda *a, **kw: None)
+        zip_capturado: Dict[str, Any] = {}
+
+        def _cap_zip(estado_arg, cfg_arg, construtor_fn, **kw):
+            zip_capturado["assinatura"] = kw.get("assinatura")
+            zip_capturado["bytes"] = construtor_fn()
+
+        monkeypatch.setattr(A_IV, "render_botao_exportacao_zip", _cap_zip)
         monkeypatch.setattr(A_IV, "seletor_preset_ui", lambda cfg, *a, **kw: cfg)
 
         arqs_fake = [
@@ -464,12 +543,31 @@ class TestAlternanciaModosEContratosIV:
         nomes_reg = [r[0] for r in registros_coletor]
         assert nomes_reg == ["OPV_AM15G", "OPV_Escuro"]
         assert "eta" in registros_coletor[0][1] and registros_coletor[0][1]["eta"] > 0.0
+        assert zip_capturado["bytes"][:2] == b"PK"
+        sig_1 = zip_capturado["assinatura"]
         assert f"{A_IV._KEY_SERIES_IV}_presets_series" in store
+        assert plt.get_fignums() == []
+
+        # Mudança de rótulo ou limites manuais deve invalidar assinatura do .zip e não recortar curva negativa
+        store["iv_opv_xlab"] = "Potential, V (V)"
+        store["iv_opv_man_lim"] = True
+        A_IV._render_corpo(_cfg_plot(), coletor)
+        assert zip_capturado["assinatura"] != sig_1
+        assert store["iv_lim_ymax_opv_jv"] > float(np.max(_curva_opv_shockley(v, j_ph=15.0)))
+        assert plt.get_fignums() == []
+
+        # Override inválido de área via session_state é tratado com aviso sem quebrar o fragmento
+        avisos: List[str] = []
+        monkeypatch.setattr(A_IV.st, "warning", lambda msg, **kw: avisos.append(str(msg)))
+        store["iv_opv_area_val"] = 0.0
+        A_IV._render_corpo(_cfg_plot(), coletor)
+        assert len(avisos) >= 1
         assert plt.get_fignums() == []
 
     def test_invariantes_ast_camada1_batch_spec_sem_rerun_sidebar_e_painel_unico(self):
         # 1. Novas funções em core/iv_core.py sem st.*
         for fn_nome in (
+            "detectar_coluna_densidade_j",
             "converter_area_para_cm2",
             "converter_irradiancia_para_mw_cm2",
             "extrair_parametros_fotovoltaicos",

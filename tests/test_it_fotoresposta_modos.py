@@ -142,6 +142,78 @@ class TestFotorespostaPuraIT:
         with pytest.raises(ValueError):
             IT_C.analisar_fotoresposta_it([0.0, 1.0], [1e-6])
 
+    def test_auditoria_ioff_zero_ruido_escuro_pulso_t0_janelas_sobrepostas_e_fechamento(self):
+        t_min = np.linspace(0.0, 6.0, 121)
+
+        # 1) I_OFF = 0 e I_OFF = 1e-17 A (abaixo do piso físico 1 pA): sem explosão 10^12-10^15
+        i_zero = _sinal_foto_ciclos(t_min, [(1.0, 2.0), (3.0, 4.0)], [10.0, 9.0], i_off_ua=0.0)
+        r_zero = IT_C.analisar_fotoresposta_it(t_min, i_zero, [(1.0, 2.0), (3.0, 4.0)])
+        assert r_zero["tem_fotoresposta"] is True
+        assert r_zero["delta_i_medio_a"] == pytest.approx(9.5e-6, rel=1e-9)
+        assert np.isnan(r_zero["ganho_medio_pct"])
+        assert np.isnan(r_zero["razao_on_off_media"])
+        assert np.isnan(r_zero["variacao_acumulada_final_pct"])
+        assert r_zero["retencao_final_pct"] == pytest.approx(90.0, rel=1e-9)
+
+        i_res = np.where((t_min >= 1.0) & (t_min <= 2.0), 1e-5, 1e-17)
+        r_res = IT_C.analisar_fotoresposta_it(t_min, i_res, [(1.0, 2.0)])
+        assert np.isnan(r_res["ganho_medio_pct"])
+        assert np.isnan(r_res["razao_on_off_media"])
+        y_rel, _ = IT_C.converter_corrente_foto_para_eixo_y(
+            i_zero, modo_y="Resposta Relativa ΔI/I₀ (%)", i_escuro_ref_a=0.0
+        )
+        assert np.all(np.isnan(y_rel))
+
+        # Curva com I_OFF=0 junto de curva com I_OFF válido: normalizada não achata nem explode
+        i_ok = _sinal_foto_ciclos(t_min, [(1.0, 2.0), (3.0, 4.0)], [5.0, 5.0], i_off_ua=2.0)
+        series_mix, _, _ = IT_C.montar_tabela_comparativa_fotoresposta(
+            [
+                {"nome": "zero.dat", "nome_canonico": "Zero", "t_plot": t_min, "i_si": i_zero},
+                {"nome": "ok.dat", "nome_canonico": "OK", "t_plot": t_min, "i_si": i_ok},
+            ],
+            [(1.0, 2.0), (3.0, 4.0)],
+        )
+        fig_mix = IT_C.plotar_comparacao_fotoresposta_it(
+            series_mix, _cfg_plot(), modo_y="Resposta Relativa ΔI/I₀ (%)"
+        )
+        try:
+            _, y_sup = fig_mix.axes[0].get_ylim()
+            assert y_sup < 500.0
+        finally:
+            plt.close(fig_mix)
+
+        # Todas as curvas com I0 ~ 0 em modo relativo: falha explícita sem vazar figura
+        with pytest.raises(ValueError):
+            IT_C.plotar_comparacao_fotoresposta_it(
+                series_mix[:1], _cfg_plot(), modo_y="Corrente Normalizada (I/I₀)"
+            )
+        with pytest.raises(ValueError):
+            IT_C.plotar_comparacao_fotoresposta_it(
+                series_mix, _cfg_plot(), modo_y="ModoInvalido"
+            )
+        assert plt.get_fignums() == []
+
+        # 2) Ruído gaussiano em linha de base escura não gera falso positivo
+        rng = np.random.default_rng(42)
+        i_ruido = (1.0 + rng.normal(0.0, 0.01, size=len(t_min))) * 1e-6
+        r_ruido = IT_C.analisar_fotoresposta_it(t_min, i_ruido, [(1.0, 2.0), (3.0, 4.0), (5.0, 6.0)])
+        assert r_ruido["tem_fotoresposta"] is False
+        assert np.isnan(r_ruido["retencao_final_pct"])
+        assert np.isnan(r_ruido["decaimento_total_pct"])
+
+        # 3) Pulso iniciando em t=0 usa trecho OFF subsequente (não ON em t=0)
+        i_t0 = _sinal_foto_ciclos(t_min, [(0.0, 1.0), (2.0, 3.0)], [9.0, 8.1], i_off_ua=1.0)
+        r_t0 = IT_C.analisar_fotoresposta_it(t_min, i_t0, [(0.0, 1.0), (2.0, 3.0)])
+        assert r_t0["tem_fotoresposta"] is True
+        assert r_t0["ciclos"][0]["delta_i_a"] == pytest.approx(9.0e-6, rel=1e-9)
+        assert r_t0["retencao_final_pct"] == pytest.approx(90.0, rel=1e-9)
+
+        # 4) Janelas sobrepostas são mescladas com aviso
+        r_ov = IT_C.analisar_fotoresposta_it(t_min, i_ok, [(1.0, 2.0), (1.5, 3.0)])
+        assert r_ov["janelas_sobrepostas_mescladas"] is True
+        assert r_ov["n_ciclos"] == 1
+        assert len(r_ov["avisos"]) >= 1
+
 
 class TestComparacaoMultiCurvaFotoresposta:
     def test_tabela_comparativa_e_plotagem_com_controle_series(self, monkeypatch):
@@ -378,7 +450,13 @@ class TestModosAlternanciaEContratosIT:
         monkeypatch.setattr(A_IT, "linha_metricas", lambda *a, **kw: None)
         monkeypatch.setattr(A_IT, "botao_download_figura", lambda *a, **kw: None)
         monkeypatch.setattr(A_IT, "botao_download_csv", lambda *a, **kw: None)
-        monkeypatch.setattr(A_IT, "render_botao_exportacao_zip", lambda *a, **kw: None)
+        zip_capturado: Dict[str, Any] = {}
+
+        def _cap_zip(estado_arg, cfg_arg, construtor_fn, **kw):
+            zip_capturado["assinatura"] = kw.get("assinatura")
+            zip_capturado["bytes"] = construtor_fn()
+
+        monkeypatch.setattr(A_IT, "render_botao_exportacao_zip", _cap_zip)
         monkeypatch.setattr(A_IT, "seletor_preset_ui", lambda cfg, *a, **kw: cfg)
 
         arqs_fake = [
@@ -401,13 +479,23 @@ class TestModosAlternanciaEContratosIT:
             # Sem mistura com métricas exclusivas de gás do Modo 1
             assert not any(k in met for k in ("t90", "t_rec90", "recuperacao", "sensibilidade"))
             assert kw["meta"]["modo"] == A_IT._MODO_FOTORESPOSTA_IT
+        assert zip_capturado["bytes"][:2] == b"PK"
         assert f"{A_IT._KEY_SERIES_IT_FOTO}_presets_series" in store
+        assert plt.get_fignums() == []
+
+        # Troca de unidade de tempo no Eixo X (Minutos -> Segundos) reseta slider de (0..5.9 min) para (0..354 s)
+        store["it_foto_t_out"] = "Segundos (s)"
+        A_IT._render_corpo(_cfg_plot(), coletor)
+        sl_apos = store["it_slider_corte_fotoresposta"]
+        assert sl_apos[1] == pytest.approx(354.0, rel=1e-6)
         assert plt.get_fignums() == []
 
     def test_invariantes_ast_camada1_batch_spec_sem_rerun_sidebar_e_painel_unico(self):
         # 1. Novas funções em core/it_core.py sem st.*
         for fn_nome in (
-            "_converter_corrente_foto_para_eixo_y",
+            "converter_corrente_foto_para_eixo_y",
+            "_normalizar_janelas_luz_it",
+            "_estimar_ruido_linha_base_a",
             "analisar_fotoresposta_it",
             "montar_tabela_comparativa_fotoresposta",
             "plotar_comparacao_fotoresposta_it",
