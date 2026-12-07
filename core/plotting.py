@@ -448,6 +448,7 @@ def botao_download_csv(
 # ==============================================================================
 CHAVE_GALERIA_PAINEL = "suite_painel_figuras"
 MAX_FIGURAS_PAINEL = 16
+THUMB_LARGURA_MAX_PAINEL = 200
 _CHAVE_CONTADOR_PAINEL = "_suite_painel_seq"
 
 
@@ -531,6 +532,36 @@ def figura_para_png_painel(fig: Figure, *, dpi: int = 300) -> Tuple[bytes, int, 
     return png_bytes, largura, altura
 
 
+def _gerar_thumbnail_png(
+    png_bytes: bytes,
+    largura_max: int = THUMB_LARGURA_MAX_PAINEL,
+) -> bytes:
+    """Gera miniatura PNG leve (RGB, fundo branco) mantendo a proporção para exibição na lista."""
+    try:
+        from PIL import Image  # noqa: PLC0415
+
+        lim_w = max(32, int(largura_max))
+        with Image.open(io.BytesIO(png_bytes)) as img:
+            img.load()
+            if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                rgba = img.convert("RGBA")
+                fundo = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                comp = Image.alpha_composite(fundo, rgba).convert("RGB")
+            else:
+                comp = img.convert("RGB")
+
+            if comp.width > lim_w:
+                nova_h = max(1, int(round(comp.height * (lim_w / float(comp.width)))))
+                filtro = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.LANCZOS)
+                comp = comp.resize((lim_w, nova_h), filtro)
+
+            buf = io.BytesIO()
+            comp.save(buf, format="PNG", optimize=True)
+            return buf.getvalue()
+    except Exception:
+        return png_bytes
+
+
 def listar_figuras_painel(
     estado: Optional[MutableMapping[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
@@ -556,6 +587,8 @@ def adicionar_figura_painel(
     else:
         png_bytes, largura_px, altura_px = figura_para_png_painel(fig_ou_bytes, dpi=dpi)
 
+    thumb_bytes = _gerar_thumbnail_png(png_bytes, largura_max=THUMB_LARGURA_MAX_PAINEL)
+
     alvo = _estado_painel(estado)
     seq = int(alvo.get(_CHAVE_CONTADOR_PAINEL, 0)) + 1
     alvo[_CHAVE_CONTADOR_PAINEL] = seq
@@ -565,6 +598,7 @@ def adicionar_figura_painel(
         "id": f"fig_{seq:03d}",
         "titulo": titulo_limpo,
         "png_bytes": png_bytes,
+        "thumb_bytes": thumb_bytes,
         "largura_px": int(largura_px),
         "altura_px": int(altura_px),
     }

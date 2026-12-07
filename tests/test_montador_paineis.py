@@ -299,3 +299,66 @@ class TestContratoMontador:
                 and node.value.id == "st"
                 and node.attr == "sidebar"
             )
+
+    def test_adicionar_figura_painel_gera_thumbnail_reduzido_e_preserva_png_original(self):
+        estado: Dict[str, Any] = {}
+        fig = _criar_figura_exemplo("AltaRes")
+        try:
+            item_fig = CP.adicionar_figura_painel(fig, titulo="AltaRes", dpi=300, estado=estado)
+            assert item_fig["png_bytes"].startswith(b"\x89PNG")
+            assert item_fig["thumb_bytes"].startswith(b"\x89PNG")
+            assert item_fig["largura_px"] > CP.THUMB_LARGURA_MAX_PAINEL
+            with Image.open(io.BytesIO(item_fig["thumb_bytes"])) as th:
+                w_th, h_th = th.size
+            assert 0 < w_th <= CP.THUMB_LARGURA_MAX_PAINEL
+            assert h_th > 0
+            assert len(item_fig["thumb_bytes"]) < len(item_fig["png_bytes"])
+        finally:
+            plt.close(fig)
+
+        # Imagem larga (800x400) -> miniatura mantém proporção ~2:1 dentro do limite
+        img_larga = _criar_imagem_bytes(800, 400, fmt="PNG", modo="RGBA")
+        item_img = CP.adicionar_figura_painel(img_larga, titulo="Larga", estado=estado)
+        assert (item_img["largura_px"], item_img["altura_px"]) == (800, 400)
+        with Image.open(io.BytesIO(item_img["thumb_bytes"])) as th2:
+            assert th2.size == (CP.THUMB_LARGURA_MAX_PAINEL, 100)
+        assert plt.get_fignums() == []
+
+    def test_decodificar_galeria_cacheada_evita_redecodificacao_repetida(self, monkeypatch):
+        chamadas = []
+        fn_orig = mp.carregar_imagem_para_array
+
+        def _spy_decod(origem):
+            chamadas.append(len(origem))
+            return fn_orig(origem)
+
+        mp._decodificar_png_cacheado.clear()
+        try:
+            monkeypatch.setattr(mp, "carregar_imagem_para_array", _spy_decod)
+            img1 = _criar_imagem_bytes(160, 120, fmt="PNG", modo="RGB")
+            img2 = _criar_imagem_bytes(120, 90, fmt="PNG", modo="RGBA")
+            itens = [
+                {"id": "fig_001", "png_bytes": img1},
+                {"id": "fig_002", "png_bytes": img2},
+            ]
+
+            arrays_1 = mp._decodificar_galeria_cacheada(itens)
+            assert len(arrays_1) == 2
+            assert arrays_1[0].dtype == np.uint8 and arrays_1[0].shape == (120, 160, 3)
+            assert arrays_1[1].dtype == np.uint8 and arrays_1[1].shape == (90, 120, 3)
+            assert len(chamadas) == 2
+
+            # Segunda chamada com os mesmos bytes (mesmo reordenados) usa cache sem re-decodificar
+            arrays_2 = mp._decodificar_galeria_cacheada([itens[1], itens[0]])
+            assert len(arrays_2) == 2
+            assert len(chamadas) == 2
+
+            fig_painel = mp.compor_painel_subfiguras(arrays_2, _cfg_base(), layout="1x2")
+            try:
+                assert len(fig_painel.axes) == 2
+            finally:
+                plt.close(fig_painel)
+        finally:
+            mp._decodificar_png_cacheado.clear()
+
+        assert plt.get_fignums() == []

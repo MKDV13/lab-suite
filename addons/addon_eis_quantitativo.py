@@ -65,6 +65,7 @@ from core.ui import (
     msg_sem_dados,
     painel_entrada,
     render_controle_series,
+    seletor_abas_lazy,
     sessao_resultados,
 )
 
@@ -962,12 +963,19 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 use_container_width=True,
             )
 
-    # Visualizações em abas dedicadas
-    tab_nyq, tab_bode, tab_res = st.tabs(
-        ["📈 Nyquist por Amostra", "📉 Bode Comparativo", "🧪 Resíduos KK & Ajuste"]
+    # Visualizações em sub-abas lazy dedicadas
+    _SUBABAS_EISQ = (
+        "📈 Nyquist por Amostra",
+        "📉 Bode Comparativo",
+        "🧪 Resíduos KK & Ajuste",
+    )
+    subaba_eisq = seletor_abas_lazy(
+        _SUBABAS_EISQ,
+        key=chave(_KEY, "subaba_vis"),
+        label="Visualização EIS Quantitativo",
     )
 
-    with tab_nyq:
+    if subaba_eisq == _SUBABAS_EISQ[0]:
         figs_nyq = gerar_figuras_nyquist_por_amostra(
             analises_ord,
             cfg_efetivo,
@@ -988,7 +996,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             )
             plt.close(fig_nyq)
 
-    with tab_bode:
+    elif subaba_eisq == _SUBABAS_EISQ[1]:
         sel_bode = st.multiselect(
             "Selecionar amostras/condições para comparar no Bode",
             options=chaves_ord,
@@ -1011,7 +1019,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             botao_download_figura(fig_bode, "Bode_Comparativo_EIS", cfg_efetivo, chave(_KEY, "bode_fig"))
             plt.close(fig_bode)
 
-    with tab_res:
+    else:
         idx_res = st.selectbox(
             "Selecionar espectro para diagnóstico de resíduos",
             options=list(range(len(analises_ord))),

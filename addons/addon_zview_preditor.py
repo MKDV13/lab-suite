@@ -1805,36 +1805,35 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         legenda_origin(ax_r, cfg_plot, loc="best", fontsize=max(8, cfg_plot["font_legend"] - 1))
         aplicar_estilo_origin(ax_r, cfg_plot, log_x=True)
 
-    fig_ver_dl: plt.Figure
+    fig_ver_dl: Optional[plt.Figure] = None
     if layout_v4.startswith("Separados"):
         fig_nyq_v4, ax_vn_s = plt.subplots(figsize=(cfg_plot["fig_w"], cfg_plot["fig_h"]), dpi=150)
-        _popular_nyquist(ax_vn_s)
-
         fig_bode_v4, ax_vb_s = plt.subplots(figsize=(cfg_plot["fig_w"], cfg_plot["fig_h"]), dpi=150)
-        ax_vb2_s = _popular_bode(ax_vb_s)
-        _aplicar_escala_v4(ax_vn_s, ax_vb_s, ax_vb2_s)
-        fig_nyq_v4.tight_layout()
-        fig_bode_v4.tight_layout()
-
         fig_res_v4, ax_vr_s = plt.subplots(figsize=(cfg_plot["fig_w"], cfg_plot["fig_h"]), dpi=150)
-        _popular_residuos(ax_vr_s)
-        fig_res_v4.tight_layout()
+        try:
+            _popular_nyquist(ax_vn_s)
+            ax_vb2_s = _popular_bode(ax_vb_s)
+            _aplicar_escala_v4(ax_vn_s, ax_vb_s, ax_vb2_s)
+            fig_nyq_v4.tight_layout()
+            fig_bode_v4.tight_layout()
 
-        c_s1, c_s2 = st.columns(2)
-        with c_s1:
-            st.pyplot(fig_nyq_v4)
-            botao_download_figura(fig_nyq_v4, f"Nyquist_Fit_ZView_{nome_alvo_zv}", cfg_plot, "zv_nyq_s")
-        with c_s2:
-            st.pyplot(fig_bode_v4)
-            botao_download_figura(fig_bode_v4, f"Bode_Fit_ZView_{nome_alvo_zv}", cfg_plot, "zv_bode_s")
+            _popular_residuos(ax_vr_s)
+            fig_res_v4.tight_layout()
 
-        st.pyplot(fig_res_v4)
-        botao_download_figura(fig_res_v4, f"Residuos_Fit_ZView_{nome_alvo_zv}", cfg_plot, "zv_res_s")
+            c_s1, c_s2 = st.columns(2)
+            with c_s1:
+                st.pyplot(fig_nyq_v4)
+                botao_download_figura(fig_nyq_v4, f"Nyquist_Fit_ZView_{nome_alvo_zv}", cfg_plot, "zv_nyq_s")
+            with c_s2:
+                st.pyplot(fig_bode_v4)
+                botao_download_figura(fig_bode_v4, f"Bode_Fit_ZView_{nome_alvo_zv}", cfg_plot, "zv_bode_s")
 
-        fig_ver_dl = fig_bode_v4
-        plt.close(fig_nyq_v4)
-        plt.close(fig_bode_v4)
-        plt.close(fig_res_v4)
+            st.pyplot(fig_res_v4)
+            botao_download_figura(fig_res_v4, f"Residuos_Fit_ZView_{nome_alvo_zv}", cfg_plot, "zv_res_s")
+        finally:
+            plt.close(fig_nyq_v4)
+            plt.close(fig_bode_v4)
+            plt.close(fig_res_v4)
     else:
         fig_ver, (ax_vn, ax_vb, ax_vr) = plt.subplots(1, 3, figsize=(15.5, 4.6), dpi=140)
         _popular_nyquist(ax_vn)
@@ -1845,21 +1844,33 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         st.pyplot(fig_ver)
         fig_ver_dl = fig_ver
 
-    col_dl1, col_dl2 = st.columns(2)
-    with col_dl1:
-        botao_download_figura(fig_ver_dl, f"Conferencia_Fit_ZView_{nome_alvo_zv}", cfg_plot, "zv_ver")
-    with col_dl2:
-        df_fit_csv = pd.DataFrame(
-            {
-                "Freq_Hz": f_fit,
-                "Z_real_exp_Ohm": df_fit["Z_real"].values,
-                "Z_imag_exp_Ohm": df_fit["Z_imag"].values,
-                "Z_real_fit_Ohm": modelo_ativo.z_calc_real,
-                "Z_imag_fit_Ohm": modelo_ativo.z_calc_imag,
-                "Residuo_Re_pct": res_re_pct,
-                "Residuo_Im_pct": res_im_pct,
-            }
-        )
+    df_fit_csv = pd.DataFrame(
+        {
+            "Freq_Hz": f_fit,
+            "Z_real_exp_Ohm": df_fit["Z_real"].values,
+            "Z_imag_exp_Ohm": df_fit["Z_imag"].values,
+            "Z_real_fit_Ohm": modelo_ativo.z_calc_real,
+            "Z_imag_fit_Ohm": modelo_ativo.z_calc_imag,
+            "Residuo_Re_pct": res_re_pct,
+            "Residuo_Im_pct": res_im_pct,
+        }
+    )
+    if fig_ver_dl is not None:
+        try:
+            col_dl1, col_dl2 = st.columns(2)
+            with col_dl1:
+                botao_download_figura(fig_ver_dl, f"Conferencia_Fit_ZView_{nome_alvo_zv}", cfg_plot, "zv_ver")
+            with col_dl2:
+                botao_download_csv(
+                    df_fit_csv,
+                    f"Curvas_CNLS_{nome_alvo_zv}",
+                    cfg_plot,
+                    "zv_curves",
+                    label="📊 Baixar Curva Experimental + Ajustada (.CSV)",
+                )
+        finally:
+            plt.close(fig_ver_dl)
+    else:
         botao_download_csv(
             df_fit_csv,
             f"Curvas_CNLS_{nome_alvo_zv}",
@@ -1867,8 +1878,6 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             "zv_curves",
             label="📊 Baixar Curva Experimental + Ajustada (.CSV)",
         )
-    if layout_v4.startswith("Lado a lado"):
-        plt.close(fig_ver)
 
 
 def render(cfg_plot: dict) -> None:

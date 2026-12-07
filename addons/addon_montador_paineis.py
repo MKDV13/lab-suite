@@ -10,6 +10,7 @@ preservando proporção original, fundo branco explícito e exportação vetoria
 
 from __future__ import annotations
 
+import hashlib
 import io
 from collections import OrderedDict
 from pathlib import Path
@@ -366,6 +367,23 @@ def compor_painel_subfiguras(
 # ==============================================================================
 # CAMADA 2: INTERFACE STREAMLIT (DENTRO DO @st.fragment DO app.py)
 # ==============================================================================
+@st.cache_data(show_spinner=False, max_entries=32)
+def _decodificar_png_cacheado(digest_sha1: str, _png_bytes: bytes) -> np.ndarray:
+    """Decodifica bytes PNG/JPG em array RGB uint8 com cache indexado pelo SHA-1 dos bytes."""
+    del digest_sha1
+    return carregar_imagem_para_array(_png_bytes)
+
+
+def _decodificar_galeria_cacheada(itens: Sequence[Mapping[str, Any]]) -> List[np.ndarray]:
+    """Decodifica as imagens da galeria usando cache por hash SHA-1 dos bytes originais."""
+    arrays: List[np.ndarray] = []
+    for item in itens:
+        raw = bytes(item["png_bytes"])
+        digest = hashlib.sha1(raw).hexdigest()
+        arrays.append(_decodificar_png_cacheado(digest, raw))
+    return arrays
+
+
 def _ao_renomear_item(item_id: str, key_widget: str) -> None:
     novo = str(st.session_state.get(key_widget, "") or "").strip()
     if novo:
@@ -611,7 +629,7 @@ def _render_corpo(cfg_plot: dict) -> None:
             item_id = str(item["id"])
             rot_prev = gerar_rotulo_subfigura(idx, estilo_sel) if idx < capacidade else "fora da grade"
             col_img, col_tit, col_dim, col_up, col_dn, col_rm = st.columns([0.9, 2.5, 1.0, 0.5, 0.5, 0.5])
-            col_img.image(item["png_bytes"], width=92)
+            col_img.image(item.get("thumb_bytes") or item["png_bytes"], width=92)
             key_tit = estado.key("tit", item_id)
             if key_tit not in st.session_state:
                 st.session_state[key_tit] = item["titulo"]
@@ -665,8 +683,9 @@ def _render_corpo(cfg_plot: dict) -> None:
 
     # 4. Prévia e Exportação
     st.markdown("### 🖼️ Prévia do Painel Composto")
+    arrays_painel = _decodificar_galeria_cacheada(galeria[:capacidade])
     fig_painel = compor_painel_subfiguras(
-        galeria,
+        arrays_painel,
         cfg_plot,
         layout=layout_sel,
         n_linhas=n_lin_custom,

@@ -20,6 +20,7 @@ Convenção de chaves de widget: `f"{key_prefix}_<função>"` (ex.: `tpl_uploade
 Use um key_prefix exclusivo por add-on para evitar colisão de estado entre abas.
 """
 
+import inspect
 import math
 import re
 import zlib
@@ -1090,3 +1091,80 @@ def render_controle_series(
         )
 
     return resolver_config_series(ordem, st_state[k_rotulos], st_state[k_cores], paleta)
+
+
+def _aceita_parametro(fn: Callable[..., Any], nome: str) -> bool:
+    """Verifica se `fn` aceita um argumento nomeado `nome` ou `**kwargs`."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return nome in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def seletor_abas_lazy(
+    opcoes: Sequence[str],
+    key: str,
+    *,
+    label: str = "Seção",
+    format_func: Optional[Callable[[str], str]] = None,
+    estado: Optional[MutableMapping[str, Any]] = None,
+    wrap: bool = True,
+) -> str:
+    """
+    Renderiza um seletor horizontal compacto (`st.segmented_control` com fallback
+    para `st.radio(..., horizontal=True)`) garantindo retorno válido para execução
+    *lazy* apenas da sub-aba ativa.
+    """
+    lista = [str(op) for op in opcoes]
+    if not lista:
+        raise ValueError("`opcoes` não pode ser vazio em `seletor_abas_lazy`.")
+
+    alvo = st.session_state if estado is None else estado
+    chave_ultima = f"__{key}_ultima"
+
+    atual = alvo.get(key)
+    ultima = alvo.get(chave_ultima)
+    if atual not in lista:
+        if atual is None and ultima in lista:
+            alvo[key] = ultima
+        else:
+            alvo[key] = lista[0]
+    padrao = str(alvo[key])
+    alvo[chave_ultima] = padrao
+
+    em_ss_real = (alvo is st.session_state) and (key in st.session_state)
+
+    seg_fn = getattr(st, "segmented_control", None)
+    if callable(seg_fn):
+        kwargs: Dict[str, Any] = {"key": key}
+        if _aceita_parametro(seg_fn, "selection_mode"):
+            kwargs["selection_mode"] = "single"
+        if _aceita_parametro(seg_fn, "required"):
+            kwargs["required"] = True
+        if _aceita_parametro(seg_fn, "label_visibility"):
+            kwargs["label_visibility"] = "collapsed"
+        if _aceita_parametro(seg_fn, "wrap"):
+            kwargs["wrap"] = wrap
+        if format_func is not None and _aceita_parametro(seg_fn, "format_func"):
+            kwargs["format_func"] = format_func
+        if not em_ss_real and _aceita_parametro(seg_fn, "default"):
+            kwargs["default"] = padrao
+        escolha = seg_fn(label, lista, **kwargs)
+    else:
+        kwargs_radio: Dict[str, Any] = {
+            "horizontal": True,
+            "key": key,
+            "label_visibility": "collapsed",
+        }
+        if format_func is not None and _aceita_parametro(st.radio, "format_func"):
+            kwargs_radio["format_func"] = format_func
+        if not em_ss_real and _aceita_parametro(st.radio, "index"):
+            kwargs_radio["index"] = lista.index(padrao)
+        escolha = st.radio(label, lista, **kwargs_radio)
+
+    if escolha in lista:
+        escolha_str = str(escolha)
+        alvo[chave_ultima] = escolha_str
+        return escolha_str
+    return padrao

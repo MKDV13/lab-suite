@@ -62,11 +62,10 @@ def _publicar_para_aba4(mapa_ref: Dict[str, pd.DataFrame]) -> None:
     """
     Publica em st.session_state o conjunto de espectros desta aba para o Preditor ZView (Add-on 04).
 
-    Como cada aba roda em seu próprio fragmento, uma alteração aqui NÃO reexecuta a Aba 4.
-    Por isso, quando o conjunto publicado muda de fato (arquivo novo/removido, legenda renomeada,
-    conteúdo diferente), grava uma nova versão e pede UM rerun global, garantindo que a Aba 4
-    leia a lista atualizada. Ajustes puramente visuais (cor, marcador, janela de frequência)
-    não alteram a assinatura e não disparam rerun global.
+    Quando o conjunto publicado muda de fato (arquivo novo/removido, legenda renomeada,
+    conteúdo diferente), atualiza os dados e a versão no `session_state`. Com a navegação
+    *lazy* do `app.py` (e o botão de sincronização na Aba 4), a Aba 4 já lê os espectros
+    atualizados ao ser aberta sem forçar `st.rerun(scope="app")`.
     """
     assin_nova = tuple((k, tuple(df.shape), _digest_df(df)) for k, df in mapa_ref.items())
     assin_ant = st.session_state.get(_CHAVE_ASSINATURA_ABA3)
@@ -76,13 +75,6 @@ def _publicar_para_aba4(mapa_ref: Dict[str, pd.DataFrame]) -> None:
     st.session_state[_CHAVE_MAPA_ABA3] = {k: df.copy() for k, df in mapa_ref.items()}
     st.session_state[_CHAVE_ASSINATURA_ABA3] = assin_nova
     st.session_state[_CHAVE_VERSAO_ABA3] = int(st.session_state.get(_CHAVE_VERSAO_ABA3, 0)) + 1
-
-    # Primeira publicação da sessão (assin_ant is None): a Aba 4 ainda não renderizou, não precisa de rerun.
-    if assin_ant is not None:
-        try:
-            st.rerun(scope="app")
-        except TypeError:  # Streamlit < 1.37 (sem fragmentos): rerun simples
-            st.rerun()
 
 
 # ==============================================================================

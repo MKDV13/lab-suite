@@ -503,3 +503,47 @@ class TestVisualizacaoExportacaoELote:
 
         for fig in list(figs_nyq.values()) + [fig_bode, fig_res]:
             plt.close(fig)
+
+
+def test_publicar_para_aba4_atualiza_session_state_sem_chamar_st_rerun(monkeypatch):
+    import ast
+    from addons import addon_eis_solartron as A03  # noqa: PLC0415
+
+    # Verificação estática AST: módulo não deve chamar st.rerun
+    caminho = RAIZ_PROJETO / "addons" / "addon_eis_solartron.py"
+    arvore = ast.parse(caminho.read_text(encoding="utf-8"), filename=str(caminho))
+    for node in ast.walk(arvore):
+        assert not (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "st"
+            and node.attr == "rerun"
+        ), "addon_eis_solartron.py não deve chamar st.rerun()"
+
+    estado_fake: Dict[str, object] = {}
+    monkeypatch.setattr(A03.st, "session_state", estado_fake)
+    monkeypatch.setattr(
+        A03.st,
+        "rerun",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("st.rerun não deve ser chamado")),
+    )
+
+    df1 = pd.DataFrame({"Freq": [100.0, 10.0], "Z_real": [10.0, 20.0], "minus_Z_imag": [5.0, 8.0]})
+    df2 = pd.DataFrame({"Freq": [100.0, 10.0], "Z_real": [12.0, 24.0], "minus_Z_imag": [6.0, 9.0]})
+
+    A03._publicar_para_aba4({"amostra1.z": df1})
+    assert estado_fake[A03._CHAVE_VERSAO_ABA3] == 1
+    assert list(estado_fake[A03._CHAVE_MAPA_ABA3].keys()) == ["amostra1.z"]
+
+    # Mesmos dados não incrementam versão
+    A03._publicar_para_aba4({"amostra1.z": df1})
+    assert estado_fake[A03._CHAVE_VERSAO_ABA3] == 1
+
+    # Novo espectro e remoção para vazio atualizam versão sem rerun global
+    A03._publicar_para_aba4({"amostra1.z": df1, "amostra2.z": df2})
+    assert estado_fake[A03._CHAVE_VERSAO_ABA3] == 2
+    assert list(estado_fake[A03._CHAVE_MAPA_ABA3].keys()) == ["amostra1.z", "amostra2.z"]
+
+    A03._publicar_para_aba4({})
+    assert estado_fake[A03._CHAVE_VERSAO_ABA3] == 3
+    assert estado_fake[A03._CHAVE_MAPA_ABA3] == {}

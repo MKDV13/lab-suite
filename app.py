@@ -51,6 +51,7 @@ _FRAGMENT = getattr(st, "fragment", None) or getattr(st, "experimental_fragment"
 _PREFIXO_VISIBILIDADE_ADDON = "glb_addon_vis_"
 _CHAVE_ABA_ATIVA = "glb_aba_ativa"
 _CHAVE_ROTULOS_ANTERIORES = "_glb_abas_visiveis_prev"
+_CHAVE_ULTIMA_ABA_VALIDA = "_glb_aba_ativa_ultima"
 _CHAVE_VERSAO_LOCAL = "_glb_versao_local"
 _CHAVE_STATUS_ATUALIZACAO = "_glb_status_atualizacao"
 CHAVE_MODULOS_ATIVOS = "_suite_modulos_ativos"
@@ -119,17 +120,93 @@ def _resolver_aba_ativa(
     if not rotulos_tupla:
         estado.pop(_CHAVE_ABA_ATIVA, None)
         estado.pop(_CHAVE_ROTULOS_ANTERIORES, None)
+        estado.pop(_CHAVE_ULTIMA_ABA_VALIDA, None)
         return None
 
     atual = estado.get(_CHAVE_ABA_ATIVA)
     anterior = estado.get(_CHAVE_ROTULOS_ANTERIORES)
+    ultima = estado.get(_CHAVE_ULTIMA_ABA_VALIDA)
     if atual not in rotulos_tupla:
-        estado[_CHAVE_ABA_ATIVA] = rotulos_tupla[0]
+        if atual is None and ultima in rotulos_tupla:
+            estado[_CHAVE_ABA_ATIVA] = ultima
+        else:
+            estado[_CHAVE_ABA_ATIVA] = rotulos_tupla[0]
     elif anterior != rotulos_tupla:
         estado[_CHAVE_ABA_ATIVA] = atual
 
     estado[_CHAVE_ROTULOS_ANTERIORES] = rotulos_tupla
+    estado[_CHAVE_ULTIMA_ABA_VALIDA] = str(estado[_CHAVE_ABA_ATIVA])
     return str(estado[_CHAVE_ABA_ATIVA])
+
+
+def _aceita_kwarg(fn: Callable[..., Any], nome: str) -> bool:
+    """Verifica se `fn` aceita o parâmetro nomeado `nome` ou `**kwargs`."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return nome in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _selecionar_aba_ativa(
+    rotulos_abas: Sequence[str],
+    estado: Optional[MutableMapping[str, Any]] = None,
+) -> Optional[str]:
+    """Renderiza seletor *lazy* de abas (`st.segmented_control` com fallback para `st.radio`)."""
+    alvo = st.session_state if estado is None else estado
+    aba_padrao = _resolver_aba_ativa(rotulos_abas, alvo)
+    if aba_padrao is None:
+        return None
+
+    opcoes = list(rotulos_abas)
+    em_ss_real = (alvo is st.session_state) and (_CHAVE_ABA_ATIVA in st.session_state)
+
+    seg_fn = getattr(st, "segmented_control", None)
+    if callable(seg_fn):
+        kwargs: Dict[str, Any] = {"key": _CHAVE_ABA_ATIVA}
+        if _aceita_kwarg(seg_fn, "selection_mode"):
+            kwargs["selection_mode"] = "single"
+        if _aceita_kwarg(seg_fn, "required"):
+            kwargs["required"] = True
+        if _aceita_kwarg(seg_fn, "label_visibility"):
+            kwargs["label_visibility"] = "collapsed"
+        if _aceita_kwarg(seg_fn, "wrap"):
+            kwargs["wrap"] = True
+        if not em_ss_real and _aceita_kwarg(seg_fn, "default"):
+            kwargs["default"] = aba_padrao
+        escolha = seg_fn("Navegação de Módulos", opcoes, **kwargs)
+    else:
+        kwargs_radio: Dict[str, Any] = {
+            "horizontal": True,
+            "label_visibility": "collapsed",
+            "key": _CHAVE_ABA_ATIVA,
+        }
+        if not em_ss_real and _aceita_kwarg(st.radio, "index"):
+            kwargs_radio["index"] = opcoes.index(aba_padrao)
+        escolha = st.radio("Navegação de Módulos", opcoes, **kwargs_radio)
+
+    if escolha in opcoes:
+        escolha_str = str(escolha)
+        alvo[_CHAVE_ULTIMA_ABA_VALIDA] = escolha_str
+        return escolha_str
+    return aba_padrao
+
+
+def _executar_aba_ativa(
+    addons_visiveis: Sequence[Dict[str, Any]],
+    rotulos_abas: Sequence[str],
+    aba_ativa: str,
+    cfg_plot: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """Executa exclusivamente o fragmento do add-on correspondente à `aba_ativa`."""
+    if not addons_visiveis:
+        return None
+    info_alvo = next(
+        (info for rotulo, info in zip(rotulos_abas, addons_visiveis) if rotulo == aba_ativa),
+        addons_visiveis[0],
+    )
+    _criar_fragmento_aba(info_alvo)(cfg_plot)
+    return info_alvo
 
 
 def _suporta_tabs_com_estado(tabs_fn: Callable[..., Any] = st.tabs) -> bool:
@@ -1006,12 +1083,10 @@ def main() -> None:
         return
 
     rotulos_abas = _rotulos_abas_unicos(addons_visiveis)
-    abas_ui = _criar_abas_addons(rotulos_abas, st.session_state)
-
-    for aba_container, info_addon in zip(abas_ui, addons_visiveis):
-        with aba_container:
-            # Cada aba roda em seu próprio fragmento: interações internas não reexecutam as outras abas.
-            _criar_fragmento_aba(info_addon)(cfg_plot)
+    aba_ativa = _selecionar_aba_ativa(rotulos_abas, st.session_state)
+    if aba_ativa is not None:
+        st.divider()
+        _executar_aba_ativa(addons_visiveis, rotulos_abas, aba_ativa, cfg_plot)
 
 
 if __name__ == "__main__":

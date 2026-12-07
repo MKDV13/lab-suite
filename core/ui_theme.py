@@ -583,6 +583,25 @@ footer,
     border-bottom: 2px solid var(--ls-accent) !important;
 }}
 
+/* Seletor lazy de abas e sub-abas (segmented_control) */
+[data-testid="stButtonGroup"] button[kind="segmented_control"] {{
+    background-color: var(--ls-surface) !important;
+    color: var(--ls-muted) !important;
+    border-color: var(--ls-border-strong) !important;
+}}
+
+[data-testid="stButtonGroup"] button[kind="segmented_control"]:hover {{
+    border-color: var(--ls-accent) !important;
+    color: var(--ls-accent-text) !important;
+}}
+
+[data-testid="stButtonGroup"] button[kind="segmented_controlActive"] {{
+    background-color: var(--ls-accent-soft) !important;
+    color: var(--ls-accent-text) !important;
+    border-color: var(--ls-accent) !important;
+    font-weight: 600;
+}}
+
 [data-testid="stAlert"] {{
     border-radius: 10px !important;
 }}
