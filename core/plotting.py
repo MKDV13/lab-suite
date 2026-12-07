@@ -44,13 +44,25 @@ def normalizar_modo_legenda(valor: Any) -> str:
     return "interna"
 
 
+def _para_float_seguro(val: Any) -> Optional[float]:
+    """Converte valor numérico para float finito, rejeitando None, booleanos e inválidos."""
+    if val is None or isinstance(val, (bool, np.bool_)):
+        return None
+    try:
+        fval = float(val)
+    except (TypeError, ValueError):
+        return None
+    return fval if math.isfinite(fval) else None
+
+
 def fmt_num(val: Optional[float], casas: int = 2, usar_virgula: bool = True) -> str:
     """Formata um número em ponto flutuante respeitando vírgula (ABNT) ou ponto decimal."""
-    if val is None or not np.isfinite(val):
+    fval = _para_float_seguro(val)
+    if fval is None:
         return "—"
-    if abs(val) < 10 ** (-(casas + 4)):
-        val = 0.0
-    s = f"{val:.{casas}f}"
+    if abs(fval) < 10 ** (-(casas + 4)):
+        fval = 0.0
+    s = f"{fval:.{casas}f}"
     return s.replace(".", ",") if usar_virgula else s
 
 
@@ -61,33 +73,66 @@ def fmt_cientifico(
     usar_virgula: bool = True,
 ) -> str:
     """Formata número em notação científica compatível com LaTeX/Matplotlib (ex: 1,12 × 10⁻⁵)."""
-    if val is None or not np.isfinite(val):
+    fval = _para_float_seguro(val)
+    if fval is None:
         return "—"
-    if val == 0.0:
+    if fval == 0.0:
         return fmt_num(0.0, casas, usar_virgula)
-    exp = exp_fixo if exp_fixo is not None else int(np.floor(np.log10(abs(val))))
-    mantissa = val / (10.0 ** exp)
-    m_str = fmt_num(mantissa, casas, usar_virgula)
+    exp = int(exp_fixo) if exp_fixo is not None else int(math.floor(math.log10(abs(fval))))
+    try:
+        denom = 10.0 ** exp
+        if denom == 0.0 or not math.isfinite(denom):
+            raise OverflowError
+        mantissa = fval / denom
+        if not math.isfinite(mantissa):
+            raise OverflowError
+        m_str = fmt_num(mantissa, casas, usar_virgula)
+    except (OverflowError, ZeroDivisionError):
+        exp_auto = int(math.floor(math.log10(abs(fval))))
+        s_sci = f"{fval:.{max(0, int(casas))}e}"
+        m_parte, _, e_parte = s_sci.partition("e")
+        if exp_fixo is None:
+            exp = int(e_parte) if e_parte else exp_auto
+            m_str = m_parte.replace(".", ",") if usar_virgula else m_parte
+        else:
+            delta = exp_auto - exp
+            try:
+                mantissa_fb = float(m_parte) * (10.0 ** delta)
+                if not math.isfinite(mantissa_fb):
+                    return "—"
+                m_str = fmt_num(mantissa_fb, casas, usar_virgula)
+            except (OverflowError, ValueError):
+                return "—"
     return f"{m_str} × 10$^{{{exp}}}$"
 
 
 def fmt_eng_zview(val: Optional[float]) -> str:
     """Formata número em notação científica enxuta pronta para colar no ZView 2.9c (sempre ponto)."""
-    if val is None or not np.isfinite(val):
+    fval = _para_float_seguro(val)
+    if fval is None or fval == 0.0:
         return "0"
-    if val == 0.0:
-        return "0"
-    if 0.01 <= abs(val) < 10000.0:
-        return f"{val:.5g}"
-    return f"{val:.4e}"
+    if 0.01 <= abs(fval) < 10000.0:
+        return f"{fval:.5g}"
+    return f"{fval:.4e}"
 
 
-def _formatador_linear_origin(usar_virgula: bool):
-    """Evita artefatos como '-0' ou '1e-16' nos ticks lineares e aplica separador decimal."""
+def _formatador_linear_origin(usar_virgula: bool, axis: Optional[Any] = None):
+    """Evita artefatos numéricos ('-0' ou ruído ~1e-12 do alcance do eixo) aplicando separador decimal."""
     def _fmt(x, pos):
-        if abs(x) < 1e-12:
-            x = 0.0
-        s = f"{x:g}"
+        fx = _para_float_seguro(x)
+        if fx is None:
+            return ""
+        if axis is not None:
+            try:
+                vmin, vmax = axis.get_view_interval()
+                span = max(abs(float(vmax) - float(vmin)), abs(float(vmin)), abs(float(vmax)))
+                if math.isfinite(span) and span > 0.0 and abs(fx) <= 1e-12 * span:
+                    fx = 0.0
+            except Exception:
+                pass
+        if fx == 0.0:
+            fx = 0.0
+        s = f"{fx:g}"
         if s == "-0":
             s = "0"
         return s.replace(".", ",") if usar_virgula else s
@@ -104,8 +149,12 @@ def aplicar_estilo_origin(
     right_spine: bool = True,
 ) -> None:
     """Aplica o padrão visual clássico do OriginPro em um eixo Matplotlib."""
-    plt.rcParams["font.family"] = cfg.get("font_family", "sans-serif")
-    plt.rcParams["mathtext.fontset"] = "dejavusans" if cfg.get("font_family") == "sans-serif" else "stix"
+    font_family = str(cfg.get("font_family", "sans-serif") or "sans-serif")
+    plt.rcParams["font.family"] = font_family
+    plt.rcParams["mathtext.fontset"] = "dejavusans" if font_family == "sans-serif" else "stix"
+    ax.xaxis.label.set_fontfamily(font_family)
+    ax.yaxis.label.set_fontfamily(font_family)
+    ax.title.set_fontfamily(font_family)
 
     spine_lw = float(cfg.get("spine_lw", 1.1))
     tick_dir = cfg.get("tick_dir", "in")
@@ -147,9 +196,9 @@ def aplicar_estilo_origin(
         ax.grid(False)
 
     if not log_x:
-        ax.xaxis.set_major_formatter(_formatador_linear_origin(usar_virgula))
+        ax.xaxis.set_major_formatter(_formatador_linear_origin(usar_virgula, ax.xaxis))
     if not log_y:
-        ax.yaxis.set_major_formatter(_formatador_linear_origin(usar_virgula))
+        ax.yaxis.set_major_formatter(_formatador_linear_origin(usar_virgula, ax.yaxis))
 
 
 def formatar_eixo_freq_bode(

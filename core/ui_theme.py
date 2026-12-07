@@ -14,6 +14,8 @@ import io
 import json
 import math
 import os
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -37,6 +39,7 @@ ROTULOS_TEMAS: Dict[str, str] = {
 RAIZ_PROJETO = Path(__file__).resolve().parents[1]
 PREFS_PATH_PADRAO = RAIZ_PROJETO / ".lab_suite_prefs.json"
 ICONE_PADRAO = RAIZ_PROJETO / "assets" / "icons" / "lab_suite.ico"
+_PREFS_WRITE_LOCK = threading.Lock()
 
 FONT_FAMILIES_VALIDAS = ("sans-serif", "serif", "monospace")
 TICK_DIRS_VALIDOS = ("in", "out", "inout")
@@ -248,28 +251,40 @@ def carregar_preferencias(caminho: Optional[Path] = None) -> Dict[str, Any]:
 
 
 def salvar_preferencias(prefs: Mapping[str, Any], caminho: Optional[Path] = None) -> bool:
-    """Persiste preferências locais em UTF-8 usando gravação atômica temporária."""
+    """Persiste preferências locais em UTF-8 usando arquivo temporário exclusivo e troca atômica."""
     alvo = Path(caminho) if caminho is not None else PREFS_PATH_PADRAO
     limpas = sanitizar_preferencias(prefs)
     conteudo = json.dumps(limpas, ensure_ascii=False, indent=2) + "\n"
-    tmp_path = alvo.with_name(f".{alvo.name}.tmp.{os.getpid()}")
+    tmp_path: Optional[Path] = None
 
-    try:
-        alvo.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path.write_text(conteudo, encoding="utf-8")
-        os.replace(tmp_path, alvo)
-        return True
-    except OSError:
+    with _PREFS_WRITE_LOCK:
         try:
-            if tmp_path.exists():
-                tmp_path.unlink()
-        except OSError:
-            pass
-        try:
-            alvo.write_text(conteudo, encoding="utf-8")
+            alvo.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=str(alvo.parent),
+                prefix=f".{alvo.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp_fh:
+                tmp_path = Path(tmp_fh.name)
+                tmp_fh.write(conteudo)
+                tmp_fh.flush()
+            os.replace(tmp_path, alvo)
             return True
         except OSError:
-            return False
+            if tmp_path is not None:
+                try:
+                    if tmp_path.exists():
+                        tmp_path.unlink()
+                except OSError:
+                    pass
+            try:
+                alvo.write_text(conteudo, encoding="utf-8")
+                return True
+            except OSError:
+                return False
 
 
 def obter_tokens_tema(tema: str) -> Dict[str, str]:

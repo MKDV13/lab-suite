@@ -424,10 +424,15 @@ def seletor_amostra(
     """Selectbox de uma amostra. Retorna None (com mensagem de estado vazio) se a lista estiver vazia."""
     opcoes = [str(n) for n in nomes]
     if not opcoes:
+        st.session_state.pop(key, None)
         msg_sem_dados("Nenhuma amostra disponível para seleção.")
         return None
+    if key in st.session_state and st.session_state[key] not in opcoes:
+        st.session_state.pop(key, None)
     idx = opcoes.index(padrao) if padrao in opcoes else 0
     alvo = container if container is not None else st
+    if key in st.session_state:
+        return alvo.selectbox(rotulo, opcoes, key=key)
     return alvo.selectbox(rotulo, opcoes, index=idx, key=key)
 
 
@@ -441,11 +446,23 @@ def seletor_amostras(
     """Multiselect de amostras (padrão: todas). Retorna [] com aviso se a lista estiver vazia ou nada for marcado."""
     opcoes = [str(n) for n in nomes]
     if not opcoes:
+        st.session_state.pop(key, None)
         msg_sem_dados("Nenhuma amostra disponível para seleção.")
         return []
+    if key in st.session_state:
+        val_ss = st.session_state[key]
+        if isinstance(val_ss, (list, tuple)):
+            filtrada = [str(x) for x in val_ss if str(x) in opcoes]
+            if filtrada != list(val_ss):
+                st.session_state[key] = filtrada
+        else:
+            st.session_state.pop(key, None)
     marcadas_padrao = [p for p in (padrao if padrao is not None else opcoes) if p in opcoes]
     alvo = container if container is not None else st
-    escolhidas = alvo.multiselect(rotulo, opcoes, default=marcadas_padrao, key=key)
+    if key in st.session_state:
+        escolhidas = alvo.multiselect(rotulo, opcoes, key=key)
+    else:
+        escolhidas = alvo.multiselect(rotulo, opcoes, default=marcadas_padrao, key=key)
     if not escolhidas:
         msg_aviso("Selecione pelo menos uma amostra.")
     return list(escolhidas)
@@ -493,15 +510,20 @@ def nova_figura_origin(
         figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.5))),
         dpi=dpi,
     )
-    if log_x:
-        ax.set_xscale("log")
-    if log_y:
-        ax.set_yscale("log")
-    fonte = int(cfg_plot.get("font_labels", 12))
-    ax.set_xlabel(xlabel, fontsize=fonte, labelpad=labelpad)
-    ax.set_ylabel(ylabel, fontsize=fonte, labelpad=labelpad)
-    aplicar_estilo_origin(ax, cfg_plot, log_x=log_x, log_y=log_y)
-    return fig, ax
+    try:
+        if log_x:
+            ax.set_xscale("log")
+        if log_y:
+            ax.set_yscale("log")
+        aplicar_estilo_origin(ax, cfg_plot, log_x=log_x, log_y=log_y)
+        fonte = int(cfg_plot.get("font_labels", 12))
+        font_family = str(cfg_plot.get("font_family", "sans-serif") or "sans-serif")
+        ax.set_xlabel(xlabel, fontsize=fonte, labelpad=labelpad, fontfamily=font_family)
+        ax.set_ylabel(ylabel, fontsize=fonte, labelpad=labelpad, fontfamily=font_family)
+        return fig, ax
+    except Exception:
+        plt.close(fig)
+        raise
 
 
 def _detectar_eixo_twinx(ax: Axes) -> Optional[Axes]:
@@ -811,10 +833,15 @@ def sessao_resultados(
                 _render_corpo(cfg_plot, coletor)
     """
     coletor = ColetorResultados(tecnica, origem, cfg_plot, key_prefix, exibir_painel)
+    falhou = False
     try:
         yield coletor
+    except BaseException:
+        falhou = True
+        raise
     finally:
-        coletor.publicar()
+        if not falhou:
+            coletor.publicar()
 
 
 # ==============================================================================

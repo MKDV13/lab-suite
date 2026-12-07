@@ -54,6 +54,7 @@ _CHAVE_ROTULOS_ANTERIORES = "_glb_abas_visiveis_prev"
 _CHAVE_ULTIMA_ABA_VALIDA = "_glb_aba_ativa_ultima"
 _CHAVE_VERSAO_LOCAL = "_glb_versao_local"
 _CHAVE_STATUS_ATUALIZACAO = "_glb_status_atualizacao"
+_CHAVE_AVISO_PREFS = "_glb_aviso_prefs"
 CHAVE_MODULOS_ATIVOS = "_suite_modulos_ativos"
 
 
@@ -637,10 +638,20 @@ def _ao_trocar_preset_dimensao() -> None:
         _aplicar_preset_dimensao_no_estado(st.session_state, preset_id)
 
 
+def _registrar_status_prefs(ok: bool, alvo: MutableMapping[str, Any]) -> None:
+    if ok:
+        alvo.pop(_CHAVE_AVISO_PREFS, None)
+    else:
+        alvo[_CHAVE_AVISO_PREFS] = (
+            "⚠️ Não foi possível salvar `.lab_suite_prefs.json` no disco; "
+            "as preferências valem apenas para esta sessão."
+        )
+
+
 def _ao_restaurar_padrao_grafico() -> None:
     prefs_atual = ui_theme.carregar_preferencias()
     prefs_resetadas = ui_theme.resetar_plot_prefs(prefs_atual)
-    ui_theme.salvar_preferencias(prefs_resetadas)
+    _registrar_status_prefs(ui_theme.salvar_preferencias(prefs_resetadas), st.session_state)
     _sincronizar_widgets_plot_prefs(
         st.session_state,
         ui_theme.obter_plot_prefs(prefs_resetadas),
@@ -663,10 +674,12 @@ def _ao_trocar_tema(
     )
     if tema_novo != ui_theme.normalizar_tema(prefs_at.get("theme")):
         prefs_at["theme"] = tema_novo
-        if caminho_prefs is None:
+        ok = (
             ui_theme.salvar_preferencias(prefs_at)
-        else:
-            ui_theme.salvar_preferencias(prefs_at, caminho_prefs)
+            if caminho_prefs is None
+            else ui_theme.salvar_preferencias(prefs_at, caminho_prefs)
+        )
+        _registrar_status_prefs(ok, alvo)
 
 
 def _ao_recarregar_addons() -> None:
@@ -739,10 +752,12 @@ def _ao_alternar_community_addon(
     )
     novas_prefs = alternar_community_addon_prefs(prefs_at, filename, ativo)
     if novas_prefs != prefs_at:
-        if caminho_prefs is None:
+        ok = (
             ui_theme.salvar_preferencias(novas_prefs)
-        else:
-            ui_theme.salvar_preferencias(novas_prefs, caminho_prefs)
+            if caminho_prefs is None
+            else ui_theme.salvar_preferencias(novas_prefs, caminho_prefs)
+        )
+        _registrar_status_prefs(ok, alvo)
     if ativo:
         alvo[_chave_visibilidade_addon(stem)] = True
 
@@ -1070,7 +1085,11 @@ def render_sidebar_global(
     }
     prefs_atualizadas, plot_mudou = ui_theme.atualizar_plot_prefs(prefs_atuais, novas_plot_prefs)
     if plot_mudou:
-        ui_theme.salvar_preferencias(prefs_atualizadas)
+        _registrar_status_prefs(ui_theme.salvar_preferencias(prefs_atualizadas), st.session_state)
+
+    aviso_prefs = st.session_state.get(_CHAVE_AVISO_PREFS)
+    if isinstance(aviso_prefs, str) and aviso_prefs.strip():
+        st.sidebar.caption(aviso_prefs)
 
     return {
         "preset_id": preset_id_sel,

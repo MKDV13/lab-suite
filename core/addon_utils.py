@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import io
+import json
 import re
 import traceback
 from dataclasses import dataclass, field
@@ -466,16 +467,22 @@ def ler_tabela_flexivel(
     avisos: List[str] = []
 
     if ext in ("xlsx", "xls"):
-        if importlib.util.find_spec("openpyxl") is None:
+        req_pkg = "openpyxl" if ext == "xlsx" else "xlrd"
+        if importlib.util.find_spec(req_pkg) is None:
             raise ValueError(
                 f"O arquivo '{nome_arquivo}' está em formato Excel (.{ext}), mas a biblioteca opcional "
-                "`openpyxl` não está instalada. Exporte a planilha como `.csv`/`.tsv` ou instale `openpyxl`."
+                f"`{req_pkg}` não está instalada. Exporte a planilha como `.csv`/`.tsv` ou instale `{req_pkg}`."
             )
         try:
-            df_excel = pd.read_excel(io.BytesIO(conteudo_bytes), sheet_name=sheet_name)
+            df_excel = pd.read_excel(io.BytesIO(conteudo_bytes), sheet_name=sheet_name, engine=req_pkg)
         except Exception as exc:  # noqa: BLE001
             raise ValueError(f"Falha ao ler planilha Excel '{nome_arquivo}': {exc}") from exc
-        if df_excel is None or df_excel.empty:
+        if not isinstance(df_excel, pd.DataFrame):
+            raise ValueError(
+                f"A leitura de '{nome_arquivo}' com sheet_name={sheet_name!r} retornou múltiplas abas "
+                f"({type(df_excel).__name__}); selecione uma única aba tabular."
+            )
+        if df_excel.empty:
             raise ValueError(f"A planilha '{nome_arquivo}' não contém dados.")
         df_excel = df_excel.dropna(how="all").reset_index(drop=True)
         df_excel.columns = [str(c).strip() or f"Col_{i + 1}" for i, c in enumerate(df_excel.columns)]
@@ -935,17 +942,18 @@ def aplicar_estilo_figura(
 ) -> Tuple[Figure, Axes]:
     """Atalho único para aplicar estilo OriginPro, rótulos, título opcional e legenda."""
     font_labels = int(cfg_plot.get("font_labels", 12))
+    font_family = str(cfg_plot.get("font_family", "sans-serif") or "sans-serif")
     if log_x:
         ax.set_xscale("log")
     if log_y:
         ax.set_yscale("log")
-    if xlabel:
-        ax.set_xlabel(xlabel, fontsize=font_labels, labelpad=labelpad)
-    if ylabel:
-        ax.set_ylabel(ylabel, fontsize=font_labels, labelpad=labelpad)
     aplicar_estilo_origin(ax, dict(cfg_plot), log_x=log_x, log_y=log_y)
+    if xlabel:
+        ax.set_xlabel(xlabel, fontsize=font_labels, labelpad=labelpad, fontfamily=font_family)
+    if ylabel:
+        ax.set_ylabel(ylabel, fontsize=font_labels, labelpad=labelpad, fontfamily=font_family)
     if titulo and str(titulo).strip():
-        ax.set_title(str(titulo).strip(), fontsize=font_labels, pad=8)
+        ax.set_title(str(titulo).strip(), fontsize=font_labels, pad=8, fontfamily=font_family)
     if legenda_loc:
         legenda_origin(ax, dict(cfg_plot), loc=legenda_loc)
     fig.tight_layout()
@@ -976,6 +984,15 @@ def exportar_resultados_zip(
     )
 
 
+def _assinatura_cfg_plot(cfg_plot: Optional[Mapping[str, Any]]) -> str:
+    """Gera hash determinístico de todas as preferências visuais/exportação em `cfg_plot`."""
+    if not cfg_plot:
+        return "vazio"
+    ordenado = {str(k): cfg_plot[k] for k in sorted(cfg_plot.keys(), key=str)}
+    payload = json.dumps(ordenado, sort_keys=True, ensure_ascii=False, default=repr)
+    return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:16]
+
+
 def render_botao_exportacao_zip(
     estado: EstadoAddon,
     cfg_plot: Mapping[str, Any],
@@ -989,12 +1006,21 @@ def render_botao_exportacao_zip(
 ) -> None:
     """
     Gera e cacheia um pacote `.zip` sob demanda no `st.session_state` (apenas
-    tipos primitivos) e exibe o `st.download_button`, invalidando quando `assinatura` muda.
+    tipos primitivos) e exibe o `st.download_button`, invalidando quando `assinatura`,
+    `nome_arquivo` ou `cfg_plot` mudam.
     """
-    del cfg_plot  # a assinatura deve incluir preferências relevantes de estilo/formato
+    sig_cfg = _assinatura_cfg_plot(cfg_plot)
+    assinatura_efetiva = hashlib.sha1(
+        f"{assinatura}|{nome_arquivo}|{sig_cfg}".encode("utf-8")
+    ).hexdigest()[:16]
     chave_cache = f"cache_{key_sufixo}"
     cache = estado.get(chave_cache)
-    if cache and (not isinstance(cache, tuple) or len(cache) != 3 or cache[0] != assinatura):
+    if cache and (
+        not isinstance(cache, tuple)
+        or len(cache) != 3
+        or cache[0] != assinatura_efetiva
+        or cache[2] != nome_arquivo
+    ):
         estado.pop(chave_cache, None)
         cache = None
 
@@ -1005,7 +1031,7 @@ def render_botao_exportacao_zip(
             fallback=None,
         )
         if zip_bytes is not None:
-            cache = (assinatura, zip_bytes, nome_arquivo)
+            cache = (assinatura_efetiva, zip_bytes, nome_arquivo)
             estado.set(chave_cache, cache)
 
     if cache:

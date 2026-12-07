@@ -677,6 +677,20 @@ class PacoteExportacaoZip:
         if norm not in self._arquivos:
             self._arquivos.append(norm)
 
+    def fechar(self) -> None:
+        """Fecha o arquivo `.zip` em memória de forma segura e idempotente."""
+        if not self._finalizado:
+            try:
+                self._zf.close()
+            finally:
+                self._finalizado = True
+
+    def __enter__(self) -> "PacoteExportacaoZip":
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self.fechar()
+
     def finalizar(self, *, incluir_manifesto: bool = True) -> bytes:
         if self._finalizado:
             return self._buffer.getvalue()
@@ -711,8 +725,7 @@ class PacoteExportacaoZip:
                 }
                 self.adicionar_json("MANIFEST.json", manifesto)
         finally:
-            self._zf.close()
-            self._finalizado = True
+            self.fechar()
         return self._buffer.getvalue()
 
 
@@ -731,15 +744,21 @@ def empacotar_zip_em_memoria(
     Atalho funcional para gerar um arquivo `.zip` em memória (`bytes`) a partir
     de tabelas DataFrame, figuras Matplotlib e arquivos de texto auxiliares.
     """
-    pacote = PacoteExportacaoZip(cfg_plot, preset_id=preset_id, metadados=metadados)
-    for nome_tab, df in (tabelas or {}).items():
-        if df is not None:
-            pacote.adicionar_csv(nome_tab, df)
-    for nome_fig, fig in (figuras or {}).items():
-        if fig is not None:
-            pacote.adicionar_figura(nome_fig, fig, fechar=fechar_figuras)
-    for nome_txt, conteudo in (arquivos_texto or {}).items():
-        pacote.adicionar_texto(nome_txt, conteudo)
-    for av in (avisos or ()):
-        pacote.registrar_aviso(av)
-    return pacote.finalizar(incluir_manifesto=True)
+    figs_abertas = [fig for fig in (figuras or {}).values() if fig is not None]
+    try:
+        with PacoteExportacaoZip(cfg_plot, preset_id=preset_id, metadados=metadados) as pacote:
+            for nome_tab, df in (tabelas or {}).items():
+                if df is not None:
+                    pacote.adicionar_csv(nome_tab, df)
+            for nome_fig, fig in (figuras or {}).items():
+                if fig is not None:
+                    pacote.adicionar_figura(nome_fig, fig, fechar=fechar_figuras)
+            for nome_txt, conteudo in (arquivos_texto or {}).items():
+                pacote.adicionar_texto(nome_txt, conteudo)
+            for av in (avisos or ()):
+                pacote.registrar_aviso(av)
+            return pacote.finalizar(incluir_manifesto=True)
+    finally:
+        if fechar_figuras:
+            for fig in figs_abertas:
+                plt.close(fig)
