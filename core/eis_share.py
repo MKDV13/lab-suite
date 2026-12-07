@@ -66,7 +66,12 @@ def normalizar_item_compartilhado(
     raw: Optional[bytes]
     if conteudo_bytes is not None:
         raw = bytes(conteudo_bytes)
-        sha1 = hashlib.sha1(raw).hexdigest()
+        sha1_raw = hashlib.sha1(raw).hexdigest()
+        if isinstance(df, pd.DataFrame):
+            sha1_df = _digest_df_simples(df)
+            sha1 = hashlib.sha1(f"{sha1_raw}|{sha1_df}".encode("utf-8")).hexdigest()
+        else:
+            sha1 = sha1_raw
     elif isinstance(df, pd.DataFrame):
         raw = None
         sha1 = _digest_df_simples(df)
@@ -452,14 +457,25 @@ def render_seletor_vinculo_eis(
     origem_vinc = st_state.get(k_orig)
     if origem_vinc:
         pacote = obter_espectros_compartilhados(str(origem_vinc), estado=st_state)
-        if pacote is None:
+        sem_bytes_validos = bool(
+            pacote is not None
+            and exigir_bytes
+            and not any(isinstance(it, Mapping) and bool(it.get("conteudo_bytes")) for it in pacote["itens"])
+        )
+        if pacote is None or sem_bytes_validos:
             limpar_vinculo_eis(pref, estado=st_state)
             if callable(on_desvincular):
                 on_desvincular()
-            st.info(
-                "ℹ️ A origem compartilhada foi esvaziada ou não possui curvas ativas; "
-                "o vínculo foi encerrado automaticamente."
-            )
+            if sem_bytes_validos:
+                st.info(
+                    "ℹ️ A origem compartilhada não possui mais payload bruto em bytes exigido por este módulo; "
+                    "o vínculo foi encerrado automaticamente."
+                )
+            else:
+                st.info(
+                    "ℹ️ A origem compartilhada foi esvaziada ou não possui curvas ativas; "
+                    "o vínculo foi encerrado automaticamente."
+                )
             return None, False
 
         def _desvincular_cb() -> None:

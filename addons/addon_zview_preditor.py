@@ -97,15 +97,17 @@ def calc_c_efetiva_brug(r: float, t: float, p: float, rs: float = 0.0) -> Tuple[
       - Hsu-Mansfeld (relaxação volumétrica / contornos de grão): C_hm = T^(1/P) * R^((1-P)/P)
       - Brug (interface bloqueante/faradaica acoplada a Rs): C_brug = T^(1/P) * (Rs^-1 + R^-1)^((P-1)/P)
     """
-    if r <= 0 or t <= 0 or p <= 0:
-        return np.nan, np.nan
-    c_hm = (t ** (1.0 / p)) * (r ** ((1.0 - p) / p))
-    if rs > 1.0:
+    if r <= 0 or t <= 0 or p <= 0 or not (np.isfinite(r) and np.isfinite(t) and np.isfinite(p)):
+        return float("nan"), float("nan")
+    if abs(p - 1.0) < 1e-12:
+        return float(t), float(t)
+    c_hm = float((t ** (1.0 / p)) * (r ** ((1.0 - p) / p)))
+    if rs > 1e-12 and np.isfinite(rs):
         inv_r = (1.0 / rs) + (1.0 / r)
-        c_brug = (t ** (1.0 / p)) * (inv_r ** ((p - 1.0) / p))
+        c_brug = float((t ** (1.0 / p)) * (inv_r ** ((p - 1.0) / p)))
     else:
-        c_brug = c_hm
-    return float(c_hm), float(c_brug)
+        c_brug = float("nan")
+    return c_hm, c_brug
 
 
 @dataclass
@@ -131,31 +133,38 @@ class ResultadoCircuito:
 
 
 # ==============================================================================
-# NÚCLEO MATEMÁTICO CACHEADO (@st.cache_data) — LIN-KK E OTIMIZAÇÃO CNLS
+# NÚCLEO MATEMÁTICO PURO (CAMADA 1) + WRAPPERS CACHEADOS (@st.cache_data)
 # ==============================================================================
-@st.cache_data(show_spinner=False, max_entries=64)
-def calcular_residuo_linkk_cached(
+def _calcular_residuo_linkk_puro(
     f_tup: Tuple[float, ...],
     zr_tup: Tuple[float, ...],
     zi_tup: Tuple[float, ...],
 ) -> float:
     """
-    Teste causal de Kramers-Kronig (Boukamp Lin-KK normalizado via SVD).
-    Cacheado sobre as tuplas numéricas para resposta instantânea na interface.
+    Teste causal de Kramers-Kronig (Boukamp Lin-KK normalizado via SVD) em Camada 1 pura.
     """
     try:
         f = np.asarray(f_tup, dtype=float)
         zr = np.asarray(zr_tup, dtype=float)
         zi = np.asarray(zi_tup, dtype=float)
+        mask = np.isfinite(f) & (f > 0.0) & np.isfinite(zr) & np.isfinite(zi)
+        f, zr, zi = f[mask], zr[mask], zi[mask]
+        n_unicas = int(len(np.unique(f)))
+        if len(f) < 4 or n_unicas < 4:
+            return np.nan
+
+        z_max = float(np.max(np.hypot(zr, zi)))
+        if not np.isfinite(z_max) or z_max <= 1e-15:
+            return np.nan
 
         w = 2.0 * np.pi * f
-        z_scale = max(1.0, float(np.max(np.hypot(zr, zi))))
-        zr_n = zr / z_scale
-        zi_n = zi / z_scale
+        zr_n = zr / z_max
+        zi_n = zi / z_max
         z_mod_n = np.maximum(np.hypot(zr_n, zi_n), 1e-4)
 
         w_min, w_max = float(np.min(w)), float(np.max(w))
-        n_taus = min(max(12, int(len(f) * 0.55)), 34)
+        max_taus_estavel = max(2, n_unicas - 1)
+        n_taus = min(max(2, int(len(f) * 0.55)), max_taus_estavel, 34)
         taus = np.logspace(np.log10(0.2 / w_max), np.log10(5.0 / w_min), n_taus)
 
         n = len(w)
@@ -180,15 +189,37 @@ def calcular_residuo_linkk_cached(
         return np.nan
 
 
+@st.cache_data(show_spinner=False, max_entries=64)
+def calcular_residuo_linkk_cached(
+    f_tup: Tuple[float, ...],
+    zr_tup: Tuple[float, ...],
+    zi_tup: Tuple[float, ...],
+) -> float:
+    """Wrapper cacheado de Camada 2 para validação causal Lin-KK."""
+    return _calcular_residuo_linkk_puro(f_tup, zr_tup, zi_tup)
+
+
 def _diagnosticar_topologia_espectro(
     f: np.ndarray,
     zr: np.ndarray,
     zi: np.ndarray,
 ) -> Dict[str, Any]:
     """Inspeciona picos de relaxação, Rs, indutância de alta frequência e cauda de Warburg."""
+    f = np.asarray(f, dtype=float)
+    zr = np.asarray(zr, dtype=float)
+    zi = np.asarray(zi, dtype=float)
+    mask = np.isfinite(f) & (f > 0.0) & np.isfinite(zr) & np.isfinite(zi)
+    f, zr, zi = f[mask], zr[mask], zi[mask]
+    if len(f) == 0:
+        raise ValueError("Nenhum ponto válido (Freq > 0 e impedância finita) para diagnosticar o espectro.")
+
+    ord_desc = np.argsort(f)[::-1]
+    f, zr, zi = f[ord_desc], zr[ord_desc], zi[ord_desc]
+
     mzi = -zi
     n_pts = len(f)
     phase_deg = np.rad2deg(np.arctan2(zi, zr))
+    z_max = float(np.max(np.hypot(zr, zi)))
 
     idx_asc = np.argsort(f)
     f_asc = f[idx_asc]
@@ -206,8 +237,8 @@ def _diagnosticar_topologia_espectro(
         mzi_smooth = mzi_pos_asc
         ph_smooth = np.maximum(0.0, ph_asc)
 
-    max_mzi = max(1e-9, float(np.max(mzi_smooth)))
-    zr_span = max(1.0, float(np.max(zr) - np.min(zr)))
+    max_mzi = max(1e-15, float(np.max(mzi_smooth)))
+    zr_span = max(1e-12, 0.01 * z_max, float(np.max(zr) - np.min(zr)))
 
     picos_freq: List[float] = []
     if SCIPY_AVAILABLE and n_pts >= 8:
@@ -230,19 +261,19 @@ def _diagnosticar_topologia_espectro(
         idx_max = int(np.argmax(mzi_pos_asc))
         picos_freq = [float(f_asc[idx_max])]
 
-    # Verificar Rs e artefato indutivo nas maiores frequências (f está ordenado decrescente)
+    # Verificar Rs e artefato indutivo nas maiores frequências (já ordenado em f decrescente)
     zr_hf = float(np.median(zr[: min(3, n_pts)]))
     zr_lf = float(np.max(zr))
-    razao_rs = zr_hf / max(1.0, zr_lf)
-    rs_relevante = razao_rs > 0.008 and zr_hf > 15.0
+    razao_rs = zr_hf / max(1e-15, zr_lf, z_max)
+    rs_relevante = razao_rs > 0.008 and zr_hf > max(1e-12, 1e-4 * z_max)
 
     n_hf = max(2, int(n_pts * 0.15))
-    zi_hf = zi[:n_hf]
-    f_hf = f[:n_hf]
-    tem_indutancia_hf = bool(np.any(zi_hf > max(2.0, 0.012 * max_mzi)))
+    zi_hf = zi[: min(n_hf, n_pts)]
+    f_hf = f[: min(n_hf, n_pts)]
+    tem_indutancia_hf = bool(np.any(zi_hf > max(1e-12, 0.012 * max(max_mzi, 0.1 * z_max))))
     if tem_indutancia_hf:
         idx_l_max = int(np.argmax(zi_hf))
-        l1_seed = max(1e-9, float(zi_hf[idx_l_max] / (2.0 * np.pi * f_hf[idx_l_max])))
+        l1_seed = max(1e-12, float(zi_hf[idx_l_max] / (2.0 * np.pi * f_hf[idx_l_max])))
     else:
         l1_seed = 1e-6
 
@@ -252,7 +283,7 @@ def _diagnosticar_topologia_espectro(
     mzi_tail = mzi_asc[:n_lf]
     tem_warburg = False
     slope_tail = 0.0
-    if len(zr_tail) >= 4:
+    if len(zr_tail) >= 4 and len(mzi_asc) > n_lf:
         dzr = float(zr_tail[0] - zr_tail[-1])
         dmzi = float(mzi_tail[0] - mzi_tail[-1])
         if dzr > 0.06 * zr_span and dmzi > 0.05 * max_mzi:
@@ -262,7 +293,7 @@ def _diagnosticar_topologia_espectro(
             if 0.35 <= slope_tail <= 1.85 and tem_minimo_interm:
                 tem_warburg = True
 
-    kk_erro_pct = calcular_residuo_linkk_cached(
+    kk_erro_pct = _calcular_residuo_linkk_puro(
         tuple(float(x) for x in f),
         tuple(float(x) for x in zr),
         tuple(float(x) for x in zi),
@@ -276,15 +307,14 @@ def _diagnosticar_topologia_espectro(
         "zr_span": zr_span,
         "rs_relevante": rs_relevante,
         "tem_indutancia_hf": tem_indutancia_hf,
-        "l1_seed": float(np.clip(l1_seed, 1e-9, 5e-2)),
+        "l1_seed": float(np.clip(l1_seed, 1e-12, 5e-2)),
         "tem_warburg": tem_warburg,
         "slope_tail": slope_tail,
         "kk_erro_pct": kk_erro_pct,
     }
 
 
-@st.cache_data(show_spinner=False, max_entries=32)
-def executar_predicao_cnls_cached(
+def _executar_predicao_cnls_puro(
     f_tup: Tuple[float, ...],
     zr_tup: Tuple[float, ...],
     zi_tup: Tuple[float, ...],
@@ -292,8 +322,8 @@ def executar_predicao_cnls_cached(
     modo_indutor: str,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """
-    Ajusta a biblioteca de circuitos ZView via CNLS (Complex Non-Linear Least Squares).
-    Retorna dicionários puros serializáveis pelo cache do Streamlit (zero risco de PicklingError em reload dinâmico).
+    Ajusta a biblioteca de circuitos ZView via CNLS (Camada 1 pura, sem decorators `st.*`).
+    Retorna dicionários puros com tipos nativos/arrays.
     """
     if not SCIPY_AVAILABLE:
         raise RuntimeError("A biblioteca 'scipy' é necessária para o ajuste CNLS.")
@@ -301,19 +331,40 @@ def executar_predicao_cnls_cached(
     f = np.asarray(f_tup, dtype=float)
     zr_exp = np.asarray(zr_tup, dtype=float)
     zi_exp = np.asarray(zi_tup, dtype=float)
+    if not (len(f) == len(zr_exp) == len(zi_exp)):
+        raise ValueError("Os vetores Freq, Z_real e Z_imag devem ter o mesmo comprimento.")
+
+    mask = np.isfinite(f) & (f > 0.0) & np.isfinite(zr_exp) & np.isfinite(zi_exp)
+    f, zr_exp, zi_exp = f[mask], zr_exp[mask], zi_exp[mask]
+    if len(f) < 4:
+        raise ValueError("São necessários pelo menos 4 pontos válidos (Freq > 0 e impedância finita) para predição ZView.")
+
+    ord_desc = np.argsort(f)[::-1]
+    f, zr_exp, zi_exp = f[ord_desc], zr_exp[ord_desc], zi_exp[ord_desc]
+
     w = 2.0 * np.pi * f
     z_exp = zr_exp + 1j * zi_exp
     n_pts = len(f)
+    z_max = float(np.max(np.abs(z_exp)))
+    if not np.isfinite(z_max) or z_max <= 1e-15:
+        raise ValueError("Impedância identicamente nula ou não finita: não é possível ajustar circuito equivalente.")
 
     diag = _diagnosticar_topologia_espectro(f, zr_exp, zi_exp)
-    z_max = float(np.max(np.abs(z_exp)))
     if modo_peso.startswith("Modulus"):
         escala_peso = np.maximum(np.abs(z_exp), 0.015 * z_max)
     else:
         escala_peso = np.full(n_pts, z_max * 0.35)
 
-    r_span = max(10.0, diag["zr_span"])
-    rs_seed = max(1.0, diag["zr_hf"] * 0.85) if diag["zr_hf"] > 5.0 else 10.0
+    r_span = max(1e-9, 0.05 * z_max, diag["zr_span"])
+    r_min_bound = min(1.0, max(1e-9, 1e-4 * z_max))
+    r_max_bound = max(1e11, 1e4 * z_max)
+    rs_min_bound = min(1e-2, max(1e-10, 1e-5 * z_max))
+    rs_max_bound = max(1e9, 1e3 * z_max)
+    rs_seed = (
+        max(rs_min_bound * 10.0, diag["zr_hf"] * 0.85)
+        if diag["zr_hf"] > rs_min_bound * 5.0
+        else max(rs_min_bound * 10.0, 0.01 * z_max)
+    )
     l1_seed = diag["l1_seed"]
 
     f_picos = diag["picos_freq"]
@@ -324,18 +375,28 @@ def executar_predicao_cnls_cached(
     else:
         f_hi = min(float(np.max(f)) * 0.35, f_p1 * 4.0)
         f_lo = max(float(np.min(f)) * 2.5, f_p1 * 0.15)
+        if f_hi <= f_lo:
+            f_hi = max(float(np.min(f)) * 1.1, f_p1 * 1.5)
+            f_lo = min(float(np.max(f)) * 0.9, f_p1 * 0.5)
 
     p_seed = 0.88
-    c1_seed = max(1e-13, 1.0 / (2.0 * np.pi * f_p1 * r_span))
+    c1_seed = max(1e-13, 1.0 / max(1e-30, 2.0 * np.pi * f_p1 * r_span))
     t1_seed = (c1_seed ** p_seed) * (r_span ** (p_seed - 1.0))
 
-    r_hi_seed = 0.45 * r_span
-    r_lo_seed = 0.55 * r_span
-    c_hi_seed = max(1e-13, 1.0 / (2.0 * np.pi * f_hi * r_hi_seed))
-    c_lo_seed = max(1e-13, 1.0 / (2.0 * np.pi * f_lo * r_lo_seed))
+    r_hi_seed = max(r_min_bound * 5.0, 0.45 * r_span)
+    r_lo_seed = max(r_min_bound * 5.0, 0.55 * r_span)
+    c_hi_seed = max(1e-13, 1.0 / max(1e-30, 2.0 * np.pi * f_hi * r_hi_seed))
+    c_lo_seed = max(1e-13, 1.0 / max(1e-30, 2.0 * np.pi * f_lo * r_lo_seed))
     t_hi_seed = (c_hi_seed ** p_seed) * (r_hi_seed ** (p_seed - 1.0))
     t_lo_seed = (c_lo_seed ** p_seed) * (r_lo_seed ** (p_seed - 1.0))
-    aw_seed = max(1.0, 0.15 * r_span * np.sqrt(2.0 * np.pi * float(np.min(f))))
+
+    c_seeds_pos = [v for v in (c1_seed, t1_seed, c_hi_seed, c_lo_seed, t_hi_seed, t_lo_seed) if np.isfinite(v) and v > 0.0]
+    c_min_bound = min(1e-15, max(1e-20, 1e-3 * min(c_seeds_pos))) if c_seeds_pos else 1e-15
+    c_max_bound = min(1e6, max(1e-2, 100.0 * max(c_seeds_pos))) if c_seeds_pos else 1e-2
+
+    aw_min_bound = min(1e-2, max(1e-10, 1e-5 * z_max))
+    aw_max_bound = max(1e11, 1e4 * z_max)
+    aw_seed = max(aw_min_bound * 10.0, 0.15 * r_span * np.sqrt(2.0 * np.pi * float(np.min(f))))
 
     modelos_base = [
         {
@@ -347,8 +408,8 @@ def executar_predicao_cnls_cached(
                 "onde a resistência ôhmica dos contatos metálicos de ouro (Rs) é desprezível frente à resistência do polímero."
             ),
             "params": [
-                ("R1", True, r_span, 1.0, 1e11),
-                ("CPE1-T", True, t1_seed, 1e-15, 1e-2),
+                ("R1", True, r_span, r_min_bound, r_max_bound),
+                ("CPE1-T", True, t1_seed, c_min_bound, c_max_bound),
                 ("CPE1-P", False, p_seed, 0.40, 1.00),
             ],
             "func": lambda w_, p: z_rcpe(w_, p["R1"], p["CPE1-T"], p["CPE1-P"]),
@@ -368,9 +429,9 @@ def executar_predicao_cnls_cached(
                 "seguida do paralelo entre a resistência do filme (R1) e a capacitância distribuída (CPE1)."
             ),
             "params": [
-                ("Rs", True, rs_seed, 1e-2, 1e9),
-                ("R1", True, r_span, 1.0, 1e11),
-                ("CPE1-T", True, t1_seed, 1e-15, 1e-2),
+                ("Rs", True, rs_seed, rs_min_bound, rs_max_bound),
+                ("R1", True, r_span, r_min_bound, r_max_bound),
+                ("CPE1-T", True, t1_seed, c_min_bound, c_max_bound),
                 ("CPE1-P", False, p_seed, 0.40, 1.00),
             ],
             "func": lambda w_, p: p["Rs"] + z_rcpe(w_, p["R1"], p["CPE1-T"], p["CPE1-P"]),
@@ -389,9 +450,9 @@ def executar_predicao_cnls_cached(
                 "Adequado apenas para filmes sem rugosidade superficial ou heterogeneidade energética."
             ),
             "params": [
-                ("Rs", True, rs_seed, 1e-2, 1e9),
-                ("R1", True, r_span, 1.0, 1e11),
-                ("C1", True, c1_seed, 1e-15, 1e-2),
+                ("Rs", True, rs_seed, rs_min_bound, rs_max_bound),
+                ("R1", True, r_span, r_min_bound, r_max_bound),
+                ("C1", True, c1_seed, c_min_bound, c_max_bound),
             ],
             "func": lambda w_, p: p["Rs"] + z_rc(w_, p["R1"], p["C1"]),
             "passos": [
@@ -410,11 +471,11 @@ def executar_predicao_cnls_cached(
                 "(R2 || CPE2) em baixa frequência modela contornos de agregados ou a interface filme/eletrodo (Rs desprezível)."
             ),
             "params": [
-                ("R1", True, r_hi_seed, 1.0, 1e11),
-                ("CPE1-T", True, t_hi_seed, 1e-15, 1e-2),
+                ("R1", True, r_hi_seed, r_min_bound, r_max_bound),
+                ("CPE1-T", True, t_hi_seed, c_min_bound, c_max_bound),
                 ("CPE1-P", False, p_seed, 0.40, 1.00),
-                ("R2", True, r_lo_seed, 1.0, 1e11),
-                ("CPE2-T", True, t_lo_seed, 1e-15, 1e-2),
+                ("R2", True, r_lo_seed, r_min_bound, r_max_bound),
+                ("CPE2-T", True, t_lo_seed, c_min_bound, c_max_bound),
                 ("CPE2-P", False, p_seed, 0.40, 1.00),
             ],
             "func": lambda w_, p: (
@@ -437,12 +498,12 @@ def executar_predicao_cnls_cached(
                 "separa Rs, transporte volumétrico (R1 || CPE1, alta frequência) e barreira interfacial/grãos (R2 || CPE2, baixa frequência)."
             ),
             "params": [
-                ("Rs", True, rs_seed, 1e-2, 1e9),
-                ("R1", True, r_hi_seed, 1.0, 1e11),
-                ("CPE1-T", True, t_hi_seed, 1e-15, 1e-2),
+                ("Rs", True, rs_seed, rs_min_bound, rs_max_bound),
+                ("R1", True, r_hi_seed, r_min_bound, r_max_bound),
+                ("CPE1-T", True, t_hi_seed, c_min_bound, c_max_bound),
                 ("CPE1-P", False, p_seed, 0.40, 1.00),
-                ("R2", True, r_lo_seed, 1.0, 1e11),
-                ("CPE2-T", True, t_lo_seed, 1e-15, 1e-2),
+                ("R2", True, r_lo_seed, r_min_bound, r_max_bound),
+                ("CPE2-T", True, t_lo_seed, c_min_bound, c_max_bound),
                 ("CPE2-P", False, p_seed, 0.40, 1.00),
             ],
             "func": lambda w_, p: (
@@ -465,12 +526,12 @@ def executar_predicao_cnls_cached(
                 "envolve o caminho resistivo nos poros (R1) até a interface eletroativa com os dedos de ouro (R2 || CPE2)."
             ),
             "params": [
-                ("Rs", True, rs_seed, 1e-2, 1e9),
-                ("CPE1-T", True, t_hi_seed, 1e-15, 1e-2),
+                ("Rs", True, rs_seed, rs_min_bound, rs_max_bound),
+                ("CPE1-T", True, t_hi_seed, c_min_bound, c_max_bound),
                 ("CPE1-P", False, p_seed, 0.45, 1.00),
-                ("R1", True, r_hi_seed, 1.0, 1e11),
-                ("R2", True, r_lo_seed, 1.0, 1e11),
-                ("CPE2-T", True, t_lo_seed, 1e-15, 1e-2),
+                ("R1", True, r_hi_seed, r_min_bound, r_max_bound),
+                ("R2", True, r_lo_seed, r_min_bound, r_max_bound),
+                ("CPE2-T", True, t_lo_seed, c_min_bound, c_max_bound),
                 ("CPE2-P", False, p_seed, 0.40, 1.00),
             ],
             "func": lambda w_, p: (
@@ -496,11 +557,11 @@ def executar_predicao_cnls_cached(
                 "ou portadores iônicos em baixa frequência (reta inclinada próxima a 45° no Nyquist)."
             ),
             "params": [
-                ("Rs", True, rs_seed, 1e-2, 1e9),
-                ("CPE1-T", True, t1_seed, 1e-15, 1e-2),
+                ("Rs", True, rs_seed, rs_min_bound, rs_max_bound),
+                ("CPE1-T", True, t1_seed, c_min_bound, c_max_bound),
                 ("CPE1-P", False, p_seed, 0.45, 1.00),
-                ("R1", True, r_span * 0.75, 1.0, 1e11),
-                ("W1-Aw", True, aw_seed, 1e-2, 1e11),
+                ("R1", True, r_span * 0.75, r_min_bound, r_max_bound),
+                ("W1-Aw", True, aw_seed, aw_min_bound, aw_max_bound),
             ],
             "func": lambda w_, p: (
                 p["Rs"]
@@ -525,14 +586,14 @@ def executar_predicao_cnls_cached(
                 "e difusão lenta de espécies em baixíssima frequência (W1)."
             ),
             "params": [
-                ("Rs", True, rs_seed, 1e-2, 1e9),
-                ("R1", True, r_hi_seed, 1.0, 1e11),
-                ("CPE1-T", True, t_hi_seed, 1e-15, 1e-2),
+                ("Rs", True, rs_seed, rs_min_bound, rs_max_bound),
+                ("R1", True, r_hi_seed, r_min_bound, r_max_bound),
+                ("CPE1-T", True, t_hi_seed, c_min_bound, c_max_bound),
                 ("CPE1-P", False, p_seed, 0.45, 1.00),
-                ("CPE2-T", True, t_lo_seed, 1e-15, 1e-2),
+                ("CPE2-T", True, t_lo_seed, c_min_bound, c_max_bound),
                 ("CPE2-P", False, p_seed, 0.45, 1.00),
-                ("R2", True, r_lo_seed * 0.8, 1.0, 1e11),
-                ("W1-Aw", True, aw_seed, 1e-2, 1e11),
+                ("R2", True, r_lo_seed * 0.8, r_min_bound, r_max_bound),
+                ("W1-Aw", True, aw_seed, aw_min_bound, aw_max_bound),
             ],
             "func": lambda w_, p: (
                 p["Rs"]
@@ -563,7 +624,7 @@ def executar_predicao_cnls_cached(
             "codigo": f"L1 - {spec_orig['codigo']}",
             "nome": f"{spec_orig['nome']} + Indutor L1",
             "fisica": spec_orig["fisica"] + " Inclui indutor série L1 para modelar a reatância indutiva (Z'' > 0) dos cabos em alta frequência.",
-            "params": [("L1", True, l1_seed, 1e-10, 1e-1)] + list(spec_orig["params"]),
+            "params": [("L1", True, l1_seed, 1e-12, 1e-1)] + list(spec_orig["params"]),
             "func": lambda w_, p, _f=fn_orig: 1j * w_ * p["L1"] + _f(w_, p),
             "passos": [passo_l1] + list(spec_orig["passos"]),
         }
@@ -635,23 +696,9 @@ def executar_predicao_cnls_cached(
             continue
 
         p_vals = _unpack(opt.x)
-
-        # Garantir ordenação R1/CPE1 = alta frequência e R2/CPE2 = baixa frequência nos modelos Duplo Voigt
-        if spec["id"] in ("VOIGT_2_NO_RS", "RS_VOIGT_2"):
-            _, c_eff1 = calc_c_efetiva_brug(p_vals["R1"], p_vals["CPE1-T"], p_vals["CPE1-P"])
-            _, c_eff2 = calc_c_efetiva_brug(p_vals["R2"], p_vals["CPE2-T"], p_vals["CPE2-P"])
-            tau1 = p_vals["R1"] * c_eff1
-            tau2 = p_vals["R2"] * c_eff2
-            if np.isfinite(tau1) and np.isfinite(tau2) and tau1 > tau2:
-                p_vals["R1"], p_vals["R2"] = p_vals["R2"], p_vals["R1"]
-                p_vals["CPE1-T"], p_vals["CPE2-T"] = p_vals["CPE2-T"], p_vals["CPE1-T"]
-                p_vals["CPE1-P"], p_vals["CPE2-P"] = p_vals["CPE2-P"], p_vals["CPE1-P"]
-
-        z_calc = spec["func"](w, p_vals)
         rss_w = float(np.sum(opt.fun ** 2))
         dof = max(1, n_obs - k_params)
         chi2_red = rss_w / dof
-        erro_mod_pct = float(np.mean(np.abs(z_calc - z_exp) / np.maximum(np.abs(z_exp), 1.0)) * 100.0)
 
         erros_pct: Dict[str, float] = {}
         try:
@@ -667,6 +714,24 @@ def executar_predicao_cnls_cached(
         except Exception:
             for nome_p, _, _, _, _ in p_defs:
                 erros_pct[nome_p] = np.nan
+
+        # Garantir ordenação R1/CPE1 = alta frequência e R2/CPE2 = baixa frequência nos modelos Duplo Voigt
+        # mantendo `erros_pct` alinhado à mesma troca canônica.
+        if spec["id"] in ("VOIGT_2_NO_RS", "RS_VOIGT_2"):
+            c_eff1, _ = calc_c_efetiva_brug(p_vals["R1"], p_vals["CPE1-T"], p_vals["CPE1-P"])
+            c_eff2, _ = calc_c_efetiva_brug(p_vals["R2"], p_vals["CPE2-T"], p_vals["CPE2-P"])
+            tau1 = p_vals["R1"] * c_eff1
+            tau2 = p_vals["R2"] * c_eff2
+            if np.isfinite(tau1) and np.isfinite(tau2) and tau1 > tau2:
+                p_vals["R1"], p_vals["R2"] = p_vals["R2"], p_vals["R1"]
+                p_vals["CPE1-T"], p_vals["CPE2-T"] = p_vals["CPE2-T"], p_vals["CPE1-T"]
+                p_vals["CPE1-P"], p_vals["CPE2-P"] = p_vals["CPE2-P"], p_vals["CPE1-P"]
+                erros_pct["R1"], erros_pct["R2"] = erros_pct["R2"], erros_pct["R1"]
+                erros_pct["CPE1-T"], erros_pct["CPE2-T"] = erros_pct["CPE2-T"], erros_pct["CPE1-T"]
+                erros_pct["CPE1-P"], erros_pct["CPE2-P"] = erros_pct["CPE2-P"], erros_pct["CPE1-P"]
+
+        z_calc = spec["func"](w, p_vals)
+        erro_mod_pct = float(np.mean(np.abs(z_calc - z_exp) / np.maximum(np.abs(z_exp), 1e-12 * z_max)) * 100.0)
 
         rss_safe = max(rss_w, 1e-24)
         aic = float(n_obs * np.log(rss_safe / n_obs) + 2.0 * k_params)
@@ -686,7 +751,12 @@ def executar_predicao_cnls_cached(
             derivados["tau1 (s)"] = float(p_vals["R1"] * c_hm1)
             derivados["f_pico1 (Hz)"] = float(1.0 / max(1e-18, 2.0 * np.pi * derivados["tau1 (s)"]))
         if "CPE2-T" in p_vals and "R2" in p_vals:
-            c_hm2, c_br2 = calc_c_efetiva_brug(p_vals["R2"], p_vals["CPE2-T"], p_vals["CPE2-P"], rs_val)
+            c_hm2, c_br2 = calc_c_efetiva_brug(
+                p_vals["R2"],
+                p_vals["CPE2-T"],
+                p_vals["CPE2-P"],
+                rs_val + p_vals.get("R1", 0.0),
+            )
             derivados["C2_eff (F)"] = c_hm2
             derivados["C2_brug (F)"] = c_br2
             derivados["tau2 (s)"] = float(p_vals["R2"] * c_hm2)
@@ -711,7 +781,7 @@ def executar_predicao_cnls_cached(
             ratio_tau = max(derivados["tau1 (s)"], derivados["tau2 (s)"]) / max(
                 1e-18, min(derivados["tau1 (s)"], derivados["tau2 (s)"])
             )
-            r_min_frac = min(p_vals["R1"], p_vals["R2"]) / max(1.0, p_vals["R1"] + p_vals["R2"])
+            r_min_frac = min(p_vals["R1"], p_vals["R2"]) / max(1e-15, p_vals["R1"] + p_vals["R2"])
             if ratio_tau < 2.2:
                 penalidade += 45.0
                 motivos.append("Constantes τ1 e τ2 sobrepostas/redundantes")
@@ -733,6 +803,20 @@ def executar_predicao_cnls_cached(
             penalidade += 30.0
             motivos.append("Parâmetros mal condicionados (erro >65%)")
 
+        score_selecao = float(bic + penalidade)
+        if not (
+            all(np.isfinite(v) for v in p_vals.values())
+            and np.all(np.isfinite(z_calc.real))
+            and np.all(np.isfinite(z_calc.imag))
+            and np.isfinite(rss_w)
+            and np.isfinite(chi2_red)
+            and np.isfinite(erro_mod_pct)
+            and np.isfinite(aic)
+            and np.isfinite(bic)
+            and np.isfinite(score_selecao)
+        ):
+            continue
+
         resultados_dict.append(
             {
                 "id_modelo": spec["id"],
@@ -750,7 +834,7 @@ def executar_predicao_cnls_cached(
                 "erro_medio_pct": erro_mod_pct,
                 "aic": aic,
                 "bic": bic,
-                "score_selecao": float(bic + penalidade),
+                "score_selecao": score_selecao,
                 "penalidade_motivo": "; ".join(motivos) if motivos else "Ajuste bem condicionado",
                 "passos_zview": spec["passos"],
             }
@@ -758,6 +842,21 @@ def executar_predicao_cnls_cached(
 
     resultados_dict.sort(key=lambda d: d["score_selecao"])
     return resultados_dict, diag
+
+
+@st.cache_data(show_spinner=False, max_entries=32)
+def executar_predicao_cnls_cached(
+    f_tup: Tuple[float, ...],
+    zr_tup: Tuple[float, ...],
+    zi_tup: Tuple[float, ...],
+    modo_peso: str,
+    modo_indutor: str,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """
+    Wrapper cacheado (@st.cache_data) para a interface do Preditor ZView.
+    Retorna apenas dicionários/arrays nativos serializáveis.
+    """
+    return _executar_predicao_cnls_puro(f_tup, zr_tup, zi_tup, modo_peso, modo_indutor)
 
 
 # ==============================================================================
@@ -912,86 +1011,90 @@ def desenhar_esquema_zview(res: ResultadoCircuito, usar_virgula: bool = True) ->
     largura_total = 0.90 + sum(larguras_map[st_item[0]] for st_item in estagios)
 
     fig, ax = plt.subplots(figsize=(max(9.2, min(13.0, largura_total * 1.15)), 3.2), dpi=150)
-    ax.set_xlim(0.0, largura_total)
-    ax.set_ylim(-1.85, 1.95)
-    ax.axis("off")
+    try:
+        ax.set_xlim(0.0, largura_total)
+        ax.set_ylim(-1.85, 1.95)
+        ax.axis("off")
 
-    lw = 2.0
-    col_wire = "#222222"
+        lw = 2.0
+        col_wire = "#222222"
 
-    x_cur = 0.45
-    ax.add_patch(Circle((x_cur - 0.08, 0.0), 0.08, facecolor="white", edgecolor=col_wire, linewidth=2.0, zorder=5))
+        x_cur = 0.45
+        ax.add_patch(Circle((x_cur - 0.08, 0.0), 0.08, facecolor="white", edgecolor=col_wire, linewidth=2.0, zorder=5))
 
-    for item in estagios:
-        tipo = item[0]
-        if tipo == "series":
-            lbl, val_s, cb, cf = item[1]
-            ax.plot([x_cur, x_cur + 0.30], [0, 0], color=col_wire, lw=lw)
-            _draw_box_elem(ax, x_cur + 0.925, 0.0, 1.25, 0.48, lbl, val_s, cb, cf)
-            ax.plot([x_cur + 1.55, x_cur + 1.85], [0, 0], color=col_wire, lw=lw)
-            x_cur += 1.85
+        for item in estagios:
+            tipo = item[0]
+            if tipo == "series":
+                lbl, val_s, cb, cf = item[1]
+                ax.plot([x_cur, x_cur + 0.30], [0, 0], color=col_wire, lw=lw)
+                _draw_box_elem(ax, x_cur + 0.925, 0.0, 1.25, 0.48, lbl, val_s, cb, cf)
+                ax.plot([x_cur + 1.55, x_cur + 1.85], [0, 0], color=col_wire, lw=lw)
+                x_cur += 1.85
 
-        elif tipo == "parallel":
-            top_el, bot_el = item[1], item[2]
-            ax.plot([x_cur, x_cur + 0.35], [0, 0], color=col_wire, lw=lw)
-            x_l, x_r = x_cur + 0.35, x_cur + 2.55
-            ax.plot([x_l, x_l], [-0.75, 0.75], color=col_wire, lw=lw)
-            ax.plot([x_r, x_r], [-0.75, 0.75], color=col_wire, lw=lw)
-            ax.plot([x_l, x_r], [0.75, 0.75], color=col_wire, lw=lw)
-            ax.plot([x_l, x_r], [-0.75, -0.75], color=col_wire, lw=lw)
-            _draw_box_elem(ax, (x_l + x_r) / 2.0, 0.75, 1.45, 0.48, top_el[0], top_el[1], top_el[2], top_el[3])
-            _draw_box_elem(ax, (x_l + x_r) / 2.0, -0.75, 1.45, 0.48, bot_el[0], bot_el[1], bot_el[2], bot_el[3])
-            ax.plot([x_r, x_cur + 2.90], [0, 0], color=col_wire, lw=lw)
-            x_cur += 2.90
+            elif tipo == "parallel":
+                top_el, bot_el = item[1], item[2]
+                ax.plot([x_cur, x_cur + 0.35], [0, 0], color=col_wire, lw=lw)
+                x_l, x_r = x_cur + 0.35, x_cur + 2.55
+                ax.plot([x_l, x_l], [-0.75, 0.75], color=col_wire, lw=lw)
+                ax.plot([x_r, x_r], [-0.75, 0.75], color=col_wire, lw=lw)
+                ax.plot([x_l, x_r], [0.75, 0.75], color=col_wire, lw=lw)
+                ax.plot([x_l, x_r], [-0.75, -0.75], color=col_wire, lw=lw)
+                _draw_box_elem(ax, (x_l + x_r) / 2.0, 0.75, 1.45, 0.48, top_el[0], top_el[1], top_el[2], top_el[3])
+                _draw_box_elem(ax, (x_l + x_r) / 2.0, -0.75, 1.45, 0.48, bot_el[0], bot_el[1], bot_el[2], bot_el[3])
+                ax.plot([x_r, x_cur + 2.90], [0, 0], color=col_wire, lw=lw)
+                x_cur += 2.90
 
-        elif tipo == "randles_w":
-            cpe_el, r_el, w_el = item[1], item[2], item[3]
-            ax.plot([x_cur, x_cur + 0.35], [0, 0], color=col_wire, lw=lw)
-            x_l, x_r = x_cur + 0.35, x_cur + 3.85
-            ax.plot([x_l, x_l], [-0.75, 0.75], color=col_wire, lw=lw)
-            ax.plot([x_r, x_r], [-0.75, 0.75], color=col_wire, lw=lw)
-            ax.plot([x_l, x_r], [0.75, 0.75], color=col_wire, lw=lw)
-            ax.plot([x_l, x_r], [-0.75, -0.75], color=col_wire, lw=lw)
-            _draw_box_elem(ax, (x_l + x_r) / 2.0, 0.75, 1.50, 0.48, cpe_el[0], cpe_el[1], cpe_el[2], cpe_el[3])
-            _draw_box_elem(ax, x_l + 0.95, -0.75, 1.30, 0.48, r_el[0], r_el[1], r_el[2], r_el[3])
-            _draw_box_elem(ax, x_l + 2.55, -0.75, 1.45, 0.48, w_el[0], w_el[1], w_el[2], w_el[3])
-            ax.plot([x_r, x_cur + 4.20], [0, 0], color=col_wire, lw=lw)
-            x_cur += 4.20
+            elif tipo == "randles_w":
+                cpe_el, r_el, w_el = item[1], item[2], item[3]
+                ax.plot([x_cur, x_cur + 0.35], [0, 0], color=col_wire, lw=lw)
+                x_l, x_r = x_cur + 0.35, x_cur + 3.85
+                ax.plot([x_l, x_l], [-0.75, 0.75], color=col_wire, lw=lw)
+                ax.plot([x_r, x_r], [-0.75, 0.75], color=col_wire, lw=lw)
+                ax.plot([x_l, x_r], [0.75, 0.75], color=col_wire, lw=lw)
+                ax.plot([x_l, x_r], [-0.75, -0.75], color=col_wire, lw=lw)
+                _draw_box_elem(ax, (x_l + x_r) / 2.0, 0.75, 1.50, 0.48, cpe_el[0], cpe_el[1], cpe_el[2], cpe_el[3])
+                _draw_box_elem(ax, x_l + 0.95, -0.75, 1.30, 0.48, r_el[0], r_el[1], r_el[2], r_el[3])
+                _draw_box_elem(ax, x_l + 2.55, -0.75, 1.45, 0.48, w_el[0], w_el[1], w_el[2], w_el[3])
+                ax.plot([x_r, x_cur + 4.20], [0, 0], color=col_wire, lw=lw)
+                x_cur += 4.20
 
-        elif tipo == "ladder":
-            cpe1_el, r1_el, r2_el, cpe2_el = item[1], item[2], item[3], item[4]
-            ax.plot([x_cur, x_cur + 0.35], [0, 0], color=col_wire, lw=lw)
-            x_l, x_r = x_cur + 0.35, x_cur + 4.75
-            ax.plot([x_l, x_l], [-0.65, 1.05], color=col_wire, lw=lw)
-            ax.plot([x_r, x_r], [-0.65, 1.05], color=col_wire, lw=lw)
-            ax.plot([x_l, x_r], [1.05, 1.05], color=col_wire, lw=lw)
-            _draw_box_elem(ax, (x_l + x_r) / 2.0, 1.05, 1.55, 0.46, cpe1_el[0], cpe1_el[1], cpe1_el[2], cpe1_el[3])
+            elif tipo == "ladder":
+                cpe1_el, r1_el, r2_el, cpe2_el = item[1], item[2], item[3], item[4]
+                ax.plot([x_cur, x_cur + 0.35], [0, 0], color=col_wire, lw=lw)
+                x_l, x_r = x_cur + 0.35, x_cur + 4.75
+                ax.plot([x_l, x_l], [-0.65, 1.05], color=col_wire, lw=lw)
+                ax.plot([x_r, x_r], [-0.65, 1.05], color=col_wire, lw=lw)
+                ax.plot([x_l, x_r], [1.05, 1.05], color=col_wire, lw=lw)
+                _draw_box_elem(ax, (x_l + x_r) / 2.0, 1.05, 1.55, 0.46, cpe1_el[0], cpe1_el[1], cpe1_el[2], cpe1_el[3])
 
-            # Ramo inferior com R1 em série com sub-bloco (R2 || CPE2)
-            ax.plot([x_l, x_l + 0.35], [-0.65, -0.65], color=col_wire, lw=lw)
-            _draw_box_elem(ax, x_l + 0.95, -0.65, 1.20, 0.46, r1_el[0], r1_el[1], r1_el[2], r1_el[3])
-            ax.plot([x_l + 1.55, x_l + 1.95], [-0.65, -0.65], color=col_wire, lw=lw)
-            xs_l, xs_r = x_l + 1.95, x_r - 0.35
-            ax.plot([xs_l, xs_l], [-1.25, -0.05], color=col_wire, lw=lw)
-            ax.plot([xs_r, xs_r], [-1.25, -0.05], color=col_wire, lw=lw)
-            ax.plot([xs_l, xs_r], [-0.05, -0.05], color=col_wire, lw=lw)
-            ax.plot([xs_l, xs_r], [-1.25, -1.25], color=col_wire, lw=lw)
-            _draw_box_elem(ax, (xs_l + xs_r) / 2.0, -0.05, 1.30, 0.42, r2_el[0], r2_el[1], r2_el[2], r2_el[3])
-            _draw_box_elem(ax, (xs_l + xs_r) / 2.0, -1.25, 1.30, 0.42, cpe2_el[0], cpe2_el[1], cpe2_el[2], cpe2_el[3])
-            ax.plot([xs_r, x_r], [-0.65, -0.65], color=col_wire, lw=lw)
-            ax.plot([x_r, x_cur + 5.10], [0, 0], color=col_wire, lw=lw)
-            x_cur += 5.10
+                # Ramo inferior com R1 em série com sub-bloco (R2 || CPE2)
+                ax.plot([x_l, x_l + 0.35], [-0.65, -0.65], color=col_wire, lw=lw)
+                _draw_box_elem(ax, x_l + 0.95, -0.65, 1.20, 0.46, r1_el[0], r1_el[1], r1_el[2], r1_el[3])
+                ax.plot([x_l + 1.55, x_l + 1.95], [-0.65, -0.65], color=col_wire, lw=lw)
+                xs_l, xs_r = x_l + 1.95, x_r - 0.35
+                ax.plot([xs_l, xs_l], [-1.25, -0.05], color=col_wire, lw=lw)
+                ax.plot([xs_r, xs_r], [-1.25, -0.05], color=col_wire, lw=lw)
+                ax.plot([xs_l, xs_r], [-0.05, -0.05], color=col_wire, lw=lw)
+                ax.plot([xs_l, xs_r], [-1.25, -1.25], color=col_wire, lw=lw)
+                _draw_box_elem(ax, (xs_l + xs_r) / 2.0, -0.05, 1.30, 0.42, r2_el[0], r2_el[1], r2_el[2], r2_el[3])
+                _draw_box_elem(ax, (xs_l + xs_r) / 2.0, -1.25, 1.30, 0.42, cpe2_el[0], cpe2_el[1], cpe2_el[2], cpe2_el[3])
+                ax.plot([xs_r, x_r], [-0.65, -0.65], color=col_wire, lw=lw)
+                ax.plot([x_r, x_cur + 5.10], [0, 0], color=col_wire, lw=lw)
+                x_cur += 5.10
 
-    ax.add_patch(Circle((x_cur + 0.08, 0.0), 0.08, facecolor="white", edgecolor=col_wire, linewidth=2.0, zorder=5))
-    ax.set_title(
-        f"Topologia Recomendada ZView:  {res.codigo_zview}",
-        fontsize=12.5,
-        fontweight="bold",
-        pad=8,
-        color="#111111",
-    )
-    plt.tight_layout()
-    return fig
+        ax.add_patch(Circle((x_cur + 0.08, 0.0), 0.08, facecolor="white", edgecolor=col_wire, linewidth=2.0, zorder=5))
+        ax.set_title(
+            f"Topologia Recomendada ZView:  {res.codigo_zview}",
+            fontsize=12.5,
+            fontweight="bold",
+            pad=8,
+            color="#111111",
+        )
+        fig.tight_layout()
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise
 
 
 def gerar_espectro_sintetico_solartron(tipo: str) -> bytes:
@@ -1033,9 +1136,22 @@ def _exportar_formato_zplot_ascii(df_eis: pd.DataFrame) -> bytes:
         "End Comments",
         "Freq(Hz)\tAmpl\tBias\tTime(Sec)\tZ'(a)\tZ''(b)",
     ]
-    for idx, row in df_eis.iterrows():
+    if df_eis is None or df_eis.empty:
+        return ("\n".join(linhas)).encode("utf-8")
+
+    df_num = pd.DataFrame(
+        {
+            "Freq": pd.to_numeric(df_eis["Freq"], errors="coerce"),
+            "Z_real": pd.to_numeric(df_eis["Z_real"], errors="coerce"),
+            "Z_imag": pd.to_numeric(df_eis["Z_imag"], errors="coerce"),
+        }
+    )
+    vals = df_num.to_numpy(dtype=float)
+    mask = np.isfinite(vals).all(axis=1) & (df_num["Freq"].to_numpy(dtype=float) > 0.0)
+    df_clean = df_num.loc[mask].sort_values("Freq", ascending=False).reset_index(drop=True)
+    for idx_seq, row in enumerate(df_clean.itertuples(index=False)):
         linhas.append(
-            f"{row['Freq']:.6e}\t0.1000\t0.0000\t{float(idx):.2f}\t{row['Z_real']:.6e}\t{row['Z_imag']:.6e}"
+            f"{row.Freq:.6e}\t0.1000\t0.0000\t{float(idx_seq):.2f}\t{row.Z_real:.6e}\t{row.Z_imag:.6e}"
         )
     return ("\n".join(linhas)).encode("utf-8")
 
@@ -1065,6 +1181,11 @@ def _amostra_da_chave_aba3(chave: str) -> str:
     return chave
 
 
+def _float_finito_ou_none(val: Any) -> Optional[float]:
+    fval = float(val)
+    return fval if np.isfinite(fval) else None
+
+
 def _montar_payload_registro_zview(
     ranking: List[ResultadoCircuito],
     diag_info: Dict[str, Any],
@@ -1075,29 +1196,29 @@ def _montar_payload_registro_zview(
     metricas: Dict[str, Any] = {
         "modelo": melhor.codigo_zview,
         "n_parametros": int(len(melhor.param_nomes)),
-        "erro_medio": float(melhor.erro_medio_pct),
-        "chi2_red": float(melhor.chi2_red),
-        "AIC": float(melhor.aic),
-        "BIC": float(melhor.bic),
-        "Z_real_alta_freq": float(diag_info["zr_hf"]),
-        "KK_erro": float(diag_info["kk_erro_pct"]),
+        "erro_medio": _float_finito_ou_none(melhor.erro_medio_pct),
+        "chi2_red": _float_finito_ou_none(melhor.chi2_red),
+        "AIC": _float_finito_ou_none(melhor.aic),
+        "BIC": _float_finito_ou_none(melhor.bic),
+        "Z_real_alta_freq": _float_finito_ou_none(diag_info["zr_hf"]),
+        "KK_erro": _float_finito_ou_none(diag_info["kk_erro_pct"]),
         "n_picos": int(diag_info["n_picos"]),
     }
     unidades: Dict[str, str] = {"erro_medio": "%", "Z_real_alta_freq": "Ω", "KK_erro": "%"}
 
     for nome_param in melhor.param_nomes:
-        metricas[nome_param] = float(melhor.param_valores[nome_param])
+        metricas[nome_param] = _float_finito_ou_none(melhor.param_valores[nome_param])
         unidades[nome_param] = _unidade_param_zview(nome_param)
     for chave_deriv, valor_deriv in melhor.derivados.items():
         nome_deriv = chave_deriv.split(" (")[0]
-        metricas[nome_deriv] = float(valor_deriv)
+        metricas[nome_deriv] = _float_finito_ou_none(valor_deriv)
         if "(" in chave_deriv:
             unidades[nome_deriv] = chave_deriv.split("(")[-1].rstrip(")")
 
     meta = dict(meta_extra)
     meta["ranking_top3"] = [m.codigo_zview for m in ranking[:3]]
-    meta["incertezas_pct"] = {k: float(v) for k, v in melhor.param_erros_pct.items()}
-    return metricas, {k: v for k, v in unidades.items() if v}, meta
+    meta["incertezas_pct"] = {k: _float_finito_ou_none(v) for k, v in melhor.param_erros_pct.items()}
+    return metricas, {k: v for k, v in unidades.items() if v and k in metricas}, meta
 
 
 def _registrar_resultado_zview(
@@ -1150,13 +1271,17 @@ def _zv_lote_calcular(grupo: List[Any], params: Dict[str, Any]) -> List[Any]:
             float(np.ceil(np.log10(df_alvo["Freq"].max()) * 10.0) / 10.0),
         )
     lf = np.log10(df_alvo["Freq"])
-    df_fit = df_alvo[(lf >= faixa_log[0] - 1e-6) & (lf <= faixa_log[1] + 1e-6)].reset_index(drop=True)
+    df_fit = (
+        df_alvo[(lf >= faixa_log[0] - 1e-6) & (lf <= faixa_log[1] + 1e-6)]
+        .sort_values("Freq", ascending=False)
+        .reset_index(drop=True)
+    )
     if len(df_fit) < 8:
         raise ValueError("A janela de frequência tem menos de 8 pontos experimentais.")
 
     modo_peso = str(params.get("modo_peso", ZV_PESOS[0]))
     modo_indutor = str(params.get("modo_indutor", ZV_INDUTORES[0]))
-    ranking_raw, diag_info = executar_predicao_cnls_cached(
+    ranking_raw, diag_info = _executar_predicao_cnls_puro(
         tuple(float(x) for x in df_fit["Freq"].values),
         tuple(float(x) for x in df_fit["Z_real"].values),
         tuple(float(x) for x in df_fit["Z_imag"].values),
@@ -1185,17 +1310,25 @@ def _zv_lote_figura(sub: Any, id_saida: str, cfg_plot: dict) -> Any:
     melhor = sub.dados["melhor"]
     if id_saida == "esquema":
         fig = desenhar_esquema_zview(melhor, bool(cfg_plot.get("usar_virgula", True)))
-        fig.patch.set_facecolor("white")
-        return fig
+        try:
+            fig.patch.set_facecolor("white")
+            return fig
+        except Exception:
+            plt.close(fig)
+            raise
     df = sub.dados["df"]
     fig, ax = nova_figura_origin(cfg_plot, "Z' (Ω)", "-Z'' (Ω)", labelpad=7)
-    fig.patch.set_facecolor("white")
-    ax.plot(df["Z_real"], df["minus_Z_imag"], "o", color="#000000", markersize=4, label="Dados")
-    ax.plot(melhor.z_calc_real, -melhor.z_calc_imag, "-", color="#E60000", linewidth=1.6, label=f"Modelo: {melhor.codigo_zview}")
-    ax.set_aspect("equal", adjustable="datalim")
-    legenda_origin(ax, cfg_plot, loc="best")
-    fig.tight_layout()
-    return fig
+    try:
+        fig.patch.set_facecolor("white")
+        ax.plot(df["Z_real"], df["minus_Z_imag"], "o", color="#000000", markersize=4, label="Dados")
+        ax.plot(melhor.z_calc_real, -melhor.z_calc_imag, "-", color="#E60000", linewidth=1.6, label=f"Modelo: {melhor.codigo_zview}")
+        ax.set_aspect("equal", adjustable="datalim")
+        legenda_origin(ax, cfg_plot, loc="best")
+        fig.tight_layout()
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise
 
 
 def _zv_lote_figura_grupo(
@@ -1212,28 +1345,32 @@ def _zv_lote_figura_grupo(
 
     lw, ms = estilo_serie_cfg(cfg_plot)
     fig, ax = nova_figura_origin(cfg_plot, "Z' (Ω)", "-Z'' (Ω)", labelpad=7)
-    fig.patch.set_facecolor("white")
-    for idx, (amostra, sub) in enumerate(series):
-        df = sub.dados["df"]
-        melhor = sub.dados["melhor"]
-        cor = cor_da_paleta(idx, cfg_plot)
-        mk = MARCADORES_CONJUNTA[idx % len(MARCADORES_CONJUNTA)]
-        rot = rotulo_serie_grupo(amostra, sub, idx, rotulos_custom)
-        ax.plot(
-            df["Z_real"],
-            df["minus_Z_imag"],
-            mk,
-            color=cor,
-            markersize=max(3.2, ms - 0.4),
-            label=f"{rot} ({melhor.codigo_zview})",
-            zorder=3,
-        )
-        ax.plot(melhor.z_calc_real, -melhor.z_calc_imag, "-", color=cor, linewidth=max(1.1, lw), zorder=4)
-    ax.set_aspect("equal", adjustable="datalim")
-    aplicar_titulo_se_houver(ax, titulo_custom, cfg_plot)
-    legenda_origin(ax, cfg_plot, loc="best")
-    fig.tight_layout()
-    return fig
+    try:
+        fig.patch.set_facecolor("white")
+        for idx, (amostra, sub) in enumerate(series):
+            df = sub.dados["df"]
+            melhor = sub.dados["melhor"]
+            cor = cor_da_paleta(idx, cfg_plot)
+            mk = MARCADORES_CONJUNTA[idx % len(MARCADORES_CONJUNTA)]
+            rot = rotulo_serie_grupo(amostra, sub, idx, rotulos_custom)
+            ax.plot(
+                df["Z_real"],
+                df["minus_Z_imag"],
+                mk,
+                color=cor,
+                markersize=max(3.2, ms - 0.4),
+                label=f"{rot} ({melhor.codigo_zview})",
+                zorder=3,
+            )
+            ax.plot(melhor.z_calc_real, -melhor.z_calc_imag, "-", color=cor, linewidth=max(1.1, lw), zorder=4)
+        ax.set_aspect("equal", adjustable="datalim")
+        aplicar_titulo_se_houver(ax, titulo_custom, cfg_plot)
+        legenda_origin(ax, cfg_plot, loc="best")
+        fig.tight_layout()
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise
 
 
 def get_batch_spec() -> Any:
@@ -1591,10 +1728,14 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     )
     unid_zv_plot = zc4.selectbox("Unidade Gráfica", ["kΩ", "Ω", "MΩ"], index=0, key="zv_unid_p")
 
-    df_fit = df_alvo_zv[
-        (np.log10(df_alvo_zv["Freq"]) >= faixa_log_f[0] - 1e-6)
-        & (np.log10(df_alvo_zv["Freq"]) <= faixa_log_f[1] + 1e-6)
-    ].reset_index(drop=True)
+    df_fit = (
+        df_alvo_zv[
+            (np.log10(df_alvo_zv["Freq"]) >= faixa_log_f[0] - 1e-6)
+            & (np.log10(df_alvo_zv["Freq"]) <= faixa_log_f[1] + 1e-6)
+        ]
+        .sort_values("Freq", ascending=False)
+        .reset_index(drop=True)
+    )
 
     if len(df_fit) < 8:
         msg_aviso("Selecione uma janela de frequência com pelo menos 8 pontos experimentais.")
@@ -1604,14 +1745,18 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     zr_tup = tuple(float(x) for x in df_fit["Z_real"].values)
     zi_tup = tuple(float(x) for x in df_fit["Z_imag"].values)
 
-    with st.spinner("Ajustando biblioteca de circuitos ZView (resultado em cache para troca instantânea)..."):
-        ranking_raw, diag_info = executar_predicao_cnls_cached(
-            f_tup,
-            zr_tup,
-            zi_tup,
-            modo_peso=modo_peso_zv,
-            modo_indutor=modo_indutor_zv,
-        )
+    try:
+        with st.spinner("Ajustando biblioteca de circuitos ZView (resultado em cache para troca instantânea)..."):
+            ranking_raw, diag_info = executar_predicao_cnls_cached(
+                f_tup,
+                zr_tup,
+                zi_tup,
+                modo_peso=modo_peso_zv,
+                modo_indutor=modo_indutor_zv,
+            )
+    except ValueError as exc:
+        st.error(str(exc))
+        return
 
     ranking_modelos = [ResultadoCircuito(**d) for d in ranking_raw]
     if not ranking_modelos:
@@ -1700,9 +1845,11 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     # 3. DIAGRAMA ELÉTRICO + TABELA E EXPORTAÇÃO LIMPA PARA O ZVIEW
     st.markdown("#### 3. Diagrama Esquemático e Parâmetros Limpos para o ZView 2.9c")
     fig_circ = desenhar_esquema_zview(modelo_ativo, usar_virgula=usar_virgula)
-    st.pyplot(fig_circ)
-    botao_download_figura(fig_circ, f"Esquema_ZView_{modelo_ativo.id_modelo}", cfg_plot, "zv_schem")
-    plt.close(fig_circ)
+    try:
+        st.pyplot(fig_circ)
+        botao_download_figura(fig_circ, f"Esquema_ZView_{modelo_ativo.id_modelo}", cfg_plot, "zv_schem")
+    finally:
+        plt.close(fig_circ)
 
     col_guia, col_chutes = st.columns([1.1, 1.4])
     with col_guia:
@@ -1754,9 +1901,11 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             st.markdown("**Capacitâncias Efetivas Reais Extraídas (Hsu-Mansfeld & Brug):**")
             partes_deriv = []
             if "C1_eff (F)" in modelo_ativo.derivados:
+                c1_br = modelo_ativo.derivados["C1_brug (F)"]
+                c1_br_txt = f"{c1_br:.3e}\\text{{ F}}" if np.isfinite(c1_br) else "\\text{— (sem Rs)}"
                 partes_deriv.append(
                     f"- **Arco 1 (Alta f):** $C_{{1,\\text{{HM}}}} = {modelo_ativo.derivados['C1_eff (F)']:.3e}\\text{{ F}}$ "
-                    f"| $C_{{1,\\text{{Brug}}}} = {modelo_ativo.derivados['C1_brug (F)']:.3e}\\text{{ F}}$ "
+                    f"| $C_{{1,\\text{{Brug}}}} = {c1_br_txt}$ "
                     f"| $\\tau_1 = {modelo_ativo.derivados['tau1 (s)']:.3e}\\text{{ s}}$ "
                     f"($f_{{pico,1}} \\approx {modelo_ativo.derivados['f_pico1 (Hz)']:.1f}\\text{{ Hz}}$)"
                 )
@@ -1995,12 +2144,26 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         legenda_origin(ax_r, cfg_plot, loc="best", fontsize=max(8, cfg_plot["font_legend"] - 1))
         aplicar_estilo_origin(ax_r, cfg_plot, log_x=True)
 
-    fig_ver_dl: Optional[plt.Figure] = None
+    df_fit_csv = pd.DataFrame(
+        {
+            "Freq_Hz": f_fit,
+            "Z_real_exp_Ohm": df_fit["Z_real"].values,
+            "Z_imag_exp_Ohm": df_fit["Z_imag"].values,
+            "Z_real_fit_Ohm": modelo_ativo.z_calc_real,
+            "Z_imag_fit_Ohm": modelo_ativo.z_calc_imag,
+            "Residuo_Re_pct": res_re_pct,
+            "Residuo_Im_pct": res_im_pct,
+        }
+    )
     if layout_v4.startswith("Separados"):
-        fig_nyq_v4, ax_vn_s = plt.subplots(figsize=(cfg_plot["fig_w"], cfg_plot["fig_h"]), dpi=150)
-        fig_bode_v4, ax_vb_s = plt.subplots(figsize=(cfg_plot["fig_w"], cfg_plot["fig_h"]), dpi=150)
-        fig_res_v4, ax_vr_s = plt.subplots(figsize=(cfg_plot["fig_w"], cfg_plot["fig_h"]), dpi=150)
+        fig_nyq_v4: Optional[plt.Figure] = None
+        fig_bode_v4: Optional[plt.Figure] = None
+        fig_res_v4: Optional[plt.Figure] = None
         try:
+            fig_nyq_v4, ax_vn_s = plt.subplots(figsize=(cfg_plot["fig_w"], cfg_plot["fig_h"]), dpi=150)
+            fig_bode_v4, ax_vb_s = plt.subplots(figsize=(cfg_plot["fig_w"], cfg_plot["fig_h"]), dpi=150)
+            fig_res_v4, ax_vr_s = plt.subplots(figsize=(cfg_plot["fig_w"], cfg_plot["fig_h"]), dpi=150)
+
             _popular_nyquist(ax_vn_s)
             ax_vb2_s = _popular_bode(ax_vb_s)
             _aplicar_escala_v4(ax_vn_s, ax_vb_s, ax_vb2_s)
@@ -2021,35 +2184,31 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             st.pyplot(fig_res_v4)
             botao_download_figura(fig_res_v4, f"Residuos_Fit_ZView_{nome_alvo_zv}", cfg_plot, "zv_res_s")
         finally:
-            plt.close(fig_nyq_v4)
-            plt.close(fig_bode_v4)
-            plt.close(fig_res_v4)
+            if fig_nyq_v4 is not None:
+                plt.close(fig_nyq_v4)
+            if fig_bode_v4 is not None:
+                plt.close(fig_bode_v4)
+            if fig_res_v4 is not None:
+                plt.close(fig_res_v4)
+        botao_download_csv(
+            df_fit_csv,
+            f"Curvas_CNLS_{nome_alvo_zv}",
+            cfg_plot,
+            "zv_curves",
+            label="📊 Baixar Curva Experimental + Ajustada (.CSV)",
+        )
     else:
         fig_ver, (ax_vn, ax_vb, ax_vr) = plt.subplots(1, 3, figsize=(15.5, 4.6), dpi=140)
-        _popular_nyquist(ax_vn)
-        ax_vb2 = _popular_bode(ax_vb)
-        _popular_residuos(ax_vr)
-        _aplicar_escala_v4(ax_vn, ax_vb, ax_vb2)
-        plt.tight_layout()
-        st.pyplot(fig_ver)
-        fig_ver_dl = fig_ver
-
-    df_fit_csv = pd.DataFrame(
-        {
-            "Freq_Hz": f_fit,
-            "Z_real_exp_Ohm": df_fit["Z_real"].values,
-            "Z_imag_exp_Ohm": df_fit["Z_imag"].values,
-            "Z_real_fit_Ohm": modelo_ativo.z_calc_real,
-            "Z_imag_fit_Ohm": modelo_ativo.z_calc_imag,
-            "Residuo_Re_pct": res_re_pct,
-            "Residuo_Im_pct": res_im_pct,
-        }
-    )
-    if fig_ver_dl is not None:
         try:
+            _popular_nyquist(ax_vn)
+            ax_vb2 = _popular_bode(ax_vb)
+            _popular_residuos(ax_vr)
+            _aplicar_escala_v4(ax_vn, ax_vb, ax_vb2)
+            fig_ver.tight_layout()
+            st.pyplot(fig_ver)
             col_dl1, col_dl2 = st.columns(2)
             with col_dl1:
-                botao_download_figura(fig_ver_dl, f"Conferencia_Fit_ZView_{nome_alvo_zv}", cfg_plot, "zv_ver")
+                botao_download_figura(fig_ver, f"Conferencia_Fit_ZView_{nome_alvo_zv}", cfg_plot, "zv_ver")
             with col_dl2:
                 botao_download_csv(
                     df_fit_csv,
@@ -2059,15 +2218,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                     label="📊 Baixar Curva Experimental + Ajustada (.CSV)",
                 )
         finally:
-            plt.close(fig_ver_dl)
-    else:
-        botao_download_csv(
-            df_fit_csv,
-            f"Curvas_CNLS_{nome_alvo_zv}",
-            cfg_plot,
-            "zv_curves",
-            label="📊 Baixar Curva Experimental + Ajustada (.CSV)",
-        )
+            plt.close(fig_ver)
 
 
 def render(cfg_plot: dict) -> None:

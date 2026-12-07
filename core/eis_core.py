@@ -762,11 +762,34 @@ def _resolver_voigt_linear(
         cols_im.append(-w_min / w)
 
     idx_voigt_ini = len(cols_re)
+    log_w = np.log(w)
     for tau in taus:
-        wt = w * tau
-        denom = 1.0 + wt * wt
-        cols_re.append(1.0 / denom)
-        cols_im.append(-wt / denom)
+        if tau > 0.0 and np.isfinite(tau):
+            log_wt = log_w + float(np.log(tau))
+            re_col = np.ones_like(w)
+            im_col = np.zeros_like(w)
+            mask_mid = np.abs(log_wt) <= 100.0
+            mask_hi = log_wt > 100.0
+            mask_lo = log_wt < -100.0
+            if np.any(mask_mid):
+                wt_m = np.exp(log_wt[mask_mid])
+                denom_m = 1.0 + wt_m * wt_m
+                re_col[mask_mid] = 1.0 / denom_m
+                im_col[mask_mid] = -wt_m / denom_m
+            if np.any(mask_hi):
+                inv_wt_h = np.exp(-np.minimum(log_wt[mask_hi], 700.0))
+                re_col[mask_hi] = inv_wt_h * inv_wt_h
+                im_col[mask_hi] = -inv_wt_h
+            if np.any(mask_lo):
+                wt_l = np.exp(np.maximum(log_wt[mask_lo], -700.0))
+                im_col[mask_lo] = -wt_l
+        else:
+            wt = w * tau
+            denom = 1.0 + wt * wt
+            re_col = 1.0 / denom
+            im_col = -wt / denom
+        cols_re.append(re_col)
+        cols_im.append(im_col)
 
     a_re = np.column_stack(cols_re) / pesos[:, None]
     a_im = np.column_stack(cols_im) / pesos[:, None]
@@ -803,15 +826,20 @@ def validar_kramers_kronig(
     Executa a validação de consistência espectral Kramers-Kronig (Linear KK / Boukamp-Schönleber)
     utilizando elementos R-C Voigt com constantes de tempo distribuídas logaritmicamente.
     """
+    tol = float(tolerancia_pct)
+    if not np.isfinite(tol) or tol <= 0.0:
+        raise ValueError("`tolerancia_pct` deve ser um número finito e maior que zero.")
+
     f = np.asarray(freq, dtype=float)
     zr = np.asarray(z_real, dtype=float)
     zi = np.asarray(z_imag, dtype=float)
 
-    mask = np.isfinite(f) & (f > 0.0) & np.isfinite(zr) & np.isfinite(zi)
+    mask = np.isfinite(f) & (f > 0.0) & np.isfinite(2.0 * np.pi * f) & np.isfinite(zr) & np.isfinite(zi)
     f, zr, zi = f[mask], zr[mask], zi[mask]
     if len(f) < 4:
         raise ValueError("São necessários pelo menos 4 pontos válidos para validação Kramers-Kronig.")
-    if len(np.unique(f)) < 4:
+    n_unicas = int(len(np.unique(f)))
+    if n_unicas < 4:
         raise ValueError("São necessárias pelo menos 4 frequências distintas para validação Kramers-Kronig.")
 
     ordem = np.argsort(f)[::-1]
@@ -826,24 +854,24 @@ def validar_kramers_kronig(
     pesos = np.maximum(z_mod, 1e-12 * z_max)
 
     w_min, w_max = float(np.min(w)), float(np.max(w))
-    tau_min = 1.0 / w_max
-    tau_max = 1.0 / w_min
+    log_tau_min = -float(np.log10(w_max))
+    log_tau_max = -float(np.log10(w_min))
     avisos: List[str] = []
 
     n_extra = 1 + int(incluir_indutancia) + int(incluir_capacitancia)
-    m_max = max(2, min(len(f) - 1, 2 * len(f) - n_extra - 1, 45))
+    m_max = max(2, min(n_unicas - 1, 2 * n_unicas - n_extra - 1, 45))
 
     def _grade_taus(m_elem: int) -> np.ndarray:
         if m_elem <= 1:
-            return np.array([np.sqrt(tau_min * tau_max)], dtype=float)
-        return np.logspace(np.log10(tau_min), np.log10(tau_max), int(m_elem))
+            return np.array([10.0 ** (0.5 * (log_tau_min + log_tau_max))], dtype=float)
+        return np.logspace(log_tau_min, log_tau_max, int(m_elem))
 
     if n_elementos is not None:
         m_escolhido = max(2, min(int(n_elementos), m_max))
         taus = _grade_taus(m_escolhido)
         z_kk, mu, _ = _resolver_voigt_linear(w, z_exp, taus, pesos, incluir_indutancia, incluir_capacitancia)
     else:
-        decadas = max(0.5, float(np.log10(w_max / w_min)))
+        decadas = max(0.5, float(np.log10(w_max) - np.log10(w_min)))
         m_min = min(max(3, int(round(1.5 * decadas))), m_max)
         melhor_valido: Optional[Tuple[int, np.ndarray, np.ndarray, float, float]] = None
         melhor_geral: Optional[Tuple[int, np.ndarray, np.ndarray, float, float]] = None
@@ -873,7 +901,6 @@ def validar_kramers_kronig(
     residuo_re_pct = ((z_exp.real - z_kk.real) / pesos) * 100.0
     residuo_im_pct = ((z_exp.imag - z_kk.imag) / pesos) * 100.0
 
-    tol = float(tolerancia_pct)
     mascara_fora = (np.abs(residuo_re_pct) > tol) | (np.abs(residuo_im_pct) > tol)
     n_fora = int(np.sum(mascara_fora))
     frac_fora = float((n_fora / len(f)) * 100.0)
@@ -1538,6 +1565,18 @@ def analisar_espectro_eis(
     )
 
 
+def _sanear_escalar_registro(valor: Any) -> Any:
+    """Converte floats não-finitos (NaN/inf) em None antes de publicar no registro central."""
+    if isinstance(valor, bool) or valor is None or isinstance(valor, str):
+        return valor
+    if isinstance(valor, (int, np.integer)):
+        return int(valor)
+    if isinstance(valor, (float, np.floating)):
+        fval = float(valor)
+        return fval if np.isfinite(fval) else None
+    return valor
+
+
 def metricas_para_registro(analise: AnaliseEspectroEIS) -> Dict[str, Any]:
     """Extrai dicionário plano de escalares compatível com `core/resultados.py`."""
     m: Dict[str, Any] = dict(analise.metricas_espectrais)
@@ -1574,7 +1613,7 @@ def metricas_para_registro(analise: AnaliseEspectroEIS) -> Dict[str, Any]:
             m["C_eff_HM_2"] = float(aj.c_eff_hm["2"])
             m["C_eff_Brug_2"] = float(aj.c_eff_brug["2"])
             m["f_c_2"] = float(aj.freq_relaxacao["2"])
-    return m
+    return {k: _sanear_escalar_registro(v) for k, v in m.items()}
 
 
 # ==============================================================================
@@ -1684,82 +1723,86 @@ def plotar_nyquist_por_amostra(
         raise ValueError(f"Nenhum espectro disponível para a amostra '{amostra}'.")
 
     fig, ax = nova_figura_origin(cfg_plot, "Z' (Ω)", "-Z'' (Ω)", labelpad=7)
-    rotulos = _rotulo_unico_condicoes(analises_da_amostra, incluir_amostra=False)
-    handles_legenda: List[Line2D] = []
-    lw_fit, ms_exp = estilo_serie_cfg(cfg_plot)
+    try:
+        rotulos = _rotulo_unico_condicoes(analises_da_amostra, incluir_amostra=False)
+        handles_legenda: List[Line2D] = []
+        lw_fit, ms_exp = estilo_serie_cfg(cfg_plot)
 
-    for idx, (analise, rotulo) in enumerate(zip(analises_da_amostra, rotulos)):
-        rotulo_eff = (
-            str(rotulos_custom[idx]).strip()
-            if (rotulos_custom is not None and idx < len(rotulos_custom) and str(rotulos_custom[idx]).strip())
-            else rotulo
-        )
-        cor = (
-            str(cores_custom[idx]).strip()
-            if (cores_custom is not None and idx < len(cores_custom) and str(cores_custom[idx]).strip())
-            else _cor(idx, cfg_plot)
-        )
-        mk = _marcador(idx)
-        df = analise.espectro.df
-        ax.plot(
-            df["Z_real"].to_numpy(dtype=float),
-            df["minus_Z_imag"].to_numpy(dtype=float),
-            linestyle="none",
-            marker=mk,
-            markersize=ms_exp,
-            markerfacecolor=cor,
-            markeredgecolor=cor,
-            zorder=3,
-            label="_nolegend_",
-        )
-
-        tem_curva_fit = False
-        if mostrar_ajuste and analise.ajuste is not None:
-            f_arr = analise.ajuste.freq
-            f_denso = np.logspace(np.log10(float(np.min(f_arr))), np.log10(float(np.max(f_arr))), 200)
-            z_denso = calcular_impedancia_modelo(f_denso, analise.ajuste.modelo, analise.ajuste.parametros)
-            ax.plot(
-                z_denso.real,
-                -z_denso.imag,
-                linestyle="-",
-                color=cor,
-                linewidth=lw_fit,
-                zorder=4,
-                label="_nolegend_",
+        for idx, (analise, rotulo) in enumerate(zip(analises_da_amostra, rotulos)):
+            rotulo_eff = (
+                str(rotulos_custom[idx]).strip()
+                if (rotulos_custom is not None and idx < len(rotulos_custom) and str(rotulos_custom[idx]).strip())
+                else rotulo
             )
-            tem_curva_fit = True
-
-        handles_legenda.append(
-            Line2D(
-                [0],
-                [0],
-                color=cor,
+            cor = (
+                str(cores_custom[idx]).strip()
+                if (cores_custom is not None and idx < len(cores_custom) and str(cores_custom[idx]).strip())
+                else _cor(idx, cfg_plot)
+            )
+            mk = _marcador(idx)
+            df = analise.espectro.df
+            ax.plot(
+                df["Z_real"].to_numpy(dtype=float),
+                df["minus_Z_imag"].to_numpy(dtype=float),
+                linestyle="none",
                 marker=mk,
                 markersize=ms_exp,
-                linestyle="-" if tem_curva_fit else "none",
-                linewidth=lw_fit if tem_curva_fit else 0.0,
-                label=rotulo_eff,
+                markerfacecolor=cor,
+                markeredgecolor=cor,
+                zorder=3,
+                label="_nolegend_",
             )
+
+            tem_curva_fit = False
+            if mostrar_ajuste and analise.ajuste is not None:
+                f_arr = analise.ajuste.freq
+                f_denso = np.logspace(np.log10(float(np.min(f_arr))), np.log10(float(np.max(f_arr))), 200)
+                z_denso = calcular_impedancia_modelo(f_denso, analise.ajuste.modelo, analise.ajuste.parametros)
+                ax.plot(
+                    z_denso.real,
+                    -z_denso.imag,
+                    linestyle="-",
+                    color=cor,
+                    linewidth=lw_fit,
+                    zorder=4,
+                    label="_nolegend_",
+                )
+                tem_curva_fit = True
+
+            handles_legenda.append(
+                Line2D(
+                    [0],
+                    [0],
+                    color=cor,
+                    marker=mk,
+                    markersize=ms_exp,
+                    linestyle="-" if tem_curva_fit else "none",
+                    linewidth=lw_fit if tem_curva_fit else 0.0,
+                    label=rotulo_eff,
+                )
+            )
+
+        xlim, ylim = limites_eixos or calcular_limites_nyquist(
+            analises_da_amostra, aspecto_1_1=aspecto_1_1
         )
+        ax.set_xlim(xlim)
+        ax.set_ylim(ylim)
+        if ylim[0] < 0.0:
+            ax.axhline(0.0, color="black", linewidth=0.75, linestyle="--", zorder=1)
+        if aspecto_1_1:
+            ax.set_aspect("equal", adjustable="box")
 
-    xlim, ylim = limites_eixos or calcular_limites_nyquist(
-        analises_da_amostra, aspecto_1_1=aspecto_1_1
-    )
-    ax.set_xlim(xlim)
-    ax.set_ylim(ylim)
-    if ylim[0] < 0.0:
-        ax.axhline(0.0, color="black", linewidth=0.75, linestyle="--", zorder=1)
-    if aspecto_1_1:
-        ax.set_aspect("equal", adjustable="box")
-
-    ax.set_title(
-        titulo.strip() if (titulo and titulo.strip()) else f"Nyquist — {amostra}",
-        fontsize=int(cfg_plot.get("font_labels", 12)),
-        pad=8,
-    )
-    legenda_origin(ax, cfg_plot, loc="best", handles=handles_legenda)
-    fig.tight_layout()
-    return fig
+        ax.set_title(
+            titulo.strip() if (titulo and titulo.strip()) else f"Nyquist — {amostra}",
+            fontsize=int(cfg_plot.get("font_labels", 12)),
+            pad=8,
+        )
+        legenda_origin(ax, cfg_plot, loc="best", handles=handles_legenda)
+        fig.tight_layout()
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise
 
 
 def gerar_figuras_nyquist_por_amostra(
@@ -1785,22 +1828,27 @@ def gerar_figuras_nyquist_por_amostra(
         else None
     )
     figuras: "OrderedDict[str, Figure]" = OrderedDict()
-    for am, pares_grupo in por_amostra.items():
-        chaves_gr = [ch for ch, _ in pares_grupo]
-        grupo = [a for _, a in pares_grupo]
-        rot_gr = [str(rotulos_custom.get(ch, "")).strip() for ch in chaves_gr] if rotulos_custom else None
-        cor_gr = [str(cores_custom.get(ch, "")).strip() for ch in chaves_gr] if cores_custom else None
-        figuras[am] = plotar_nyquist_por_amostra(
-            am,
-            grupo,
-            cfg_plot,
-            aspecto_1_1=aspecto_1_1,
-            limites_eixos=limites_globais,
-            mostrar_ajuste=mostrar_ajuste,
-            rotulos_custom=rot_gr,
-            cores_custom=cor_gr,
-        )
-    return figuras
+    try:
+        for am, pares_grupo in por_amostra.items():
+            chaves_gr = [ch for ch, _ in pares_grupo]
+            grupo = [a for _, a in pares_grupo]
+            rot_gr = [str(rotulos_custom.get(ch, "")).strip() for ch in chaves_gr] if rotulos_custom else None
+            cor_gr = [str(cores_custom.get(ch, "")).strip() for ch in chaves_gr] if cores_custom else None
+            figuras[am] = plotar_nyquist_por_amostra(
+                am,
+                grupo,
+                cfg_plot,
+                aspecto_1_1=aspecto_1_1,
+                limites_eixos=limites_globais,
+                mostrar_ajuste=mostrar_ajuste,
+                rotulos_custom=rot_gr,
+                cores_custom=cor_gr,
+            )
+        return figuras
+    except Exception:
+        for fig_aberta in figuras.values():
+            plt.close(fig_aberta)
+        raise
 
 
 def plotar_bode_comparativo(
@@ -1823,100 +1871,103 @@ def plotar_bode_comparativo(
     fig_w = float(cfg_plot.get("fig_w", 7.8))
     fig_h = float(cfg_plot.get("fig_h", 5.5)) * 1.25
     fig, (ax_mod, ax_ph) = plt.subplots(2, 1, figsize=(fig_w, fig_h), dpi=150, sharex=True)
+    try:
+        rotulos = _rotulo_unico_condicoes(analises, incluir_amostra=True)
+        handles_legenda: List[Line2D] = []
+        lw_fit, ms_exp = estilo_serie_cfg(cfg_plot)
 
-    rotulos = _rotulo_unico_condicoes(analises, incluir_amostra=True)
-    handles_legenda: List[Line2D] = []
-    lw_fit, ms_exp = estilo_serie_cfg(cfg_plot)
+        for idx, (analise, rotulo) in enumerate(zip(analises, rotulos)):
+            rotulo_eff = (
+                str(rotulos_custom[idx]).strip()
+                if (rotulos_custom is not None and idx < len(rotulos_custom) and str(rotulos_custom[idx]).strip())
+                else rotulo
+            )
+            cor = (
+                str(cores_custom[idx]).strip()
+                if (cores_custom is not None and idx < len(cores_custom) and str(cores_custom[idx]).strip())
+                else _cor(idx, cfg_plot)
+            )
+            mk = _marcador(idx)
+            df = analise.espectro.df
+            f_exp = df["Freq"].to_numpy(dtype=float)
 
-    for idx, (analise, rotulo) in enumerate(zip(analises, rotulos)):
-        rotulo_eff = (
-            str(rotulos_custom[idx]).strip()
-            if (rotulos_custom is not None and idx < len(rotulos_custom) and str(rotulos_custom[idx]).strip())
-            else rotulo
-        )
-        cor = (
-            str(cores_custom[idx]).strip()
-            if (cores_custom is not None and idx < len(cores_custom) and str(cores_custom[idx]).strip())
-            else _cor(idx, cfg_plot)
-        )
-        mk = _marcador(idx)
-        df = analise.espectro.df
-        f_exp = df["Freq"].to_numpy(dtype=float)
-
-        ax_mod.plot(
-            f_exp,
-            df["Z_mod"].to_numpy(dtype=float),
-            linestyle="none",
-            marker=mk,
-            markersize=max(3.2, ms_exp - 0.5),
-            color=cor,
-            zorder=3,
-            label="_nolegend_",
-        )
-        ax_ph.plot(
-            f_exp,
-            -df["Phase_deg"].to_numpy(dtype=float),
-            linestyle="none",
-            marker=mk,
-            markersize=max(3.2, ms_exp - 0.5),
-            color=cor,
-            zorder=3,
-            label="_nolegend_",
-        )
-
-        tem_fit = False
-        if mostrar_ajuste and analise.ajuste is not None:
-            f_arr = analise.ajuste.freq
-            f_denso = np.logspace(np.log10(float(np.min(f_arr))), np.log10(float(np.max(f_arr))), 200)
-            z_denso = calcular_impedancia_modelo(f_denso, analise.ajuste.modelo, analise.ajuste.parametros)
-            ax_mod.plot(f_denso, np.abs(z_denso), "-", color=cor, linewidth=lw_fit, zorder=4, label="_nolegend_")
-            ax_ph.plot(
-                f_denso,
-                -np.rad2deg(np.angle(z_denso)),
-                "-",
+            ax_mod.plot(
+                f_exp,
+                df["Z_mod"].to_numpy(dtype=float),
+                linestyle="none",
+                marker=mk,
+                markersize=max(3.2, ms_exp - 0.5),
                 color=cor,
-                linewidth=lw_fit,
-                zorder=4,
+                zorder=3,
                 label="_nolegend_",
             )
-            tem_fit = True
-
-        handles_legenda.append(
-            Line2D(
-                [0],
-                [0],
-                color=cor,
+            ax_ph.plot(
+                f_exp,
+                -df["Phase_deg"].to_numpy(dtype=float),
+                linestyle="none",
                 marker=mk,
-                markersize=max(3.5, ms_exp - 0.3),
-                linestyle="-" if tem_fit else "none",
-                linewidth=lw_fit if tem_fit else 0.0,
-                label=rotulo_eff,
+                markersize=max(3.2, ms_exp - 0.5),
+                color=cor,
+                zorder=3,
+                label="_nolegend_",
             )
-        )
 
-    font_labels = int(cfg_plot.get("font_labels", 12))
-    usar_virgula = bool(cfg_plot.get("usar_virgula", True))
+            tem_fit = False
+            if mostrar_ajuste and analise.ajuste is not None:
+                f_arr = analise.ajuste.freq
+                f_denso = np.logspace(np.log10(float(np.min(f_arr))), np.log10(float(np.max(f_arr))), 200)
+                z_denso = calcular_impedancia_modelo(f_denso, analise.ajuste.modelo, analise.ajuste.parametros)
+                ax_mod.plot(f_denso, np.abs(z_denso), "-", color=cor, linewidth=lw_fit, zorder=4, label="_nolegend_")
+                ax_ph.plot(
+                    f_denso,
+                    -np.rad2deg(np.angle(z_denso)),
+                    "-",
+                    color=cor,
+                    linewidth=lw_fit,
+                    zorder=4,
+                    label="_nolegend_",
+                )
+                tem_fit = True
 
-    ax_mod.set_yscale("log")
-    ax_mod.set_ylabel("|Z| (Ω)", fontsize=font_labels, labelpad=6)
-    ax_ph.set_ylabel("-Fase (°)", fontsize=font_labels, labelpad=6)
-    ax_ph.set_xlabel("Frequência (Hz)", fontsize=font_labels, labelpad=6)
+            handles_legenda.append(
+                Line2D(
+                    [0],
+                    [0],
+                    color=cor,
+                    marker=mk,
+                    markersize=max(3.5, ms_exp - 0.3),
+                    linestyle="-" if tem_fit else "none",
+                    linewidth=lw_fit if tem_fit else 0.0,
+                    label=rotulo_eff,
+                )
+            )
 
-    aplicar_estilo_origin(ax_mod, cfg_plot, log_x=True, log_y=True)
-    ax_mod.yaxis.set_major_locator(ticker.LogLocator(base=10.0, numticks=10))
-    ax_mod.yaxis.set_major_formatter(ticker.LogFormatterMathtext(base=10.0))
+        font_labels = int(cfg_plot.get("font_labels", 12))
+        usar_virgula = bool(cfg_plot.get("usar_virgula", True))
 
-    aplicar_estilo_origin(ax_ph, cfg_plot, log_x=True, log_y=False)
-    formatar_eixo_freq_bode(ax_ph, usar_virgula=usar_virgula, notacao_potencia=notacao_potencia_freq)
-    formatar_eixo_freq_bode(ax_mod, usar_virgula=usar_virgula, notacao_potencia=notacao_potencia_freq)
-    ax_mod.tick_params(axis="x", labelbottom=False)
+        ax_mod.set_yscale("log")
+        ax_mod.set_ylabel("|Z| (Ω)", fontsize=font_labels, labelpad=6)
+        ax_ph.set_ylabel("-Fase (°)", fontsize=font_labels, labelpad=6)
+        ax_ph.set_xlabel("Frequência (Hz)", fontsize=font_labels, labelpad=6)
 
-    if titulo and titulo.strip():
-        ax_mod.set_title(titulo.strip(), fontsize=font_labels, pad=8)
+        aplicar_estilo_origin(ax_mod, cfg_plot, log_x=True, log_y=True)
+        ax_mod.yaxis.set_major_locator(ticker.LogLocator(base=10.0, numticks=10))
+        ax_mod.yaxis.set_major_formatter(ticker.LogFormatterMathtext(base=10.0))
 
-    legenda_origin(ax_mod, cfg_plot, loc="best", handles=handles_legenda)
-    fig.tight_layout()
-    return fig
+        aplicar_estilo_origin(ax_ph, cfg_plot, log_x=True, log_y=False)
+        formatar_eixo_freq_bode(ax_ph, usar_virgula=usar_virgula, notacao_potencia=notacao_potencia_freq)
+        formatar_eixo_freq_bode(ax_mod, usar_virgula=usar_virgula, notacao_potencia=notacao_potencia_freq)
+        ax_mod.tick_params(axis="x", labelbottom=False)
+
+        if titulo and titulo.strip():
+            ax_mod.set_title(titulo.strip(), fontsize=font_labels, pad=8)
+
+        legenda_origin(ax_mod, cfg_plot, loc="best", handles=handles_legenda)
+        fig.tight_layout()
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise
 
 
 def _plotar_painel_residuos(
@@ -2025,73 +2076,88 @@ def plotar_residuos_kk_ajuste(
 
     if mostrar_ambos:
         fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(fig_w, fig_h), dpi=150, sharex=True)
-        kk = analise.kk
-        aj = analise.ajuste
-        assert aj is not None
-        _plotar_painel_residuos(
-            ax1,
-            kk.freq,
-            kk.residuo_re_pct,
-            kk.residuo_im_pct,
-            kk.tolerancia_pct,
-            kk.mascara_fora_tolerancia,
-            f"Kramers-Kronig (M={kk.n_elementos_voigt}, μ={kk.mu:.2f}, RMS={kk.rms_total_pct:.2f}%)",
-            cfg_plot,
-            notacao_potencia_freq,
-        )
-        ax1.tick_params(axis="x", labelbottom=False)
-        _plotar_painel_residuos(
-            ax2,
-            aj.freq,
-            aj.residuo_re_pct,
-            aj.residuo_im_pct,
-            kk.tolerancia_pct,
-            None,
-            f"Ajuste EEC: {aj.modelo} (χ²_red={aj.chi2_red:.3e}, RMS={aj.erro_rms_pct:.2f}%)",
-            cfg_plot,
-            notacao_potencia_freq,
-        )
-        ax2.set_xlabel("Frequência (Hz)", fontsize=font_labels, labelpad=6)
-        if titulo and titulo.strip():
-            fig.suptitle(titulo.strip(), fontsize=font_labels, y=0.995)
-        else:
-            fig.suptitle(f"Diagnóstico de Resíduos — {ident}", fontsize=font_labels, y=0.995)
+        try:
+            kk = analise.kk
+            aj = analise.ajuste
+            assert aj is not None
+            _plotar_painel_residuos(
+                ax1,
+                kk.freq,
+                kk.residuo_re_pct,
+                kk.residuo_im_pct,
+                kk.tolerancia_pct,
+                kk.mascara_fora_tolerancia,
+                f"Kramers-Kronig (M={kk.n_elementos_voigt}, μ={kk.mu:.2f}, RMS={kk.rms_total_pct:.2f}%)",
+                cfg_plot,
+                notacao_potencia_freq,
+            )
+            ax1.tick_params(axis="x", labelbottom=False)
+            _plotar_painel_residuos(
+                ax2,
+                aj.freq,
+                aj.residuo_re_pct,
+                aj.residuo_im_pct,
+                kk.tolerancia_pct,
+                None,
+                f"Ajuste EEC: {aj.modelo} (χ²_red={aj.chi2_red:.3e}, RMS={aj.erro_rms_pct:.2f}%)",
+                cfg_plot,
+                notacao_potencia_freq,
+            )
+            ax2.set_xlabel("Frequência (Hz)", fontsize=font_labels, labelpad=6)
+            if titulo and titulo.strip():
+                fig.suptitle(titulo.strip(), fontsize=font_labels, y=0.995)
+            else:
+                fig.suptitle(f"Diagnóstico de Resíduos — {ident}", fontsize=font_labels, y=0.995)
+            fig.tight_layout()
+            return fig
+        except Exception:
+            plt.close(fig)
+            raise
     elif mostrar_apenas_ajuste:
         aj = analise.ajuste
         assert aj is not None
         fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=150)
-        _plotar_painel_residuos(
-            ax,
-            aj.freq,
-            aj.residuo_re_pct,
-            aj.residuo_im_pct,
-            analise.kk.tolerancia_pct,
-            None,
-            titulo.strip() if (titulo and titulo.strip()) else f"Resíduos Ajuste EEC ({aj.modelo}) — {ident}",
-            cfg_plot,
-            notacao_potencia_freq,
-        )
-        ax.set_xlabel("Frequência (Hz)", fontsize=font_labels, labelpad=6)
+        try:
+            _plotar_painel_residuos(
+                ax,
+                aj.freq,
+                aj.residuo_re_pct,
+                aj.residuo_im_pct,
+                analise.kk.tolerancia_pct,
+                None,
+                titulo.strip() if (titulo and titulo.strip()) else f"Resíduos Ajuste EEC ({aj.modelo}) — {ident}",
+                cfg_plot,
+                notacao_potencia_freq,
+            )
+            ax.set_xlabel("Frequência (Hz)", fontsize=font_labels, labelpad=6)
+            fig.tight_layout()
+            return fig
+        except Exception:
+            plt.close(fig)
+            raise
     else:
         kk = analise.kk
         fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=150)
-        _plotar_painel_residuos(
-            ax,
-            kk.freq,
-            kk.residuo_re_pct,
-            kk.residuo_im_pct,
-            kk.tolerancia_pct,
-            kk.mascara_fora_tolerancia,
-            titulo.strip()
-            if (titulo and titulo.strip())
-            else f"Resíduos Kramers-Kronig — {ident} (RMS={kk.rms_total_pct:.2f}%)",
-            cfg_plot,
-            notacao_potencia_freq,
-        )
-        ax.set_xlabel("Frequência (Hz)", fontsize=font_labels, labelpad=6)
-
-    fig.tight_layout()
-    return fig
+        try:
+            _plotar_painel_residuos(
+                ax,
+                kk.freq,
+                kk.residuo_re_pct,
+                kk.residuo_im_pct,
+                kk.tolerancia_pct,
+                kk.mascara_fora_tolerancia,
+                titulo.strip()
+                if (titulo and titulo.strip())
+                else f"Resíduos Kramers-Kronig — {ident} (RMS={kk.rms_total_pct:.2f}%)",
+                cfg_plot,
+                notacao_potencia_freq,
+            )
+            ax.set_xlabel("Frequência (Hz)", fontsize=font_labels, labelpad=6)
+            fig.tight_layout()
+            return fig
+        except Exception:
+            plt.close(fig)
+            raise
 
 
 # ==============================================================================
@@ -2359,13 +2425,19 @@ def escrever_pacote_eis_no_zip(
             rotulos_custom=rotulos_custom,
             cores_custom=cores_custom,
         )
-        for am, fig in figs_nyq.items():
-            try:
-                raw, ext = _fig_para_bytes(fig, cfg_efetivo)
-                _gravar_bytes(f"{pref}figuras/nyquist/nyquist_{_nome_seguro_arquivo(am)}.{ext}", raw)
-            except Exception as exc:  # noqa: BLE001
-                falhas.append(f"Nyquist ({am}): {type(exc).__name__}: {exc}")
-            finally:
+        vistos_nyq: Dict[str, int] = {}
+        try:
+            for am, fig in figs_nyq.items():
+                try:
+                    base_nyq = f"nyquist_{_nome_seguro_arquivo(am)}"
+                    vistos_nyq[base_nyq] = vistos_nyq.get(base_nyq, 0) + 1
+                    nome_nyq = base_nyq if vistos_nyq[base_nyq] == 1 else f"{base_nyq}_{vistos_nyq[base_nyq]}"
+                    raw, ext = _fig_para_bytes(fig, cfg_efetivo)
+                    _gravar_bytes(f"{pref}figuras/nyquist/{nome_nyq}.{ext}", raw)
+                except Exception as exc:  # noqa: BLE001
+                    falhas.append(f"Nyquist ({am}): {type(exc).__name__}: {exc}")
+        finally:
+            for fig in figs_nyq.values():
                 plt.close(fig)
 
     if incluir_bode:
@@ -2439,28 +2511,28 @@ def exportar_pacote_zip_eis(
         if (preset_id or palette_override)
         else dict(cfg_plot or {})
     )
-    pacote = PacoteExportacaoZip(
+    with PacoteExportacaoZip(
         cfg_efetivo,
         metadados={
             "origem": "eis_quantitativo",
             "n_espectros": len(analises),
             "amostras": sorted({a.espectro.metadados.amostra for a in analises}),
         },
-    )
-    falhas = escrever_pacote_eis_no_zip(
-        pacote.zipfile,
-        analises,
-        cfg_efetivo,
-        aspecto_1_1=aspecto_1_1,
-        unificar_limites_nyquist=unificar_limites_nyquist,
-        notacao_potencia_freq=notacao_potencia_freq,
-        incluir_nyquist=incluir_nyquist,
-        incluir_bode=incluir_bode,
-        incluir_residuos=incluir_residuos,
-        pacote_rastreador=pacote,
-        rotulos_custom=rotulos_custom,
-        cores_custom=cores_custom,
-    )
-    for f_msg in falhas:
-        pacote.registrar_aviso(f_msg)
-    return pacote.finalizar(incluir_manifesto=True)
+    ) as pacote:
+        falhas = escrever_pacote_eis_no_zip(
+            pacote.zipfile,
+            analises,
+            cfg_efetivo,
+            aspecto_1_1=aspecto_1_1,
+            unificar_limites_nyquist=unificar_limites_nyquist,
+            notacao_potencia_freq=notacao_potencia_freq,
+            incluir_nyquist=incluir_nyquist,
+            incluir_bode=incluir_bode,
+            incluir_residuos=incluir_residuos,
+            pacote_rastreador=pacote,
+            rotulos_custom=rotulos_custom,
+            cores_custom=cores_custom,
+        )
+        for f_msg in falhas:
+            pacote.registrar_aviso(f_msg)
+        return pacote.finalizar(incluir_manifesto=True)

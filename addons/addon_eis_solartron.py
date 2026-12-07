@@ -185,12 +185,16 @@ def _eis_lote_figura(sub: Any, id_saida: str, cfg_plot: dict) -> Any:
     df = sub.dados["df"]
     if id_saida == "nyquist":
         fig, ax = nova_figura_origin(cfg_plot, "Z' (Ω)", "-Z'' (Ω)", labelpad=7)
-        fig.patch.set_facecolor("white")
-        ax.plot(df["Z_real"], df["minus_Z_imag"], "o-", color="#1F618D", markersize=4, linewidth=1.2, label="Dados")
-        ax.set_aspect("equal", adjustable="datalim")
-        legenda_origin(ax, cfg_plot, loc="best")
-        fig.tight_layout()
-        return fig
+        try:
+            fig.patch.set_facecolor("white")
+            ax.plot(df["Z_real"], df["minus_Z_imag"], "o-", color="#1F618D", markersize=4, linewidth=1.2, label="Dados")
+            ax.set_aspect("equal", adjustable="datalim")
+            legenda_origin(ax, cfg_plot, loc="best")
+            fig.tight_layout()
+            return fig
+        except Exception:
+            plt.close(fig)
+            raise
     fig, (ax1, ax2) = plt.subplots(
         2,
         1,
@@ -198,18 +202,22 @@ def _eis_lote_figura(sub: Any, id_saida: str, cfg_plot: dict) -> Any:
         dpi=150,
         sharex=True,
     )
-    fig.patch.set_facecolor("white")
-    ax1.plot(df["Freq"], df["Z_mod"], "o-", color="#1F618D", markersize=3.5, linewidth=1.2)
-    ax2.plot(df["Freq"], -df["Phase_deg"], "s-", color="#E60000", markersize=3.5, linewidth=1.2)
-    ax1.set_yscale("log")
-    ax1.set_ylabel("|Z| (Ω)", fontsize=int(cfg_plot.get("font_labels", 12)))
-    ax2.set_ylabel("-Fase (°)", fontsize=int(cfg_plot.get("font_labels", 12)))
-    ax2.set_xlabel("Frequência (Hz)", fontsize=int(cfg_plot.get("font_labels", 12)))
-    aplicar_estilo_origin(ax1, cfg_plot, log_y=True)
-    aplicar_estilo_origin(ax2, cfg_plot)
-    formatar_eixo_freq_bode(ax2, bool(cfg_plot.get("usar_virgula", True)))
-    fig.tight_layout()
-    return fig
+    try:
+        fig.patch.set_facecolor("white")
+        ax1.plot(df["Freq"], df["Z_mod"], "o-", color="#1F618D", markersize=3.5, linewidth=1.2)
+        ax2.plot(df["Freq"], -df["Phase_deg"], "s-", color="#E60000", markersize=3.5, linewidth=1.2)
+        ax1.set_yscale("log")
+        ax1.set_ylabel("|Z| (Ω)", fontsize=int(cfg_plot.get("font_labels", 12)))
+        ax2.set_ylabel("-Fase (°)", fontsize=int(cfg_plot.get("font_labels", 12)))
+        ax2.set_xlabel("Frequência (Hz)", fontsize=int(cfg_plot.get("font_labels", 12)))
+        aplicar_estilo_origin(ax1, cfg_plot, log_y=True)
+        aplicar_estilo_origin(ax2, cfg_plot)
+        formatar_eixo_freq_bode(ax2, bool(cfg_plot.get("usar_virgula", True)))
+        fig.tight_layout()
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise
 
 
 def _eis_lote_figura_grupo(
@@ -225,25 +233,29 @@ def _eis_lote_figura_grupo(
     lw, ms = estilo_serie_cfg(cfg_plot)
     if id_saida == "nyquist":
         fig, ax = nova_figura_origin(cfg_plot, "Z' (Ω)", "-Z'' (Ω)", labelpad=7)
-        fig.patch.set_facecolor("white")
-        for idx, (amostra, sub) in enumerate(series):
-            df = sub.dados["df"]
-            mk = MARCADORES_CONJUNTA[idx % len(MARCADORES_CONJUNTA)]
-            ax.plot(
-                df["Z_real"],
-                df["minus_Z_imag"],
-                f"{mk}-",
-                color=cor_da_paleta(idx, cfg_plot),
-                markersize=max(3.2, ms - 0.4),
-                linewidth=max(1.0, lw * 0.9),
-                label=rotulo_serie_grupo(amostra, sub, idx, rotulos_custom),
-                zorder=3,
-            )
-        ax.set_aspect("equal", adjustable="datalim")
-        aplicar_titulo_se_houver(ax, titulo_custom, cfg_plot)
-        legenda_origin(ax, cfg_plot, loc="best")
-        fig.tight_layout()
-        return fig
+        try:
+            fig.patch.set_facecolor("white")
+            for idx, (amostra, sub) in enumerate(series):
+                df = sub.dados["df"]
+                mk = MARCADORES_CONJUNTA[idx % len(MARCADORES_CONJUNTA)]
+                ax.plot(
+                    df["Z_real"],
+                    df["minus_Z_imag"],
+                    f"{mk}-",
+                    color=cor_da_paleta(idx, cfg_plot),
+                    markersize=max(3.2, ms - 0.4),
+                    linewidth=max(1.0, lw * 0.9),
+                    label=rotulo_serie_grupo(amostra, sub, idx, rotulos_custom),
+                    zorder=3,
+                )
+            ax.set_aspect("equal", adjustable="datalim")
+            aplicar_titulo_se_houver(ax, titulo_custom, cfg_plot)
+            legenda_origin(ax, cfg_plot, loc="best")
+            fig.tight_layout()
+            return fig
+        except Exception:
+            plt.close(fig)
+            raise
 
     fig, (ax1, ax2) = plt.subplots(
         2,
@@ -252,25 +264,29 @@ def _eis_lote_figura_grupo(
         dpi=150,
         sharex=True,
     )
-    fig.patch.set_facecolor("white")
-    for idx, (amostra, sub) in enumerate(series):
-        df = sub.dados["df"]
-        cor = cor_da_paleta(idx, cfg_plot)
-        mk = MARCADORES_CONJUNTA[idx % len(MARCADORES_CONJUNTA)]
-        rot = rotulo_serie_grupo(amostra, sub, idx, rotulos_custom)
-        ax1.plot(df["Freq"], df["Z_mod"], f"{mk}-", color=cor, markersize=max(3.0, ms - 0.8), linewidth=max(1.0, lw * 0.85), label=rot)
-        ax2.plot(df["Freq"], -df["Phase_deg"], f"{mk}-", color=cor, markersize=max(3.0, ms - 0.8), linewidth=max(1.0, lw * 0.85), label=rot)
-    ax1.set_yscale("log")
-    ax1.set_ylabel("|Z| (Ω)", fontsize=int(cfg_plot.get("font_labels", 12)))
-    ax2.set_ylabel("-Fase (°)", fontsize=int(cfg_plot.get("font_labels", 12)))
-    ax2.set_xlabel("Frequência (Hz)", fontsize=int(cfg_plot.get("font_labels", 12)))
-    aplicar_estilo_origin(ax1, cfg_plot, log_y=True)
-    aplicar_estilo_origin(ax2, cfg_plot)
-    formatar_eixo_freq_bode(ax2, bool(cfg_plot.get("usar_virgula", True)))
-    aplicar_titulo_se_houver(ax1, titulo_custom, cfg_plot)
-    legenda_origin(ax1, cfg_plot, loc="best")
-    fig.tight_layout()
-    return fig
+    try:
+        fig.patch.set_facecolor("white")
+        for idx, (amostra, sub) in enumerate(series):
+            df = sub.dados["df"]
+            cor = cor_da_paleta(idx, cfg_plot)
+            mk = MARCADORES_CONJUNTA[idx % len(MARCADORES_CONJUNTA)]
+            rot = rotulo_serie_grupo(amostra, sub, idx, rotulos_custom)
+            ax1.plot(df["Freq"], df["Z_mod"], f"{mk}-", color=cor, markersize=max(3.0, ms - 0.8), linewidth=max(1.0, lw * 0.85), label=rot)
+            ax2.plot(df["Freq"], -df["Phase_deg"], f"{mk}-", color=cor, markersize=max(3.0, ms - 0.8), linewidth=max(1.0, lw * 0.85), label=rot)
+        ax1.set_yscale("log")
+        ax1.set_ylabel("|Z| (Ω)", fontsize=int(cfg_plot.get("font_labels", 12)))
+        ax2.set_ylabel("-Fase (°)", fontsize=int(cfg_plot.get("font_labels", 12)))
+        ax2.set_xlabel("Frequência (Hz)", fontsize=int(cfg_plot.get("font_labels", 12)))
+        aplicar_estilo_origin(ax1, cfg_plot, log_y=True)
+        aplicar_estilo_origin(ax2, cfg_plot)
+        formatar_eixo_freq_bode(ax2, bool(cfg_plot.get("usar_virgula", True)))
+        aplicar_titulo_se_houver(ax1, titulo_custom, cfg_plot)
+        legenda_origin(ax1, cfg_plot, loc="best")
+        fig.tight_layout()
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise
 
 
 def get_batch_spec() -> Any:
@@ -718,213 +734,215 @@ def render(cfg_plot: dict) -> None:
         lim_nyq_z = None
 
     # ==========================================================================
-    # 1. CONSTRUÇÃO DO DIAGRAMA DE BODE
+    # 1. CONSTRUÇÃO DO DIAGRAMA DE BODE E 2. DIAGRAMA DE NYQUIST
     # ==========================================================================
-    fig_bode, ax_b1 = plt.subplots(figsize=(cfg_plot["fig_w"], cfg_plot["fig_h"]), dpi=150)
-    ax_b2 = ax_b1.twinx()
+    fig_bode: Optional[plt.Figure] = None
+    fig_nyq: Optional[plt.Figure] = None
+    try:
+        fig_bode, ax_b1 = plt.subplots(figsize=(cfg_plot["fig_w"], cfg_plot["fig_h"]), dpi=150)
+        ax_b2 = ax_b1.twinx()
 
-    handles_esq, handles_dir = [], []
-    eh_bode_re_im = modo_bode_sel.startswith("Z'")
-    eh_log_mod = modo_bode_sel.startswith("log₁₀")
+        handles_esq, handles_dir = [], []
+        eh_bode_re_im = modo_bode_sel.startswith("Z'")
+        eh_log_mod = modo_bode_sel.startswith("log₁₀")
 
-    for c in curvas_ativas:
-        f_arr = c["df"]["Freq"].values
+        for c in curvas_ativas:
+            f_arr = c["df"]["Freq"].values
+            if eh_bode_re_im:
+                y1 = c["df"]["Z_real"].values / div_z
+                y2 = c["df"]["minus_Z_imag"].values / div_z
+                (l1,) = ax_b1.plot(
+                    f_arr,
+                    y1,
+                    marker=c["marker"],
+                    color=c["color"],
+                    markerfacecolor=c["color"],
+                    markeredgecolor=c["color"],
+                    markersize=5.0,
+                    linewidth=1.2,
+                    label=c["label"],
+                )
+                (l2,) = ax_b2.plot(
+                    f_arr,
+                    y2,
+                    marker=c["marker"],
+                    color=c["color"],
+                    markerfacecolor="white",
+                    markeredgecolor=c["color"],
+                    markeredgewidth=1.1,
+                    markersize=5.0,
+                    linewidth=1.1,
+                    label=c["label"],
+                )
+            else:
+                y1 = c["df"]["Z_mod"].values / div_z
+                y2 = -c["df"]["Phase_deg"].values
+                (l1,) = ax_b1.plot(
+                    f_arr,
+                    y1,
+                    marker=c["marker"],
+                    color=c["color"],
+                    markerfacecolor=c["color"],
+                    markeredgecolor=c["color"],
+                    markersize=4.8,
+                    linewidth=1.2,
+                    label=c["label"],
+                )
+                (l2,) = ax_b2.plot(
+                    f_arr,
+                    y2,
+                    marker=c["marker"],
+                    color=c["color"],
+                    markerfacecolor="white",
+                    markeredgecolor=c["color"],
+                    markeredgewidth=1.1,
+                    markersize=4.8,
+                    linestyle="--",
+                    linewidth=1.1,
+                    label=c["label"],
+                )
+            handles_esq.append(l1)
+            handles_dir.append(l2)
+
+        formatar_eixo_freq_bode(ax_b1, usar_virgula=usar_virgula, notacao_potencia=notacao_pot_freq)
+        if eh_log_mod:
+            ax_b1.set_yscale("log")
+
+        ax_b1.set_xlabel("Frequência (Hz)", fontsize=cfg_plot["font_labels"], labelpad=6)
+
         if eh_bode_re_im:
-            y1 = c["df"]["Z_real"].values / div_z
-            y2 = c["df"]["minus_Z_imag"].values / div_z
-            (l1,) = ax_b1.plot(
-                f_arr,
-                y1,
-                marker=c["marker"],
-                color=c["color"],
-                markerfacecolor=c["color"],
-                markeredgecolor=c["color"],
-                markersize=5.0,
-                linewidth=1.2,
-                label=c["label"],
-            )
-            (l2,) = ax_b2.plot(
-                f_arr,
-                y2,
-                marker=c["marker"],
-                color=c["color"],
-                markerfacecolor="white",
-                markeredgecolor=c["color"],
-                markeredgewidth=1.1,
-                markersize=5.0,
-                linewidth=1.1,
-                label=c["label"],
-            )
-        else:
-            y1 = c["df"]["Z_mod"].values / div_z
-            y2 = -c["df"]["Phase_deg"].values
-            (l1,) = ax_b1.plot(
-                f_arr,
-                y1,
-                marker=c["marker"],
-                color=c["color"],
-                markerfacecolor=c["color"],
-                markeredgecolor=c["color"],
-                markersize=4.8,
-                linewidth=1.2,
-                label=c["label"],
-            )
-            (l2,) = ax_b2.plot(
-                f_arr,
-                y2,
-                marker=c["marker"],
-                color=c["color"],
-                markerfacecolor="white",
-                markeredgecolor=c["color"],
-                markeredgewidth=1.1,
-                markersize=4.8,
-                linestyle="--",
-                linewidth=1.1,
-                label=c["label"],
-            )
-        handles_esq.append(l1)
-        handles_dir.append(l2)
-
-    formatar_eixo_freq_bode(ax_b1, usar_virgula=usar_virgula, notacao_potencia=notacao_pot_freq)
-    if eh_log_mod:
-        ax_b1.set_yscale("log")
-
-    ax_b1.set_xlabel("Frequência (Hz)", fontsize=cfg_plot["font_labels"], labelpad=6)
-
-    if eh_bode_re_im:
-        ax_b1.set_ylabel(f"Z' ({unid_z_eis})", fontsize=cfg_plot["font_labels"], labelpad=6)
-        ax_b2.set_ylabel(f"-Z'' ({unid_z_eis})", fontsize=cfg_plot["font_labels"], labelpad=8)
-        if lim_bode_z is not None:
-            ax_b1.set_ylim(lim_bode_z)
-            ax_b2.set_ylim(lim_bode_z)
-        else:
-            ax_b1.set_ylim(bottom=0)
-            if not permitir_neg_zim:
-                ax_b2.set_ylim(bottom=0)
-        titulo_grupo_1, titulo_grupo_2 = "Z'", "-Z''"
-    else:
-        ax_b1.set_ylabel(f"|Z| ({unid_z_eis})", fontsize=cfg_plot["font_labels"], labelpad=6)
-        ax_b2.set_ylabel("-Fase, -θ (°)", fontsize=cfg_plot["font_labels"], labelpad=8)
-        if not eh_log_mod:
-            if lim_bode_z is not None and not modo_escala_z.startswith("Igualada"):
+            ax_b1.set_ylabel(f"Z' ({unid_z_eis})", fontsize=cfg_plot["font_labels"], labelpad=6)
+            ax_b2.set_ylabel(f"-Z'' ({unid_z_eis})", fontsize=cfg_plot["font_labels"], labelpad=8)
+            if lim_bode_z is not None:
                 ax_b1.set_ylim(lim_bode_z)
+                ax_b2.set_ylim(lim_bode_z)
             else:
                 ax_b1.set_ylim(bottom=0)
-        titulo_grupo_1, titulo_grupo_2 = "|Z|", "-Fase (°)"
-
-    if titulo_bode.strip():
-        ax_b1.set_title(titulo_bode, fontsize=cfg_plot["font_labels"], pad=8)
-
-    itens_leg = [Line2D([0], [0], color="none", label=titulo_grupo_1)]
-    itens_leg.extend(handles_esq)
-    itens_leg.append(Line2D([0], [0], color="none", label=titulo_grupo_2))
-    itens_leg.extend(handles_dir)
-
-    legenda_origin(
-        ax_b1,
-        cfg_plot,
-        loc=pos_leg_bode,
-        handles=itens_leg,
-        frameon=False,
-        fontsize=max(7, cfg_plot["font_legend"] - 1),
-    )
-
-    aplicar_estilo_origin(ax_b1, cfg_plot, log_x=True, log_y=eh_log_mod, right_spine=False)
-    aplicar_estilo_origin(ax_b2, cfg_plot, log_x=True, log_y=False, top_spine=False)
-    ax_b2.grid(False)
-    plt.tight_layout()
-
-    # ==========================================================================
-    # 2. CONSTRUÇÃO DO DIAGRAMA DE NYQUIST
-    # ==========================================================================
-    fig_nyq, ax_nyq = plt.subplots(figsize=(cfg_plot["fig_w"], cfg_plot["fig_h"]), dpi=150)
-
-    for c in curvas_ativas:
-        zr_p = c["df"]["Z_real"].values / div_z
-        mzi_p = c["df"]["minus_Z_imag"].values / div_z
-        f_p = c["df"]["Freq"].values
-
-        ax_nyq.plot(
-            zr_p,
-            mzi_p,
-            marker=c["marker"],
-            linestyle="-" if conectar_linhas_nyq else "none",
-            linewidth=1.0 if conectar_linhas_nyq else 0.0,
-            color=c["color"],
-            markersize=5.2,
-            label=c["label"],
-            zorder=3,
-        )
-
-        if marcar_decadas_nyq and len(f_p) >= 3:
-            decs_int = range(int(np.ceil(np.log10(np.min(f_p)))), int(np.floor(np.log10(np.max(f_p)))) + 1)
-            for d_exp in decs_int:
-                alvo_f = 10.0 ** d_exp
-                idx_d = int(np.argmin(np.abs(np.log10(f_p) - d_exp)))
-                if abs(np.log10(f_p[idx_d]) - d_exp) <= 0.15:
-                    ax_nyq.plot(
-                        zr_p[idx_d],
-                        mzi_p[idx_d],
-                        marker="o",
-                        markersize=6.2,
-                        markerfacecolor="none",
-                        markeredgecolor="black",
-                        markeredgewidth=1.1,
-                        zorder=5,
-                    )
-                    ax_nyq.annotate(
-                        f"10$^{{{d_exp}}}$" if d_exp >= 3 or d_exp < 0 else f"{int(alvo_f)}",
-                        (zr_p[idx_d], mzi_p[idx_d]),
-                        textcoords="offset points",
-                        xytext=(4, 5),
-                        fontsize=max(7, cfg_plot["font_ticks"] - 2),
-                        color="#111111",
-                        zorder=6,
-                    )
-
-    ax_nyq.set_xlabel(f"Z' ({unid_z_eis})", fontsize=cfg_plot["font_labels"], labelpad=6)
-    ax_nyq.set_ylabel(f"-Z'' ({unid_z_eis})", fontsize=cfg_plot["font_labels"], labelpad=6)
-    if lim_nyq_z is not None:
-        ax_nyq.set_xlim(lim_nyq_z)
-        ax_nyq.set_ylim(lim_nyq_z)
-        if lim_nyq_z[0] < 0:
-            ax_nyq.axhline(0, color="black", lw=0.75, ls="--", zorder=1)
-    else:
-        ax_nyq.set_xlim(left=0)
-        if not permitir_neg_zim:
-            ax_nyq.set_ylim(bottom=0)
+                if not permitir_neg_zim:
+                    ax_b2.set_ylim(bottom=0)
+            titulo_grupo_1, titulo_grupo_2 = "Z'", "-Z''"
         else:
-            ax_nyq.axhline(0, color="black", lw=0.75, ls="--", zorder=1)
+            ax_b1.set_ylabel(f"|Z| ({unid_z_eis})", fontsize=cfg_plot["font_labels"], labelpad=6)
+            ax_b2.set_ylabel("-Fase, -θ (°)", fontsize=cfg_plot["font_labels"], labelpad=8)
+            if not eh_log_mod:
+                if lim_bode_z is not None and not modo_escala_z.startswith("Igualada"):
+                    ax_b1.set_ylim(lim_bode_z)
+                else:
+                    ax_b1.set_ylim(bottom=0)
+            titulo_grupo_1, titulo_grupo_2 = "|Z|", "-Fase (°)"
 
-    if aspecto_nyq.startswith("Isométrica"):
-        ax_nyq.set_aspect("equal", adjustable="box")
+        if titulo_bode.strip():
+            ax_b1.set_title(titulo_bode, fontsize=cfg_plot["font_labels"], pad=8)
 
-    if titulo_nyq.strip():
-        ax_nyq.set_title(titulo_nyq, fontsize=cfg_plot["font_labels"], pad=8)
+        itens_leg = [Line2D([0], [0], color="none", label=titulo_grupo_1)]
+        itens_leg.extend(handles_esq)
+        itens_leg.append(Line2D([0], [0], color="none", label=titulo_grupo_2))
+        itens_leg.extend(handles_dir)
 
-    if anotacao_nyq.strip():
-        ax_nyq.text(
-            0.62,
-            0.48,
-            anotacao_nyq.replace("\\n", "\n"),
-            transform=ax_nyq.transAxes,
-            fontsize=cfg_plot["font_labels"],
+        legenda_origin(
+            ax_b1,
+            cfg_plot,
+            loc=pos_leg_bode,
+            handles=itens_leg,
+            frameon=False,
+            fontsize=max(7, cfg_plot["font_legend"] - 1),
         )
 
-    legenda_origin(ax_nyq, cfg_plot, loc="upper right", frameon=False, fontsize=cfg_plot["font_legend"])
-    aplicar_estilo_origin(ax_nyq, cfg_plot)
-    plt.tight_layout()
+        aplicar_estilo_origin(ax_b1, cfg_plot, log_x=True, log_y=eh_log_mod, right_spine=False)
+        aplicar_estilo_origin(ax_b2, cfg_plot, log_x=True, log_y=False, top_spine=False)
+        ax_b2.grid(False)
+        fig_bode.tight_layout()
 
-    col_b, col_n = st.columns(2)
-    with col_b:
-        st.pyplot(fig_bode)
-        botao_download_figura(fig_bode, titulo_bode or "Diagrama_Bode", cfg_plot, "eis_bode")
-    with col_n:
-        st.pyplot(fig_nyq)
-        botao_download_figura(fig_nyq, titulo_nyq or "Diagrama_Nyquist", cfg_plot, "eis_nyq")
+        fig_nyq, ax_nyq = plt.subplots(figsize=(cfg_plot["fig_w"], cfg_plot["fig_h"]), dpi=150)
 
-    plt.close(fig_bode)
-    plt.close(fig_nyq)
+        for c in curvas_ativas:
+            zr_p = c["df"]["Z_real"].values / div_z
+            mzi_p = c["df"]["minus_Z_imag"].values / div_z
+            f_p = c["df"]["Freq"].values
+
+            ax_nyq.plot(
+                zr_p,
+                mzi_p,
+                marker=c["marker"],
+                linestyle="-" if conectar_linhas_nyq else "none",
+                linewidth=1.0 if conectar_linhas_nyq else 0.0,
+                color=c["color"],
+                markersize=5.2,
+                label=c["label"],
+                zorder=3,
+            )
+
+            if marcar_decadas_nyq and len(f_p) >= 3:
+                decs_int = range(int(np.ceil(np.log10(np.min(f_p)))), int(np.floor(np.log10(np.max(f_p)))) + 1)
+                for d_exp in decs_int:
+                    alvo_f = 10.0 ** d_exp
+                    idx_d = int(np.argmin(np.abs(np.log10(f_p) - d_exp)))
+                    if abs(np.log10(f_p[idx_d]) - d_exp) <= 0.15:
+                        ax_nyq.plot(
+                            zr_p[idx_d],
+                            mzi_p[idx_d],
+                            marker="o",
+                            markersize=6.2,
+                            markerfacecolor="none",
+                            markeredgecolor="black",
+                            markeredgewidth=1.1,
+                            zorder=5,
+                        )
+                        ax_nyq.annotate(
+                            f"10$^{{{d_exp}}}$" if d_exp >= 3 or d_exp < 0 else f"{int(alvo_f)}",
+                            (zr_p[idx_d], mzi_p[idx_d]),
+                            textcoords="offset points",
+                            xytext=(4, 5),
+                            fontsize=max(7, cfg_plot["font_ticks"] - 2),
+                            color="#111111",
+                            zorder=6,
+                        )
+
+        ax_nyq.set_xlabel(f"Z' ({unid_z_eis})", fontsize=cfg_plot["font_labels"], labelpad=6)
+        ax_nyq.set_ylabel(f"-Z'' ({unid_z_eis})", fontsize=cfg_plot["font_labels"], labelpad=6)
+        if lim_nyq_z is not None:
+            ax_nyq.set_xlim(lim_nyq_z)
+            ax_nyq.set_ylim(lim_nyq_z)
+            if lim_nyq_z[0] < 0:
+                ax_nyq.axhline(0, color="black", lw=0.75, ls="--", zorder=1)
+        else:
+            ax_nyq.set_xlim(left=0)
+            if not permitir_neg_zim:
+                ax_nyq.set_ylim(bottom=0)
+            else:
+                ax_nyq.axhline(0, color="black", lw=0.75, ls="--", zorder=1)
+
+        if aspecto_nyq.startswith("Isométrica"):
+            ax_nyq.set_aspect("equal", adjustable="box")
+
+        if titulo_nyq.strip():
+            ax_nyq.set_title(titulo_nyq, fontsize=cfg_plot["font_labels"], pad=8)
+
+        if anotacao_nyq.strip():
+            ax_nyq.text(
+                0.62,
+                0.48,
+                anotacao_nyq.replace("\\n", "\n"),
+                transform=ax_nyq.transAxes,
+                fontsize=cfg_plot["font_labels"],
+            )
+
+        legenda_origin(ax_nyq, cfg_plot, loc="upper right", frameon=False, fontsize=cfg_plot["font_legend"])
+        aplicar_estilo_origin(ax_nyq, cfg_plot)
+        fig_nyq.tight_layout()
+
+        col_b, col_n = st.columns(2)
+        with col_b:
+            st.pyplot(fig_bode)
+            botao_download_figura(fig_bode, titulo_bode or "Diagrama_Bode", cfg_plot, "eis_bode")
+        with col_n:
+            st.pyplot(fig_nyq)
+            botao_download_figura(fig_nyq, titulo_nyq or "Diagrama_Nyquist", cfg_plot, "eis_nyq")
+    finally:
+        if fig_bode is not None:
+            plt.close(fig_bode)
+        if fig_nyq is not None:
+            plt.close(fig_nyq)
 
     # ==========================================================================
     # 3. RESUMO QUANTITATIVO RÁPIDO E EXPORTAÇÃO CONSOLIDADA (.CSV)

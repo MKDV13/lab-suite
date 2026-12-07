@@ -14,8 +14,9 @@ e Ajuste de Circuito Equivalente (CNLS via scipy.optimize.least_squares).
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import asdict
-from typing import Any, Dict, List, MutableMapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, MutableMapping, Optional, Sequence, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -137,6 +138,61 @@ def _ler_csv_eis_ui(
         avisos=list(dados["avisos"]),
     )
     return esp, f"{len(conteudo_bytes)}:{sha1[:16]}"
+
+
+def _assinatura_zip_eisq(
+    *,
+    analises_ord: Sequence[AnaliseEspectroEIS],
+    digests_arqs: Sequence[str],
+    cfg_series: Sequence[Mapping[str, Any]],
+    cfg_efetivo: Mapping[str, Any],
+    modelo_eec: str,
+    modo_peso: str,
+    tolerancia_kk: float,
+    faixa_log_f: Optional[Tuple[float, float]],
+    incluir_ind_kk: bool,
+    incluir_cap_kk: bool,
+    aspecto_1_1: bool,
+    unificar_limites: bool,
+    notacao_pot: bool,
+    flag_zim: Optional[bool],
+    opcoes_parser: Optional[Any],
+) -> str:
+    """Assinatura determinística do pacote .zip (conteúdo, parser, séries e todas as chaves de `cfg_efetivo`)."""
+    cfg_ord = {str(k): cfg_efetivo[k] for k in sorted(cfg_efetivo.keys(), key=str)}
+    cfg_hash = hashlib.sha1(
+        json.dumps(cfg_ord, sort_keys=True, ensure_ascii=False, default=repr).encode("utf-8")
+    ).hexdigest()[:16]
+    opts_tok = (
+        opcoes_parser.to_cache_tuple()
+        if hasattr(opcoes_parser, "to_cache_tuple")
+        else repr(opcoes_parser)
+    )
+    assin_raw = "|".join(
+        [
+            f"{a.espectro.metadados.arquivo}:{a.espectro.metadados.amostra}:{a.espectro.metadados.condicao}:{a.espectro.metadados.tensao_amplitude}:{len(a.espectro.df)}:{dig}"
+            for a, dig in zip(analises_ord, digests_arqs)
+        ]
+        + [
+            f"{s['nome_original']}={s['rotulo']}@{s['cor']}"
+            for s in cfg_series
+        ]
+        + [
+            modelo_eec,
+            modo_peso,
+            str(tolerancia_kk),
+            str(faixa_log_f),
+            str(incluir_ind_kk),
+            str(incluir_cap_kk),
+            str(aspecto_1_1),
+            str(unificar_limites),
+            str(notacao_pot),
+            repr(flag_zim),
+            repr(opts_tok),
+            cfg_hash,
+        ]
+    )
+    return hashlib.sha1(assin_raw.encode("utf-8")).hexdigest()[:16]
 
 
 def _podar_estado_eisq(
@@ -491,8 +547,12 @@ def _eis_eec_lote_figura(sub: Any, id_saida: str, cfg_plot: dict) -> Any:
         fig = plotar_bode_comparativo([an], cfg_plot)
     else:
         fig = plotar_residuos_kk_ajuste(an, cfg_plot, modo="ambos" if an.ajuste is not None else "kk")
-    fig.patch.set_facecolor("white")
-    return fig
+    try:
+        fig.patch.set_facecolor("white")
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise
 
 
 def _eis_eec_lote_preparar_exibicao(
@@ -599,8 +659,12 @@ def _eis_eec_lote_figura_grupo(
             modo="ambos" if analises_grupo[0].ajuste is not None else "kk",
             titulo=titulo_custom,
         )
-    fig.patch.set_facecolor("white")
-    return fig
+    try:
+        fig.patch.set_facecolor("white")
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise
 
 
 def get_batch_spec() -> Any:
@@ -1040,6 +1104,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     else:
         publicar_espectros_eis_ui(_ID_SHARE_EISQ, f"{ICON} {TITLE}", [])
 
+    # Mapear hashes reais dos arquivos ativos (para cache .zip detectar trocas com mesmo tamanho/nome)
+    digests_por_chave = {
+        ch: hashlib.sha1(por_chave_extra[ch][0] or b"").hexdigest()[:16]
+        for ch in chaves_ord
+        if ch in por_chave_extra
+    }
+
     # Resumo quantitativo e tabela consolidada
     n_ok_kk = sum(1 for a in analises_ord if a.kk.valido)
     n_conv = sum(1 for a in analises_ord if a.ajuste is not None and a.ajuste.convergiu)
@@ -1068,35 +1139,23 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             label="📊 Baixar Tabela de Parâmetros (.CSV)",
         )
     with c_dl2:
-        assin_zip_raw = "|".join(
-            [
-                f"{a.espectro.metadados.arquivo}:{a.espectro.metadados.amostra}:{a.espectro.metadados.condicao}:{a.espectro.metadados.tensao_amplitude}:{len(a.espectro.df)}"
-                for a in analises_ord
-            ]
-            + [
-                f"{s['nome_original']}={s['rotulo']}@{s['cor']}"
-                for s in cfg_series_eisq
-            ]
-            + [
-                modelo_eec,
-                modo_peso,
-                str(tolerancia_kk),
-                str(faixa_log_f),
-                str(incluir_ind_kk),
-                str(incluir_cap_kk),
-                str(aspecto_1_1),
-                str(unificar_limites),
-                str(notacao_pot),
-                str(cfg_efetivo.get("preset_id")),
-                str(cfg_efetivo.get("palette_id")),
-                str(cfg_efetivo.get("export_fmt")),
-                str(cfg_efetivo.get("export_dpi")),
-                str(cfg_efetivo.get("csv_br")),
-                str(cfg_efetivo.get("usar_virgula")),
-                str(cfg_efetivo.get("transparent_bg")),
-            ]
+        assin_zip = _assinatura_zip_eisq(
+            analises_ord=analises_ord,
+            digests_arqs=[digests_por_chave.get(ch, "") for ch in chaves_ord],
+            cfg_series=cfg_series_eisq,
+            cfg_efetivo=cfg_efetivo,
+            modelo_eec=modelo_eec,
+            modo_peso=modo_peso,
+            tolerancia_kk=tolerancia_kk,
+            faixa_log_f=faixa_log_f,
+            incluir_ind_kk=incluir_ind_kk,
+            incluir_cap_kk=incluir_cap_kk,
+            aspecto_1_1=aspecto_1_1,
+            unificar_limites=unificar_limites,
+            notacao_pot=notacao_pot,
+            flag_zim=flag_zim,
+            opcoes_parser=entrada.opcoes,
         )
-        assin_zip = hashlib.sha1(assin_zip_raw.encode("utf-8")).hexdigest()[:12]
         cache_zip = st.session_state.get("eisq_zip_cache")
         if cache_zip and cache_zip[0] != assin_zip:
             st.session_state.pop("eisq_zip_cache", None)
@@ -1154,16 +1213,19 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             rotulos_custom=rotulos_mapa_nyq,
             cores_custom=cores_mapa_eisq,
         )
-        for idx_am, (amostra_nome, fig_nyq) in enumerate(figs_nyq.items()):
-            st.markdown(f"**Amostra: `{amostra_nome}`**")
-            st.pyplot(fig_nyq)
-            botao_download_figura(
-                fig_nyq,
-                f"Nyquist_{amostra_nome}",
-                cfg_efetivo,
-                chave(_KEY, "nyq", idx_am),
-            )
-            plt.close(fig_nyq)
+        try:
+            for idx_am, (amostra_nome, fig_nyq) in enumerate(figs_nyq.items()):
+                st.markdown(f"**Amostra: `{amostra_nome}`**")
+                st.pyplot(fig_nyq)
+                botao_download_figura(
+                    fig_nyq,
+                    f"Nyquist_{amostra_nome}",
+                    cfg_efetivo,
+                    chave(_KEY, "nyq", idx_am),
+                )
+        finally:
+            for fig_nyq in figs_nyq.values():
+                plt.close(fig_nyq)
 
     elif subaba_eisq == _SUBABAS_EISQ[1]:
         sig_bode = hashlib.sha1("|".join(chaves_ord).encode("utf-8")).hexdigest()[:10]
@@ -1187,9 +1249,11 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 rotulos_custom=[rotulos_mapa_bode[ch] for ch in sel_bode],
                 cores_custom=[cores_mapa_eisq[ch] for ch in sel_bode],
             )
-            st.pyplot(fig_bode)
-            botao_download_figura(fig_bode, "Bode_Comparativo_EIS", cfg_efetivo, chave(_KEY, "bode_fig"))
-            plt.close(fig_bode)
+            try:
+                st.pyplot(fig_bode)
+                botao_download_figura(fig_bode, "Bode_Comparativo_EIS", cfg_efetivo, chave(_KEY, "bode_fig"))
+            finally:
+                plt.close(fig_bode)
 
     else:
         key_res = chave(_KEY, "res_sel")
@@ -1223,15 +1287,17 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             notacao_potencia_freq=notacao_pot,
             titulo=f"Diagnóstico de Resíduos — {rot_sel_custom}" if rot_sel_custom else None,
         )
-        st.pyplot(fig_res)
-        tag_res = hashlib.md5(ch_sel.encode("utf-8")).hexdigest()[:8]
-        botao_download_figura(
-            fig_res,
-            f"Residuos_{an_sel.espectro.metadados.amostra}_{an_sel.espectro.metadados.condicao}",
-            cfg_efetivo,
-            chave(_KEY, "res_fig", tag_res),
-        )
-        plt.close(fig_res)
+        try:
+            st.pyplot(fig_res)
+            tag_res = hashlib.md5(ch_sel.encode("utf-8")).hexdigest()[:8]
+            botao_download_figura(
+                fig_res,
+                f"Residuos_{an_sel.espectro.metadados.amostra}_{an_sel.espectro.metadados.condicao}",
+                cfg_efetivo,
+                chave(_KEY, "res_fig", tag_res),
+            )
+        finally:
+            plt.close(fig_res)
 
         if an_sel.kk.n_pontos_fora > 0:
             st.markdown(f"**Pontos fora da tolerância KK (±{an_sel.kk.tolerancia_pct:g}%):**")
