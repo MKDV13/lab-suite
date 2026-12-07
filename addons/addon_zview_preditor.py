@@ -141,50 +141,22 @@ def _calcular_residuo_linkk_puro(
     zi_tup: Tuple[float, ...],
 ) -> float:
     """
-    Teste causal de Kramers-Kronig (Boukamp Lin-KK normalizado via SVD) em Camada 1 pura.
+    Teste causal de Kramers-Kronig (Linear KK via `core.eis_core.validar_kramers_kronig`)
+    em Camada 1 pura, respeitando `n_unicas`, `f > 0` e escala relativa sem piso artificial.
     """
     try:
-        f = np.asarray(f_tup, dtype=float)
-        zr = np.asarray(zr_tup, dtype=float)
-        zi = np.asarray(zi_tup, dtype=float)
-        mask = np.isfinite(f) & (f > 0.0) & np.isfinite(zr) & np.isfinite(zi)
-        f, zr, zi = f[mask], zr[mask], zi[mask]
-        n_unicas = int(len(np.unique(f)))
-        if len(f) < 4 or n_unicas < 4:
-            return np.nan
+        from core.eis_core import validar_kramers_kronig  # noqa: PLC0415
 
-        z_max = float(np.max(np.hypot(zr, zi)))
-        if not np.isfinite(z_max) or z_max <= 1e-15:
-            return np.nan
-
-        w = 2.0 * np.pi * f
-        zr_n = zr / z_max
-        zi_n = zi / z_max
-        z_mod_n = np.maximum(np.hypot(zr_n, zi_n), 1e-4)
-
-        w_min, w_max = float(np.min(w)), float(np.max(w))
-        max_taus_estavel = max(2, n_unicas - 1)
-        n_taus = min(max(2, int(len(f) * 0.55)), max_taus_estavel, 34)
-        taus = np.logspace(np.log10(0.2 / w_max), np.log10(5.0 / w_min), n_taus)
-
-        n = len(w)
-        A_re = np.zeros((n, n_taus + 3))
-        A_im = np.zeros((n, n_taus + 3))
-        A_re[:, 0] = 1.0 / z_mod_n
-        A_im[:, 1] = (w / w_max) / z_mod_n
-        A_im[:, 2] = -(w_min / w) / z_mod_n
-
-        for k, tau in enumerate(taus):
-            wt = w * tau
-            denom = 1.0 + wt * wt
-            A_re[:, k + 3] = (1.0 / denom) / z_mod_n
-            A_im[:, k + 3] = (-wt / denom) / z_mod_n
-
-        A = np.vstack([A_re, A_im])
-        b = np.concatenate([zr_n / z_mod_n, zi_n / z_mod_n])
-        x, _, _, _ = np.linalg.lstsq(A, b, rcond=1e-10)
-        res = A @ x - b
-        return float(np.sqrt(np.mean(res ** 2)) * 100.0)
+        kk = validar_kramers_kronig(
+            f_tup,
+            zr_tup,
+            zi_tup,
+            tolerancia_pct=2.0,
+            incluir_indutancia=True,
+            incluir_capacitancia=True,
+        )
+        rms = float(kk.rms_total_pct)
+        return rms if np.isfinite(rms) else np.nan
     except Exception:
         return np.nan
 
@@ -1457,6 +1429,83 @@ def _extrair_solartron_zview_ui(
     return df_s.copy(), dict_para_meta_leitura(meta_d)
 
 
+def _construir_opcoes_fonte_zview(
+    origens_eis: Sequence[Mapping[str, Any]],
+    pacotes_por_origem: Mapping[str, Mapping[str, Any]],
+    arqs_aba3_legado: Sequence[str],
+) -> Tuple[List[str], Dict[str, str], Dict[str, Tuple[str, str, int, int, Dict[str, Any]]], int]:
+    """
+    Constrói opções de origem compartilhada/demo usando IDs estáveis `(origem_id, nome_arquivo/sha1)`
+    separados dos rótulos exibidos em `format_func`, preservando seleção ao renomear legendas.
+    """
+    opcoes_ids: List[str] = ["__none__"]
+    rotulos_por_id: Dict[str, str] = {"__none__": "Nenhum (usar arquivo enviado acima)"}
+    mapa_opcoes_share: Dict[str, Tuple[str, str, int, int, Dict[str, Any]]] = {}
+
+    vistos_id_share: set[str] = set()
+    vistos_lbl_share: set[str] = set()
+    n_compartilhados = 0
+
+    for orig in origens_eis:
+        oid = str(orig.get("origem_id") or "")
+        pac = pacotes_por_origem.get(oid)
+        if pac is None:
+            continue
+        itens_pac = list(pac.get("itens") or [])
+        n_it_pac = len(itens_pac)
+        for idx_it, it in enumerate(itens_pac):
+            nome_arq_it = str(it.get("nome_arquivo") or "")
+            rot_it = str(it.get("rotulo") or nome_arq_it)
+            sha_it = str(it.get("sha1") or "")
+            id_base = nome_arq_it or str(it.get("nome_canonico") or "") or sha_it[:16] or f"item_{idx_it}"
+            opt_id = f"share::{oid}::{id_base}"
+            if opt_id in vistos_id_share:
+                suf = sha_it[:10] if sha_it else f"#{idx_it + 1}"
+                cand_id = f"{opt_id}::{suf}"
+                if cand_id in vistos_id_share:
+                    cand_id = f"{cand_id}::#{idx_it + 1}"
+                opt_id = cand_id
+            vistos_id_share.add(opt_id)
+
+            if rot_it and nome_arq_it and rot_it != nome_arq_it:
+                base_lbl = f"📂 [{pac['origem_rotulo']}] {rot_it} ({nome_arq_it})"
+            else:
+                base_lbl = f"📂 [{pac['origem_rotulo']}] {nome_arq_it or rot_it}"
+            lbl_opt = base_lbl
+            if lbl_opt in vistos_lbl_share:
+                lbl_opt = f"{base_lbl} (#{idx_it + 1})"
+            vistos_lbl_share.add(lbl_opt)
+
+            opcoes_ids.append(opt_id)
+            rotulos_por_id[opt_id] = lbl_opt
+            mapa_opcoes_share[opt_id] = (
+                str(pac.get("origem_id") or oid),
+                str(pac.get("origem_rotulo") or oid),
+                int(pac.get("versao", 1)),
+                n_it_pac,
+                dict(it),
+            )
+            n_compartilhados += 1
+
+    for k_a in arqs_aba3_legado:
+        opt_id_a3 = f"aba3::{k_a}"
+        opcoes_ids.append(opt_id_a3)
+        rotulos_por_id[opt_id_a3] = f"📂 Reutilizar da Aba 3: {k_a}"
+        n_compartilhados += 1
+
+    demos = (
+        ("demo::1_arco_po", "🧪 Exemplo 1: P3HT Pó (1 Semicírculo Homogêneo)"),
+        ("demo::2_arcos_palha", "🧪 Exemplo 2: P3HT 'Palha' (2 Semicírculos / 2 Picos no Bode)"),
+        ("demo::warburg", "🧪 Exemplo 3: Filme com Difusão de Umidade (Warburg)"),
+        ("demo::2_arcos_indutor", "🧪 Exemplo 4: Alta Frequência com Indutância de Cabo (L1)"),
+    )
+    for d_id, d_lbl in demos:
+        opcoes_ids.append(d_id)
+        rotulos_por_id[d_id] = d_lbl
+
+    return opcoes_ids, rotulos_por_id, mapa_opcoes_share, n_compartilhados
+
+
 def _podar_sliders_zview(
     chave_ativa: Optional[str] = None,
     store: Optional[MutableMapping[str, Any]] = None,
@@ -1496,66 +1545,42 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             key_uploader="zv_uploader",
         )
     with col_src2:
-        opcoes_demo = [
-            "Nenhum (usar arquivo enviado acima)",
-            "🧪 Exemplo 1: P3HT Pó (1 Semicírculo Homogêneo)",
-            "🧪 Exemplo 2: P3HT 'Palha' (2 Semicírculos / 2 Picos no Bode)",
-            "🧪 Exemplo 3: Filme com Difusão de Umidade (Warburg)",
-            "🧪 Exemplo 4: Alta Frequência com Indutância de Cabo (L1)",
-        ]
         origens_eis = listar_origens_eis_disponiveis(
             _ID_SHARE_ZVIEW,
             estado=st.session_state,
             exigir_bytes=False,
         )
         ids_origens_eis = {o["origem_id"] for o in origens_eis}
-        mapa_opcoes_share: Dict[str, Tuple[str, str, int, int, Dict[str, Any]]] = {}
-        opcoes_comp: List[str] = []
-        vistos_lbl_share: set[str] = set()
-
+        pacotes_por_origem: Dict[str, Dict[str, Any]] = {}
         for orig in origens_eis:
             pac = obter_espectros_compartilhados(orig["origem_id"], estado=st.session_state)
-            if pac is None:
-                continue
-            n_it_pac = len(pac["itens"])
-            for idx_it, it in enumerate(pac["itens"]):
-                nome_arq_it = str(it.get("nome_arquivo") or "")
-                rot_it = str(it.get("rotulo") or nome_arq_it)
-                if rot_it and nome_arq_it and rot_it != nome_arq_it:
-                    base_lbl = f"📂 [{pac['origem_rotulo']}] {rot_it} ({nome_arq_it})"
-                else:
-                    base_lbl = f"📂 [{pac['origem_rotulo']}] {nome_arq_it or rot_it}"
-                lbl_opt = base_lbl
-                if lbl_opt in vistos_lbl_share:
-                    lbl_opt = f"{base_lbl} (#{idx_it + 1})"
-                vistos_lbl_share.add(lbl_opt)
-                opcoes_comp.append(lbl_opt)
-                mapa_opcoes_share[lbl_opt] = (
-                    pac["origem_id"],
-                    pac["origem_rotulo"],
-                    int(pac.get("versao", 1)),
-                    n_it_pac,
-                    it,
-                )
+            if pac is not None:
+                pacotes_por_origem[orig["origem_id"]] = pac
 
         arqs_aba3 = (
             []
             if "eis_solartron" in ids_origens_eis
             else list(st.session_state.get("eis_carregados_aba3", {}).keys())
         )
-        for k_a in arqs_aba3:
-            opcoes_comp.append(f"📂 Reutilizar da Aba 3: {k_a}")
+        opcoes_ids, rotulos_por_id, mapa_opcoes_share, n_disp_share = _construir_opcoes_fonte_zview(
+            origens_eis,
+            pacotes_por_origem,
+            arqs_aba3,
+        )
 
-        for idx_ins, opt_c in enumerate(opcoes_comp, start=1):
-            opcoes_demo.insert(idx_ins, opt_c)
-
-        if st.session_state.get("zv_src_sel") not in opcoes_demo:
-            st.session_state.pop("zv_src_sel", None)
+        sel_atual_zv = st.session_state.get("zv_src_sel")
+        if sel_atual_zv is not None and sel_atual_zv not in opcoes_ids:
+            lbl_para_id = {v: k for k, v in rotulos_por_id.items()}
+            if sel_atual_zv in lbl_para_id:
+                st.session_state["zv_src_sel"] = lbl_para_id[sel_atual_zv]
+            else:
+                st.session_state.pop("zv_src_sel", None)
 
         fonte_aux = st.selectbox(
             "Ou reutilize um espectro compartilhado / exemplo de calibração:",
-            options=opcoes_demo,
+            options=opcoes_ids,
             index=0,
+            format_func=lambda oid: rotulos_por_id.get(oid, str(oid)),
             key="zv_src_sel",
         )
 
@@ -1586,7 +1611,6 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             )
         else:
             versao_aba3 = int(st.session_state.get("eis_aba3_versao", 0))
-            n_disp_share = len(opcoes_comp)
             st.caption(
                 f"🔗 Compartilhados: {n_disp_share} espectro(s) disponível(is) · sincronização Aba 3 nº {versao_aba3}."
             )
@@ -1646,36 +1670,36 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 opcoes=opcoes_parser,
             )
         amostra_registro = registro_central.amostra_de_arquivo(nome_alvo_zv)
-    elif fonte_aux.startswith("📂 Reutilizar da Aba 3: "):
+    elif fonte_aux.startswith("aba3::"):
         publicar_espectros_eis_ui(_ID_SHARE_ZVIEW, f"{ICON} {TITLE}", [])
-        chave = fonte_aux.replace("📂 Reutilizar da Aba 3: ", "")
+        chave = fonte_aux[len("aba3::"):]
         mapa_aba3 = st.session_state.get("eis_carregados_aba3", {})
         if chave in mapa_aba3:
             df_alvo_zv = mapa_aba3[chave].copy()
             nome_alvo_zv = chave
             amostra_registro = _amostra_da_chave_aba3(chave)
-    elif "Exemplo 1" in fonte_aux:
+    elif fonte_aux == "demo::1_arco_po":
         publicar_espectros_eis_ui(_ID_SHARE_ZVIEW, f"{ICON} {TITLE}", [])
         nome_alvo_zv = "Simulacao_P3HT_Po_1Arco.z"
         df_alvo_zv, _ = _extrair_solartron_zview_ui(
             gerar_espectro_sintetico_solartron("1_arco_po"),
             nome_arquivo=nome_alvo_zv,
         )
-    elif "Exemplo 2" in fonte_aux:
+    elif fonte_aux == "demo::2_arcos_palha":
         publicar_espectros_eis_ui(_ID_SHARE_ZVIEW, f"{ICON} {TITLE}", [])
         nome_alvo_zv = "Simulacao_P3HT_Palha_2Arcos.z"
         df_alvo_zv, _ = _extrair_solartron_zview_ui(
             gerar_espectro_sintetico_solartron("2_arcos_palha"),
             nome_arquivo=nome_alvo_zv,
         )
-    elif "Exemplo 3" in fonte_aux:
+    elif fonte_aux == "demo::warburg":
         publicar_espectros_eis_ui(_ID_SHARE_ZVIEW, f"{ICON} {TITLE}", [])
         nome_alvo_zv = "Simulacao_Randles_Warburg.z"
         df_alvo_zv, _ = _extrair_solartron_zview_ui(
             gerar_espectro_sintetico_solartron("warburg"),
             nome_arquivo=nome_alvo_zv,
         )
-    elif "Exemplo 4" in fonte_aux:
+    elif fonte_aux == "demo::2_arcos_indutor":
         publicar_espectros_eis_ui(_ID_SHARE_ZVIEW, f"{ICON} {TITLE}", [])
         nome_alvo_zv = "Simulacao_Indutor_L1_AltaFreq.z"
         df_alvo_zv, _ = _extrair_solartron_zview_ui(

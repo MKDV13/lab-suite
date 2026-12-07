@@ -468,13 +468,13 @@ def _escala_frequencia_header(nome_col: str) -> float:
 
 
 def _escala_impedancia_header(nome_col: str) -> float:
-    if re.search(r"(?<![a-zA-Z])[gG](?:ohm|ω)(?![a-zA-Z])", nome_col, re.IGNORECASE):
+    if re.search(r"(?<![a-zA-Z])[gG](?:ohm|[ωΩ\u2126])(?![a-zA-Z])", nome_col, re.IGNORECASE):
         return 1e9
-    if re.search(r"(?<![a-zA-Z])M(?:ohm|Ohm|OHM|Ω)(?![a-zA-Z])", nome_col):
+    if re.search(r"(?<![a-zA-Z])M(?:ohm|Ohm|OHM|[Ω\u2126])(?![a-zA-Z])", nome_col):
         return 1e6
-    if re.search(r"(?<![a-zA-Z])[kK](?:ohm|Ohm|OHM|Ω)(?![a-zA-Z])", nome_col):
+    if re.search(r"(?<![a-zA-Z])[kK](?:ohm|Ohm|OHM|[Ω\u2126])(?![a-zA-Z])", nome_col):
         return 1e3
-    if re.search(r"(?<![a-zA-Z])m(?:ohm|Ohm|Ω)(?![a-zA-Z])", nome_col):
+    if re.search(r"(?<![a-zA-Z])m(?:ohm|Ohm|OHM|[Ω\u2126])(?![a-zA-Z])", nome_col):
         return 1e-3
     return 1.0
 
@@ -674,7 +674,7 @@ def ler_csv_eis(
     elif col_mod is not None and col_phase is not None:
         mod_vals = df_num[col_mod].to_numpy(dtype=float) * _escala_impedancia_header(col_mod)
         phase_raw = df_num[col_phase].to_numpy(dtype=float)
-        if "rad" in col_phase.lower():
+        if re.search(r"(?<![a-zA-Z])rad(?:ianos?|ians?)?(?![a-zA-Z])", col_phase.lower()):
             rad_vals = phase_raw
         else:
             rad_vals = np.deg2rad(phase_raw)
@@ -1328,6 +1328,12 @@ def ajustar_circuito_equivalente(
     candidatos_chutes: List[Dict[str, float]] = [chute_base]
 
     if modelo == "two_arcs_cpe" and chutes_iniciais is None:
+        f_min_v = float(np.min(f))
+        f_max_v = float(np.max(f))
+        lo1 = f_min_v * 1.5
+        hi1 = f_max_v * 0.8
+        if lo1 >= hi1:
+            lo1, hi1 = f_min_v, f_max_v
         r_tot = chute_base["R_1"] + chute_base["R_2"]
         fc_a = calcular_freq_relaxacao(chute_base["R_1"], chute_base["Q_1"], chute_base["n_1"])
         fc_b = calcular_freq_relaxacao(chute_base["R_2"], chute_base["Q_2"], chute_base["n_2"])
@@ -1336,8 +1342,13 @@ def ajustar_circuito_equivalente(
         for frac1, mult_hi, mult_lo in ((0.25, 2.5, 0.4), (0.70, 0.5, 1.8)):
             r1_alt = max(1e-3, frac1 * r_tot)
             r2_alt = max(1e-3, (1.0 - frac1) * r_tot)
-            f1_alt = float(np.clip(f_hi * mult_hi, f.min() * 1.5, f.max() * 0.8))
-            f2_alt = float(np.clip(f_lo * mult_lo, f.min() * 1.2, f1_alt * 0.5))
+            f1_alt = float(np.clip(f_hi * mult_hi, lo1, hi1))
+            lo2 = f_min_v * 1.2
+            hi2 = f1_alt * 0.5
+            if lo2 >= hi2:
+                lo2 = f_min_v
+                hi2 = max(f_min_v, min(f_max_v, f1_alt))
+            f2_alt = float(np.clip(f_lo * mult_lo, lo2, hi2))
             candidatos_chutes.append(
                 {
                     "R_s": chute_base["R_s"],

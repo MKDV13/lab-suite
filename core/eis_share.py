@@ -11,17 +11,12 @@ Compartilhamento opcional (opt-in) de espectros/arquivos ativos entre os 4 add-o
 from __future__ import annotations
 
 import hashlib
+import re
 from typing import Any, Callable, Dict, List, Mapping, MutableMapping, Optional, Sequence, Tuple
 
 import pandas as pd
-import streamlit as st
 
-from core.ui import (
-    _normalizar_cor_hex_serie,
-    _podar_chaves_revisao_series,
-    _resolver_paleta_series,
-    extrair_mapas_preset_series,
-)
+from core.presets_export import PALETAS_CORES
 
 CHAVE_POOL_EIS = "_suite_eis_compartilhados"
 CHAVE_VERSOES_EIS = "_suite_eis_versoes"
@@ -32,6 +27,106 @@ _SUFIXOS_VINCULO = (
     "_share_sync_sig",
     "_share_item_sel",
 )
+_RE_COR_HEX_SERIE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def _obter_streamlit() -> Any:
+    """Importa `streamlit` sob demanda, preservando hooks de teste atribuídos em `eis_share.st`."""
+    hook = globals().get("st")
+    if hook is not None:
+        return hook
+    import streamlit as _st  # noqa: PLC0415
+
+    return _st
+
+
+def __getattr__(name: str) -> Any:
+    """Fornece `eis_share.st` sob demanda (PEP 562) sem importar `streamlit` no import do módulo."""
+    if name == "st":
+        import streamlit as _st  # noqa: PLC0415
+
+        return _st
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _normalizar_cor_hex_serie(cor: Any) -> Optional[str]:
+    if isinstance(cor, str):
+        limpo = cor.strip()
+        if _RE_COR_HEX_SERIE.fullmatch(limpo):
+            return limpo.upper()
+    return None
+
+
+def _resolver_paleta_series(
+    cfg_plot: Optional[Mapping[str, Any]],
+    paleta_padrao: Optional[Sequence[str]] = None,
+) -> Tuple[str, ...]:
+    if paleta_padrao:
+        validas = tuple(
+            c_norm
+            for c_norm in (_normalizar_cor_hex_serie(c) for c in paleta_padrao)
+            if c_norm is not None
+        )
+        if validas:
+            return validas
+    if cfg_plot:
+        pal_cfg = cfg_plot.get("palette")
+        if isinstance(pal_cfg, (list, tuple)):
+            validas = tuple(
+                c_norm
+                for c_norm in (_normalizar_cor_hex_serie(c) for c in pal_cfg)
+                if c_norm is not None
+            )
+            if validas:
+                return validas
+        pal_id = cfg_plot.get("palette_id")
+        if isinstance(pal_id, str) and pal_id in PALETAS_CORES:
+            return tuple(c.upper() for c in PALETAS_CORES[pal_id])
+    return tuple(c.upper() for c in PALETAS_CORES["origin_classico"])
+
+
+def _podar_chaves_revisao_series(
+    st_state: MutableMapping[str, Any],
+    pref: str,
+    rev_antiga: int,
+) -> int:
+    pref_ser = f"{pref}_ser_"
+    sufixo_rev = f"_{int(rev_antiga)}"
+    removidas = 0
+    for k in list(st_state.keys()):
+        if isinstance(k, str) and k.startswith(pref_ser) and k.endswith(sufixo_rev):
+            del st_state[k]
+            removidas += 1
+    return removidas
+
+
+def _extrair_mapas_preset_series(
+    nomes_ordenados: Sequence[str],
+    rotulos_preset: Mapping[str, str],
+    cores_preset: Mapping[str, str],
+    paleta: Sequence[str],
+) -> Tuple[Dict[str, str], Dict[str, str]]:
+    _ = _resolver_paleta_series(None, paleta)
+    nomes_unicos: List[str] = []
+    vistos: set[str] = set()
+    for n in nomes_ordenados:
+        s = str(n or "").strip()
+        if s and s not in vistos:
+            vistos.add(s)
+            nomes_unicos.append(s)
+
+    rotulos_estado: Dict[str, str] = {}
+    cores_estado: Dict[str, str] = {}
+    for nome in nomes_unicos:
+        if nome in rotulos_preset:
+            r_limpo = str(rotulos_preset[nome]).strip()
+            if r_limpo and r_limpo != nome:
+                rotulos_estado[nome] = r_limpo
+        if nome in cores_preset:
+            c_norm = _normalizar_cor_hex_serie(cores_preset[nome])
+            if c_norm is not None:
+                cores_estado[nome] = c_norm
+    return rotulos_estado, cores_estado
 
 
 # ==============================================================================
@@ -312,7 +407,7 @@ def montar_sincronia_estilo_series(
         if cor_orig is not None:
             cores_brutas[nome_dest] = cor_orig
 
-    rotulos_estado, cores_estado = extrair_mapas_preset_series(
+    rotulos_estado, cores_estado = _extrair_mapas_preset_series(
         ordem,
         rotulos_brutos,
         cores_brutas,
@@ -424,11 +519,12 @@ def publicar_espectros_eis_ui(
     itens_ativos: Sequence[Mapping[str, Any]],
 ) -> int:
     """Wrapper UI de publicação no `st.session_state` sem forçar `st.rerun`."""
+    _st = _obter_streamlit()
     return publicar_espectros_eis(
         origem_id,
         origem_rotulo,
         itens_ativos,
-        estado=st.session_state,
+        estado=_st.session_state,
     )
 
 
@@ -448,7 +544,8 @@ def render_seletor_vinculo_eis(
       - Quando não vinculado, exibe seletor apenas se houver outra origem com itens ativos.
     Retorna `(pacote_vinculado_ou_None, forcar_sincronia)`.
     """
-    st_state = st.session_state if estado is None else estado
+    _st = _obter_streamlit()
+    st_state = _st.session_state if estado is None else estado
     pref = str(share_prefix or "").strip() or "eis_share"
     k_orig = f"{pref}_share_origem"
     k_sel = f"{pref}_share_sel"
@@ -467,12 +564,12 @@ def render_seletor_vinculo_eis(
             if callable(on_desvincular):
                 on_desvincular()
             if sem_bytes_validos:
-                st.info(
+                _st.info(
                     "ℹ️ A origem compartilhada não possui mais payload bruto em bytes exigido por este módulo; "
                     "o vínculo foi encerrado automaticamente."
                 )
             else:
-                st.info(
+                _st.info(
                     "ℹ️ A origem compartilhada foi esvaziada ou não possui curvas ativas; "
                     "o vínculo foi encerrado automaticamente."
                 )
@@ -490,11 +587,11 @@ def render_seletor_vinculo_eis(
             if tem_upload_proprio
             else ""
         )
-        st.info(
+        _st.info(
             f"🔗 **Origem compartilhada ativa:** **{pacote['origem_rotulo']}** — "
             f"**{n_ativos}** espectro(s)/curva(s) ativo(s) (versão {ver}){suf_vinc}."
         )
-        c_sync, c_desv = st.columns([1.15, 1.35])
+        c_sync, c_desv = _st.columns([1.15, 1.35])
         clicou_sync = bool(
             c_sync.button(
                 "🔄 Sincronizar ordem, rótulos e cores",
@@ -536,8 +633,8 @@ def render_seletor_vinculo_eis(
             st_state[k_orig] = escolhida
             st_state.pop(k_sig, None)
 
-    with st.expander("🔗 Reutilizar espectros de outro módulo EIS (opcional)", expanded=not tem_upload_proprio):
-        c_orig, c_vinc = st.columns([2.2, 1.0])
+    with _st.expander("🔗 Reutilizar espectros de outro módulo EIS (opcional)", expanded=not tem_upload_proprio):
+        c_orig, c_vinc = _st.columns([2.2, 1.0])
         c_orig.selectbox(
             "Origem dos espectros ativos",
             options=ids_origens,

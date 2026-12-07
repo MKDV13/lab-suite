@@ -195,6 +195,18 @@ def _assinatura_zip_eisq(
     return hashlib.sha1(assin_raw.encode("utf-8")).hexdigest()[:16]
 
 
+def _sanear_modo_residuos_eisq(
+    store: MutableMapping[str, Any],
+    key_res_modo: str,
+    tem_ajuste: bool,
+) -> List[str]:
+    """Retorna modos válidos de resíduos e saneia chave persistida ao trocar para espectro sem ajuste."""
+    opcoes_modo = ["ambos", "kk", "ajuste"] if tem_ajuste else ["kk"]
+    if key_res_modo in store and store[key_res_modo] not in opcoes_modo:
+        store[key_res_modo] = opcoes_modo[0]
+    return opcoes_modo
+
+
 def _podar_estado_eisq(
     *,
     manter_editor: Optional[str] = None,
@@ -861,6 +873,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             f_lo = float(f_col1.number_input("log₁₀(f) mínimo", value=-2.0, step=0.2, key=chave(_KEY, "f_min")))
             f_hi = float(f_col2.number_input("log₁₀(f) máximo", value=6.0, step=0.2, key=chave(_KEY, "f_max")))
             if f_hi <= f_lo:
+                publicar_espectros_eis_ui(_ID_SHARE_EISQ, f"{ICON} {TITLE}", [])
                 msg_aviso("Faixa log₁₀(f) inválida: o máximo deve ser maior que o mínimo.")
                 return
             faixa_log_f = (f_lo, f_hi)
@@ -1271,14 +1284,19 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         ch_sel = str(ch_sel_ui) if ch_sel_ui in por_chave_eisq else chaves_ord[0]
         an_sel = por_chave_eisq[ch_sel]
         rot_sel_custom = rotulos_mapa_nyq.get(ch_sel)
-        opcoes_modo = ["ambos", "kk", "ajuste"] if an_sel.ajuste is not None else ["kk"]
+        key_res_modo = chave(_KEY, "res_modo")
+        opcoes_modo = _sanear_modo_residuos_eisq(
+            st.session_state,
+            key_res_modo,
+            an_sel.ajuste is not None,
+        )
         rot_modo = {"ambos": "KK + Ajuste EEC", "kk": "Somente Kramers-Kronig", "ajuste": "Somente Ajuste EEC"}
         modo_res = st.radio(
             "Resíduos exibidos",
             options=opcoes_modo,
             horizontal=True,
             format_func=lambda m: rot_modo[m],
-            key=chave(_KEY, "res_modo"),
+            key=key_res_modo,
         )
         fig_res = plotar_residuos_kk_ajuste(
             an_sel,
