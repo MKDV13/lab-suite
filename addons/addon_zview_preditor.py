@@ -51,6 +51,7 @@ from core.ui import (
     msg_aviso,
     msg_sem_dados,
     nova_figura_origin,
+    render_controle_series,
     sessao_resultados,
     uploader_arquivos,
 )
@@ -1671,6 +1672,35 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     res_re_pct = ((zr_c - zr_e) / mod_e) * 100.0
     res_im_pct = ((mzi_c - mzi_e) / mod_e) * 100.0
 
+    _zv_ser_exp = "Solartron (Exp.)"
+    _zv_ser_fit = "Ajuste ZView (Fit)"
+    _zv_ser_zre = "Z' Fit / Resíduo ΔZ'"
+    _zv_ser_zim = "-Z'' Exp. / Eixo -Z''"
+    cfg_series_zv = render_controle_series(
+        [_zv_ser_exp, _zv_ser_fit, _zv_ser_zre, _zv_ser_zim],
+        cfg_plot,
+        "zv_series",
+        titulo="🎨 Ordem, Legendas e Cores das Séries",
+        paleta_padrao=("#222222", "#E60000", "#1F618D", "#C0392B"),
+    )
+    zv_mapa = {s["nome_original"]: s for s in cfg_series_zv}
+    zv_ordem = [s["nome_original"] for s in cfg_series_zv]
+
+    cor_exp = zv_mapa[_zv_ser_exp]["cor"]
+    lbl_exp = zv_mapa[_zv_ser_exp]["rotulo"]
+    cor_fit = zv_mapa[_zv_ser_fit]["cor"]
+    rot_fit_raw = zv_mapa[_zv_ser_fit]["rotulo"]
+    lbl_fit_nyq = f"Fit: {modelo_ativo.codigo_zview}" if rot_fit_raw == _zv_ser_fit else rot_fit_raw
+    lbl_fit_zim = "-Z'' Fit" if rot_fit_raw == _zv_ser_fit else rot_fit_raw
+    cor_zre = zv_mapa[_zv_ser_zre]["cor"]
+    rot_zre_raw = zv_mapa[_zv_ser_zre]["rotulo"]
+    lbl_zre_bode = "Z' Fit" if rot_zre_raw == _zv_ser_zre else rot_zre_raw
+    lbl_zre_res = "Resíduo ΔZ' / |Z| (%)" if rot_zre_raw == _zv_ser_zre else rot_zre_raw
+    cor_zim = zv_mapa[_zv_ser_zim]["cor"]
+    rot_zim_raw = zv_mapa[_zv_ser_zim]["rotulo"]
+    lbl_zim_bode = "-Z'' Exp." if rot_zim_raw == _zv_ser_zim else rot_zim_raw
+    lbl_zim_res = "Resíduo Δ(-Z'') / |Z| (%)" if rot_zim_raw == _zv_ser_zim else rot_zim_raw
+
     def _aplicar_escala_v4(ax_n, ax_b_left, ax_b_right) -> None:
         if modo_esc_v4.startswith("Igualada"):
             min_v4 = min(
@@ -1706,8 +1736,11 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     def _popular_nyquist(ax_n) -> None:
         ax_n.axhline(0, color="#666666", lw=0.7, ls=":")
-        ax_n.plot(zr_e, mzi_e, "o", color="#222222", markersize=5.0, label="Solartron (Exp.)")
-        ax_n.plot(zr_c, mzi_c, "-", color="#E60000", linewidth=2.0, label=f"Fit: {modelo_ativo.codigo_zview}")
+        for idx_ord, nome_s in enumerate(zv_ordem):
+            if nome_s == _zv_ser_exp:
+                ax_n.plot(zr_e, mzi_e, "o", color=cor_exp, markersize=5.0, label=lbl_exp, zorder=3 + idx_ord)
+            elif nome_s == _zv_ser_fit:
+                ax_n.plot(zr_c, mzi_c, "-", color=cor_fit, linewidth=2.0, label=lbl_fit_nyq, zorder=3 + idx_ord)
         ax_n.set_xlabel(f"Z' ({unid_zv_plot})", fontsize=cfg_plot["font_labels"])
         ax_n.set_ylabel(f"-Z'' ({unid_zv_plot})", fontsize=cfg_plot["font_labels"])
         ax_n.set_title("Nyquist (Exp. vs Fit)", fontsize=cfg_plot["font_labels"])
@@ -1716,24 +1749,55 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     def _popular_bode(ax_b_left):
         ax_b_right = ax_b_left.twinx()
-        ax_b_left.plot(f_fit, zr_e, "s", color="#333333", markersize=4.5, label="Z' Exp.")
-        ax_b_left.plot(f_fit, zr_c, "-", color="#1F618D", linewidth=1.8, label="Z' Fit")
-        ax_b_right.plot(f_fit, mzi_e, "o", markerfacecolor="white", markeredgecolor="#C0392B", markersize=4.8, label="-Z'' Exp.")
-        ax_b_right.plot(f_fit, mzi_c, "--", color="#E60000", linewidth=1.8, label="-Z'' Fit")
+        handles_bode = []
+        for idx_ord, nome_s in enumerate(zv_ordem):
+            z_ord = 3 + idx_ord
+            if nome_s == _zv_ser_exp:
+                (h_exp,) = ax_b_left.plot(
+                    f_fit, zr_e, "s", color=cor_exp, markersize=4.5,
+                    label="Z' Exp." if lbl_exp == _zv_ser_exp else lbl_exp, zorder=z_ord,
+                )
+                handles_bode.append(h_exp)
+            elif nome_s == _zv_ser_zre:
+                (h_zre,) = ax_b_left.plot(
+                    f_fit, zr_c, "-", color=cor_zre, linewidth=1.8, label=lbl_zre_bode, zorder=z_ord,
+                )
+                handles_bode.append(h_zre)
+            elif nome_s == _zv_ser_zim:
+                (h_zim,) = ax_b_right.plot(
+                    f_fit, mzi_e, "o", markerfacecolor="white", markeredgecolor=cor_zim,
+                    markersize=4.8, label=lbl_zim_bode, zorder=z_ord,
+                )
+                handles_bode.append(h_zim)
+            elif nome_s == _zv_ser_fit:
+                (h_fit,) = ax_b_right.plot(
+                    f_fit, mzi_c, "--", color=cor_fit, linewidth=1.8, label=lbl_fit_zim, zorder=z_ord,
+                )
+                handles_bode.append(h_fit)
         formatar_eixo_freq_bode(ax_b_left, usar_virgula=usar_virgula, notacao_potencia=notacao_pot_v4)
         ax_b_left.set_xlabel("Frequência (Hz)", fontsize=cfg_plot["font_labels"])
-        ax_b_left.set_ylabel(f"Z' ({unid_zv_plot})", fontsize=cfg_plot["font_labels"], color="#1F618D")
-        ax_b_right.set_ylabel(f"-Z'' ({unid_zv_plot})", fontsize=cfg_plot["font_labels"], color="#C0392B")
+        ax_b_left.set_ylabel(f"Z' ({unid_zv_plot})", fontsize=cfg_plot["font_labels"], color=cor_zre)
+        ax_b_right.set_ylabel(f"-Z'' ({unid_zv_plot})", fontsize=cfg_plot["font_labels"], color=cor_zim)
         ax_b_left.set_title("Bode (Exp. vs Fit)", fontsize=cfg_plot["font_labels"])
         aplicar_estilo_origin(ax_b_left, cfg_plot, log_x=True, right_spine=False)
         aplicar_estilo_origin(ax_b_right, cfg_plot, log_x=True, top_spine=False)
         ax_b_right.grid(False)
+        legenda_origin(
+            ax_b_left,
+            cfg_plot,
+            loc="best",
+            handles=handles_bode,
+            fontsize=max(7, cfg_plot["font_legend"] - 1),
+        )
         return ax_b_right
 
     def _popular_residuos(ax_r) -> None:
         ax_r.axhline(0, color="black", lw=0.9, ls="--")
-        ax_r.plot(f_fit, res_re_pct, "o-", color="#1F618D", markersize=3.8, lw=1.0, label="Resíduo ΔZ' / |Z| (%)")
-        ax_r.plot(f_fit, res_im_pct, "s-", color="#E60000", markersize=3.8, lw=1.0, label="Resíduo Δ(-Z'') / |Z| (%)")
+        for idx_ord, nome_s in enumerate(zv_ordem):
+            if nome_s == _zv_ser_zre:
+                ax_r.plot(f_fit, res_re_pct, "o-", color=cor_zre, markersize=3.8, lw=1.0, label=lbl_zre_res, zorder=3 + idx_ord)
+            elif nome_s == _zv_ser_zim:
+                ax_r.plot(f_fit, res_im_pct, "s-", color=cor_zim, markersize=3.8, lw=1.0, label=lbl_zim_res, zorder=3 + idx_ord)
         formatar_eixo_freq_bode(ax_r, usar_virgula=usar_virgula, notacao_potencia=notacao_pot_v4)
         ax_r.set_xlabel("Frequência (Hz)", fontsize=cfg_plot["font_labels"])
         ax_r.set_ylabel("Resíduo Relativo (%)", fontsize=cfg_plot["font_labels"])

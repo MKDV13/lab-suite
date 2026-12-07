@@ -34,7 +34,7 @@ from core.plotting import (
 )
 from core import resultados as registro_central
 from core.presets_export import cor_da_paleta, estilo_serie_cfg
-from core.ui import legenda_origin, nova_figura_origin
+from core.ui import legenda_origin, nova_figura_origin, render_controle_series
 
 TITLE = "Gráficos EIS (Bode & Nyquist)"
 ICON = "📈"
@@ -98,10 +98,11 @@ _UNIDADES_EIS = {
 
 
 def _nome_amostra_registro(curva: Dict[str, Any], contagem_legendas: Counter) -> str:
-    """Legenda da curva; se duas curvas ativas tiverem a mesma legenda, acrescenta o arquivo para não sobrescrever."""
-    if contagem_legendas[curva["label"]] > 1:
-        return f"{curva['label']} [{curva['filename']}]"
-    return curva["label"]
+    """Nome canônico da curva; se houver colisão, acrescenta o arquivo para não sobrescrever."""
+    base = str(curva.get("nome_canonico") or curva["label"])
+    if contagem_legendas[base] > 1:
+        return f"{base} [{curva['filename']}]"
+    return base
 
 
 def _registrar_resultados_eis(lote: Dict[str, Tuple[Dict[str, float], Dict[str, Any]]]) -> int:
@@ -434,6 +435,7 @@ def render(cfg_plot: dict) -> None:
     curvas_lidas = []
     meta_primeiro = None
     nome_primeiro = ""
+    nomes_usados_eis: set[str] = set()
 
     for idx_f, f_obj in enumerate(files_eis_plot):
         try:
@@ -445,7 +447,16 @@ def render(cfg_plot: dict) -> None:
             if idx_f == 0:
                 meta_primeiro = meta_s
                 nome_primeiro = f_obj.name
-            curvas_lidas.append({"filename": f_obj.name, "df": df_s})
+            base_can = re.sub(r"\.(z|dat|txt|csv)$", "", f_obj.name, flags=re.IGNORECASE).strip() or f_obj.name
+            nome_can = base_can
+            if nome_can in nomes_usados_eis:
+                nome_can = f"{base_can} [{f_obj.name}]"
+                k_dup = 2
+                while nome_can in nomes_usados_eis:
+                    nome_can = f"{base_can} [{f_obj.name}] (#{k_dup})"
+                    k_dup += 1
+            nomes_usados_eis.add(nome_can)
+            curvas_lidas.append({"filename": f_obj.name, "nome_canonico": nome_can, "df": df_s})
         except Exception as exc:
             st.error(f"Erro ao ler `{f_obj.name}`: {exc}")
 
@@ -475,49 +486,58 @@ def render(cfg_plot: dict) -> None:
     else:
         faixa_log = (log_min, log_max)
 
-    st.markdown("##### Personalização Individual de Cada Curva Sobreposta")
-    cols_cfg_curvas = st.columns(min(len(curvas_lidas), 4))
+    por_nome_eis = {c["nome_canonico"]: c for c in curvas_lidas}
+    cfg_series_eis = render_controle_series(
+        [c["nome_canonico"] for c in curvas_lidas],
+        cfg_plot,
+        "eis_sol",
+        paleta_padrao=cores_padrao_eis,
+    )
+
     curvas_eis: List[Dict] = []
+    with st.expander("👁️ Visibilidade e Marcadores por Curva", expanded=False):
+        cols_cfg_curvas = st.columns(min(len(cfg_series_eis), 4))
+        for idx_f, serie_cfg in enumerate(cfg_series_eis):
+            nome_can = serie_cfg["nome_original"]
+            item = por_nome_eis[nome_can]
+            tag_c = hashlib.md5(nome_can.encode("utf-8")).hexdigest()[:8]
+            col_ui = cols_cfg_curvas[idx_f % len(cols_cfg_curvas)]
+            with col_ui:
+                st.caption(f"**#{idx_f + 1}: {serie_cfg['rotulo']}**")
+                ativa_c = st.checkbox("Exibir", value=True, key=f"eis_on_{tag_c}")
+                mk_c = st.selectbox(
+                    "Marcador",
+                    options=marcadores_padrao,
+                    index=idx_f % len(marcadores_padrao),
+                    key=f"eis_mk_{tag_c}",
+                )
 
-    for idx_f, item in enumerate(curvas_lidas):
-        col_ui = cols_cfg_curvas[idx_f % len(cols_cfg_curvas)]
-        nome_base_sug = re.sub(r"\.(z|dat|txt|csv)$", "", item["filename"], flags=re.IGNORECASE)
-        with col_ui:
-            ativa_c = st.checkbox(f"Exibir #{idx_f + 1}", value=True, key=f"eis_on_{idx_f}")
-            lbl_c = st.text_input(f"Legenda #{idx_f + 1}", value=nome_base_sug, key=f"eis_lbl_{idx_f}")
-            cor_c = st.color_picker(
-                f"Cor #{idx_f + 1}",
-                value=cores_padrao_eis[idx_f % len(cores_padrao_eis)],
-                key=f"eis_cor_{idx_f}",
-            )
-            mk_c = st.selectbox(
-                f"Marcador #{idx_f + 1}",
-                options=marcadores_padrao,
-                index=idx_f % len(marcadores_padrao),
-                key=f"eis_mk_{idx_f}",
-            )
+            df_f = item["df"]
+            mask_f = (np.log10(df_f["Freq"]) >= faixa_log[0] - 1e-6) & (np.log10(df_f["Freq"]) <= faixa_log[1] + 1e-6)
+            df_filtrado = df_f.loc[mask_f].reset_index(drop=True)
 
-        df_f = item["df"]
-        mask_f = (np.log10(df_f["Freq"]) >= faixa_log[0] - 1e-6) & (np.log10(df_f["Freq"]) <= faixa_log[1] + 1e-6)
-        df_filtrado = df_f.loc[mask_f].reset_index(drop=True)
-
-        if not df_filtrado.empty:
-            curvas_eis.append(
-                {
-                    "ativa": ativa_c,
-                    "label": lbl_c.strip() or nome_base_sug,
-                    "color": cor_c,
-                    "marker": mk_c,
-                    "df": df_filtrado,
-                    "df_full": item["df"],
-                    "filename": item["filename"],
-                }
-            )
+            if not df_filtrado.empty:
+                curvas_eis.append(
+                    {
+                        "ativa": ativa_c,
+                        "nome_canonico": nome_can,
+                        "label": serie_cfg["rotulo"],
+                        "color": serie_cfg["cor"],
+                        "marker": mk_c,
+                        "df": df_filtrado,
+                        "df_full": item["df"],
+                        "filename": item["filename"],
+                    }
+                )
 
     # Salvar todos os espectros carregados em st.session_state para integração imediata com o Add-on 04 (Preditor ZView)
     mapa_compartilhado = {}
     for c in curvas_eis:
-        chave_unica = f"{c['label']} [{c['filename']}]" if c["label"] != c["filename"] else c["filename"]
+        chave_unica = (
+            f"{c['nome_canonico']} [{c['filename']}]"
+            if c["nome_canonico"] != c["filename"]
+            else c["filename"]
+        )
         mapa_compartilhado[chave_unica] = c["df_full"]
     _publicar_para_aba4(mapa_compartilhado)
 
@@ -770,7 +790,7 @@ def render(cfg_plot: dict) -> None:
     resumo_eis = []
     blocos_csv = []
     lote_resultados: Dict[str, Tuple[Dict[str, float], Dict[str, Any]]] = {}
-    contagem_legendas = Counter(c["label"] for c in curvas_ativas)
+    contagem_legendas = Counter(str(c.get("nome_canonico") or c["label"]) for c in curvas_ativas)
 
     for c in curvas_ativas:
         df_c = c["df"]
@@ -789,6 +809,7 @@ def render(cfg_plot: dict) -> None:
             },
             {
                 "arquivo": c["filename"],
+                "rotulo_legenda": c["label"],
                 "f_min_Hz": float(df_c["Freq"].min()),
                 "f_max_Hz": float(df_c["Freq"].max()),
                 "n_pontos": int(len(df_c)),

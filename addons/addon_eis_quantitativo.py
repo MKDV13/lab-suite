@@ -33,6 +33,7 @@ from core.eis_core import (
     MetadadosEIS,
     ResultadoAjusteEEC,
     ResultadoKK,
+    _rotulo_unico_condicoes,
     ajustar_circuito_equivalente,
     analisar_espectro_eis,
     escrever_pacote_eis_no_zip,
@@ -63,6 +64,7 @@ from core.ui import (
     msg_erro_leitura,
     msg_sem_dados,
     painel_entrada,
+    render_controle_series,
     sessao_resultados,
 )
 
@@ -855,21 +857,34 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             for av in avisos_unicos:
                 st.warning(av)
 
+    chaves_orig = _rotulo_unico_condicoes(analises, incluir_amostra=True)
+    por_chave_eisq = dict(zip(chaves_orig, analises))
+    cfg_series_eisq = render_controle_series(chaves_orig, cfg_efetivo, chave(_KEY, "series"))
+    chaves_ord = [s["nome_original"] for s in cfg_series_eisq]
+    analises_ord = [por_chave_eisq[ch] for ch in chaves_ord]
+    rotulos_mapa_nyq = {
+        s["nome_original"]: s["rotulo"]
+        for s in cfg_series_eisq
+        if s["rotulo"] != s["nome_original"]
+    }
+    rotulos_mapa_bode = {s["nome_original"]: s["rotulo"] for s in cfg_series_eisq}
+    cores_mapa_eisq = {s["nome_original"]: s["cor"] for s in cfg_series_eisq}
+
     # Resumo quantitativo e tabela consolidada
-    n_ok_kk = sum(1 for a in analises if a.kk.valido)
-    n_conv = sum(1 for a in analises if a.ajuste is not None and a.ajuste.convergiu)
-    n_amostras = len({a.espectro.metadados.amostra for a in analises})
+    n_ok_kk = sum(1 for a in analises_ord if a.kk.valido)
+    n_conv = sum(1 for a in analises_ord if a.ajuste is not None and a.ajuste.convergiu)
+    n_amostras = len({a.espectro.metadados.amostra for a in analises_ord})
     linha_metricas(
         [
-            ("Espectros analisados", len(analises)),
+            ("Espectros analisados", len(analises_ord)),
             ("Amostras distintas", n_amostras),
-            ("KK dentro da tolerância", f"{n_ok_kk}/{len(analises)}"),
-            ("EEC convergidos", f"{n_conv}/{len(analises)}"),
+            ("KK dentro da tolerância", f"{n_ok_kk}/{len(analises_ord)}"),
+            ("EEC convergidos", f"{n_conv}/{len(analises_ord)}"),
         ],
         usar_virgula=usar_virgula,
     )
 
-    df_params_raw = tabela_parametros_consolidados(analises)
+    df_params_raw = tabela_parametros_consolidados(analises_ord)
     st.markdown("#### 📋 Parâmetros Ajustados (EEC) e Validação Kramers-Kronig")
     st.dataframe(_formatar_resumo_tabela(df_params_raw, usar_virgula), use_container_width=True, hide_index=True)
 
@@ -886,7 +901,11 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         assin_zip_raw = "|".join(
             [
                 f"{a.espectro.metadados.arquivo}:{a.espectro.metadados.amostra}:{a.espectro.metadados.condicao}:{a.espectro.metadados.tensao_amplitude}:{len(a.espectro.df)}"
-                for a in analises
+                for a in analises_ord
+            ]
+            + [
+                f"{s['nome_original']}={s['rotulo']}@{s['cor']}"
+                for s in cfg_series_eisq
             ]
             + [
                 modelo_eec,
@@ -916,11 +935,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         if st.button("📦 Gerar Pacote Consolidado (.ZIP)", key=chave(_KEY, "btn_zip"), use_container_width=True):
             try:
                 pacote_bytes = exportar_pacote_zip_eis(
-                    analises,
+                    analises_ord,
                     cfg_efetivo,
                     aspecto_1_1=aspecto_1_1,
                     unificar_limites_nyquist=unificar_limites,
                     notacao_potencia_freq=notacao_pot,
+                    rotulos_custom=rotulos_mapa_nyq,
+                    cores_custom=cores_mapa_eisq,
                 )
                 st.session_state["eisq_zip_cache"] = (
                     assin_zip,
@@ -948,11 +969,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     with tab_nyq:
         figs_nyq = gerar_figuras_nyquist_por_amostra(
-            analises,
+            analises_ord,
             cfg_efetivo,
             aspecto_1_1=aspecto_1_1,
             unificar_limites=unificar_limites,
             mostrar_ajuste=mostrar_ajuste_plots,
+            rotulos_custom=rotulos_mapa_nyq,
+            cores_custom=cores_mapa_eisq,
         )
         for idx_am, (amostra_nome, fig_nyq) in enumerate(figs_nyq.items()):
             st.markdown(f"**Amostra: `{amostra_nome}`**")
@@ -966,42 +989,41 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             plt.close(fig_nyq)
 
     with tab_bode:
-        rotulos_bode = [
-            f"{a.espectro.metadados.amostra} — {a.espectro.metadados.condicao} [{a.espectro.metadados.arquivo}]"
-            for a in analises
-        ]
         sel_bode = st.multiselect(
             "Selecionar amostras/condições para comparar no Bode",
-            options=list(range(len(analises))),
-            default=list(range(len(analises))),
-            format_func=lambda idx: rotulos_bode[idx],
-            key=chave(_KEY, "bode_sel"),
+            options=chaves_ord,
+            default=chaves_ord,
+            format_func=lambda ch: f"{rotulos_mapa_bode.get(ch, ch)} [{por_chave_eisq[ch].espectro.metadados.arquivo}]",
+            key=chave(_KEY, "bode_sel_ch"),
         )
         if not sel_bode:
             msg_aviso("Selecione ao menos um espectro para gerar o diagrama de Bode.")
         else:
             fig_bode = plotar_bode_comparativo(
-                [analises[i] for i in sel_bode],
+                [por_chave_eisq[ch] for ch in sel_bode],
                 cfg_efetivo,
                 mostrar_ajuste=mostrar_ajuste_plots,
                 notacao_potencia_freq=notacao_pot,
+                rotulos_custom=[rotulos_mapa_bode[ch] for ch in sel_bode],
+                cores_custom=[cores_mapa_eisq[ch] for ch in sel_bode],
             )
             st.pyplot(fig_bode)
             botao_download_figura(fig_bode, "Bode_Comparativo_EIS", cfg_efetivo, chave(_KEY, "bode_fig"))
             plt.close(fig_bode)
 
     with tab_res:
-        rotulos_res = [
-            f"{a.espectro.metadados.amostra} — {a.espectro.metadados.condicao} [{a.espectro.metadados.arquivo}]"
-            for a in analises
-        ]
         idx_res = st.selectbox(
             "Selecionar espectro para diagnóstico de resíduos",
-            options=list(range(len(analises))),
-            format_func=lambda idx: rotulos_res[idx],
+            options=list(range(len(analises_ord))),
+            format_func=lambda idx: (
+                f"{rotulos_mapa_bode.get(chaves_ord[idx], chaves_ord[idx])} "
+                f"[{analises_ord[idx].espectro.metadados.arquivo}]"
+            ),
             key=chave(_KEY, "res_sel"),
         )
-        an_sel = analises[idx_res]
+        an_sel = analises_ord[idx_res]
+        ch_sel = chaves_ord[idx_res]
+        rot_sel_custom = rotulos_mapa_nyq.get(ch_sel)
         opcoes_modo = ["ambos", "kk", "ajuste"] if an_sel.ajuste is not None else ["kk"]
         rot_modo = {"ambos": "KK + Ajuste EEC", "kk": "Somente Kramers-Kronig", "ajuste": "Somente Ajuste EEC"}
         modo_res = st.radio(
@@ -1016,6 +1038,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             cfg_efetivo,
             modo=modo_res,
             notacao_potencia_freq=notacao_pot,
+            titulo=f"Diagnóstico de Resíduos — {rot_sel_custom}" if rot_sel_custom else None,
         )
         st.pyplot(fig_res)
         botao_download_figura(

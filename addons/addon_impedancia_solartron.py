@@ -78,6 +78,7 @@ from core.ui import (
     msg_erro_leitura,
     msg_sem_dados,
     painel_entrada,
+    render_controle_series,
     sessao_resultados,
 )
 
@@ -1310,6 +1311,7 @@ def aplicar_personalizacao_curvas(
         curvas_ativas.append(
             {
                 "indice_original": idx,
+                "nome_canonico": str(cfg_c.get("nome_canonico") or rotulo_sug),
                 "label": rotulo,
                 "color": cor,
                 "marker": marker,
@@ -2703,7 +2705,39 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     log_min, log_max = calcular_limites_log_frequencia([e for e, _ in pares_ativos])
     faixa_log_efetiva: Optional[Tuple[float, float]] = None
 
-    with st.expander("🎨 Janela de Frequência e Personalização Individual de Cada Curva", expanded=True):
+    cont_espectros: Dict[str, int] = {}
+    nomes_usados_imp: set[str] = set()
+    mapa_itens_imp: Dict[str, Tuple[EspectroImpedanciaCarregado, MetadadosArquivo, str]] = {}
+    nomes_canonicos_imp: List[str] = []
+
+    for esp, meta_ed in pares_ativos:
+        sig_base = _identificador_unico_espectro(esp, 0)
+        ocorr = cont_espectros.get(sig_base, 0)
+        cont_espectros[sig_base] = ocorr + 1
+        tag_arq = sig_base if ocorr == 0 else _identificador_unico_espectro(esp, ocorr)
+
+        base_can = sugerir_rotulo_curva(meta_ed, esp.nome_arquivo)
+        nome_can = base_can
+        if nome_can in nomes_usados_imp:
+            nome_can = f"{base_can} [{esp.nome_arquivo}]"
+            k_dup = 2
+            while nome_can in nomes_usados_imp:
+                nome_can = f"{base_can} [{esp.nome_arquivo}] (#{k_dup})"
+                k_dup += 1
+        nomes_usados_imp.add(nome_can)
+        nomes_canonicos_imp.append(nome_can)
+        mapa_itens_imp[nome_can] = (esp, meta_ed, tag_arq)
+
+    cfg_series_imp = render_controle_series(
+        nomes_canonicos_imp,
+        cfg_efetivo,
+        estado.key("series"),
+    )
+
+    pares_ordenados: List[Tuple[EspectroImpedanciaCarregado, MetadadosArquivo]] = []
+    configs_curvas: List[Dict[str, Any]] = []
+
+    with st.expander("✂️ Janela de Frequência, Visibilidade e Marcadores por Curva", expanded=True):
         if log_max > log_min:
             faixa_log = st.slider(
                 "Recortar Janela de Frequência Exibida — log₁₀(f / Hz)",
@@ -2722,50 +2756,35 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                     f"até {fmt_cientifico(f_hi_hz, 2, None, usar_virgula)} Hz."
                 )
 
-        st.markdown("##### Personalização Individual de Cada Curva Sobreposta")
-        cols_cfg_curvas = st.columns(min(len(pares_ativos), 4))
-        configs_curvas: List[Dict[str, Any]] = []
-        paleta_id = str(cfg_efetivo.get("palette_id", "default"))
-        cont_espectros: Dict[str, int] = {}
-
-        for idx_f, (esp, meta_ed) in enumerate(pares_ativos):
+        st.markdown("##### Visibilidade e Marcadores por Curva")
+        cols_cfg_curvas = st.columns(min(len(cfg_series_imp), 4))
+        for idx_f, serie_cfg in enumerate(cfg_series_imp):
+            nome_can = serie_cfg["nome_original"]
+            esp, meta_ed, tag_arq = mapa_itens_imp[nome_can]
             col_ui = cols_cfg_curvas[idx_f % len(cols_cfg_curvas)]
-            sig_base = _identificador_unico_espectro(esp, 0)
-            ocorr = cont_espectros.get(sig_base, 0)
-            cont_espectros[sig_base] = ocorr + 1
-            tag_arq = sig_base if ocorr == 0 else _identificador_unico_espectro(esp, ocorr)
-            rotulo_sug = sugerir_rotulo_curva(meta_ed, esp.nome_arquivo)
-            cor_padrao = _normalizar_cor_hex(cor_da_paleta(idx_f, cfg_efetivo))
             with col_ui:
-                ativa_c = bool(st.checkbox(f"Exibir #{idx_f + 1}", value=True, key=estado.key("curva_on", tag_arq)))
-                lbl_c = st.text_input(
-                    f"Legenda #{idx_f + 1}",
-                    value=rotulo_sug,
-                    key=estado.key("curva_lbl", tag_arq, rotulo_sug),
-                )
-                cor_c = st.color_picker(
-                    f"Cor #{idx_f + 1}",
-                    value=cor_padrao,
-                    key=estado.key("curva_cor", tag_arq, paleta_id),
-                )
+                st.caption(f"**#{idx_f + 1}: {serie_cfg['rotulo']}**")
+                ativa_c = bool(st.checkbox("Exibir", value=True, key=estado.key("curva_on", tag_arq)))
                 mk_c = st.selectbox(
-                    f"Marcador #{idx_f + 1}",
+                    "Marcador",
                     options=list(_MARCADORES),
                     index=idx_f % len(_MARCADORES),
                     format_func=lambda m: _ROTULOS_MARCADORES.get(m, m),
                     key=estado.key("curva_mk", tag_arq),
                 )
+            pares_ordenados.append((esp, meta_ed))
             configs_curvas.append(
                 {
                     "ativa": ativa_c,
-                    "label": lbl_c,
-                    "color": cor_c,
+                    "nome_canonico": nome_can,
+                    "label": serie_cfg["rotulo"],
+                    "color": serie_cfg["cor"],
                     "marker": mk_c,
                 }
             )
 
     curvas_ativas = aplicar_personalizacao_curvas(
-        pares_ativos,
+        pares_ordenados,
         configs_curvas,
         cfg_efetivo,
         faixa_log_f=faixa_log_efetiva,
@@ -2838,12 +2857,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         payload_reg, unid_reg = metricas_para_registro_impedancia(met)
         if payload_reg:
             coletor.adicionar(
-                rotulo,
+                str(item.get("nome_canonico") or rotulo),
                 payload_reg,
                 unidades=unid_reg,
                 meta={
                     "arquivo": esp.nome_arquivo,
                     "condicao": meta_ed.condicao,
+                    "rotulo_legenda": rotulo,
                     "area_cm2": area_cm2,
                     "espessura_nm": espessura_nm,
                     "excluir_duvidosos": excluir_duv,

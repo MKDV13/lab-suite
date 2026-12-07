@@ -21,11 +21,12 @@ Use um key_prefix exclusivo por add-on para evitar colisão de estado entre abas
 """
 
 import math
+import re
 import zlib
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, MutableMapping, Optional, Sequence, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -49,6 +50,7 @@ from core.plotting import (
     fmt_num,
     normalizar_modo_legenda,
 )
+from core.presets_export import PALETAS_CORES
 
 # Tipo do objeto devolvido por st.file_uploader (UploadedFile); Any evita depender de caminho interno do Streamlit.
 ArquivoUpload = Any
@@ -70,16 +72,20 @@ __all__ = [
     "ler_arquivos",
     "legenda_origin",
     "linha_metricas",
+    "mover_serie",
     "msg_aviso",
     "msg_erro_leitura",
     "msg_sem_dados",
     "nova_figura_origin",
     "painel_entrada",
+    "render_controle_series",
+    "resolver_config_series",
     "selecionar_coluna_numerica",
     "selecionar_colunas_xy",
     "seletor_amostra",
     "seletor_amostras",
     "sessao_resultados",
+    "sincronizar_ordem_series",
     "uploader_arquivos",
 ]
 
@@ -803,3 +809,284 @@ def sessao_resultados(
         yield coletor
     finally:
         coletor.publicar()
+
+
+# ==============================================================================
+# 6. CONTROLE REUTILIZÁVEL DE ORDEM, LEGENDAS E CORES POR SÉRIE
+# ==============================================================================
+_RE_COR_HEX_SERIE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def _normalizar_cor_hex_serie(cor: Any) -> Optional[str]:
+    """Normaliza `#RRGGBB` para maiúsculas se válido; retorna `None` caso contrário."""
+    if isinstance(cor, str):
+        limpo = cor.strip()
+        if _RE_COR_HEX_SERIE.fullmatch(limpo):
+            return limpo.upper()
+    return None
+
+
+def _resolver_paleta_series(
+    cfg_plot: Optional[Mapping[str, Any]],
+    paleta_padrao: Optional[Sequence[str]] = None,
+) -> Tuple[str, ...]:
+    """Resolve tupla de cores `#RRGGBB` válidas a partir de `paleta_padrao` ou `cfg_plot`."""
+    if paleta_padrao:
+        validas = tuple(
+            c_norm
+            for c_norm in (_normalizar_cor_hex_serie(c) for c in paleta_padrao)
+            if c_norm is not None
+        )
+        if validas:
+            return validas
+    if cfg_plot:
+        pal_cfg = cfg_plot.get("palette")
+        if isinstance(pal_cfg, (list, tuple)):
+            validas = tuple(
+                c_norm
+                for c_norm in (_normalizar_cor_hex_serie(c) for c in pal_cfg)
+                if c_norm is not None
+            )
+            if validas:
+                return validas
+        pal_id = cfg_plot.get("palette_id")
+        if isinstance(pal_id, str) and pal_id in PALETAS_CORES:
+            return tuple(c.upper() for c in PALETAS_CORES[pal_id])
+    return tuple(c.upper() for c in PALETAS_CORES["origin_classico"])
+
+
+def sincronizar_ordem_series(
+    ordem_atual: Sequence[str],
+    nomes_atuais: Sequence[str],
+) -> List[str]:
+    """
+    Preserva a ordem escolhida pelo usuário para séries que continuam presentes,
+    remove as que saíram e anexa novas séries ao final (sem duplicatas nem vazios).
+    """
+    atuais_unicos: List[str] = []
+    vistos_atuais: set[str] = set()
+    for nome in nomes_atuais or ():
+        s = str(nome or "").strip()
+        if s and s not in vistos_atuais:
+            vistos_atuais.add(s)
+            atuais_unicos.append(s)
+
+    if not atuais_unicos:
+        return []
+
+    saida: List[str] = []
+    vistos_saida: set[str] = set()
+    for nome in ordem_atual or ():
+        s = str(nome or "").strip()
+        if s in vistos_atuais and s not in vistos_saida:
+            vistos_saida.add(s)
+            saida.append(s)
+
+    for s in atuais_unicos:
+        if s not in vistos_saida:
+            vistos_saida.add(s)
+            saida.append(s)
+    return saida
+
+
+def mover_serie(
+    ordem: Sequence[str],
+    indice: int,
+    direcao: int,
+) -> List[str]:
+    """Move o item de `indice` por `direcao` (`-1` sobe, `+1` desce) respeitando limites."""
+    lista = [str(x) for x in (ordem or ())]
+    if not lista:
+        return lista
+    idx = int(indice)
+    delta = int(direcao)
+    if delta == 0 or idx < 0 or idx >= len(lista):
+        return lista
+    alvo = idx + delta
+    if alvo < 0 or alvo >= len(lista):
+        return lista
+    item = lista.pop(idx)
+    lista.insert(alvo, item)
+    return lista
+
+
+def resolver_config_series(
+    nomes_ordenados: Sequence[str],
+    rotulos_custom: Optional[Mapping[str, Any]],
+    cores_custom: Optional[Mapping[str, Any]],
+    paleta: Sequence[str],
+) -> List[Dict[str, str]]:
+    """
+    Monta lista ordenada de dicts `{"nome_original", "rotulo", "cor"}`:
+      - `rotulo` vazio/inválido recai no `nome_original`
+      - `cor` ausente ou inválida recai na cor da posição atual em `paleta`
+    """
+    pal_ef = _resolver_paleta_series(None, paleta)
+    rot_map = rotulos_custom if isinstance(rotulos_custom, Mapping) else {}
+    cor_map = cores_custom if isinstance(cores_custom, Mapping) else {}
+
+    nomes_unicos = sincronizar_ordem_series((), nomes_ordenados)
+    resultado: List[Dict[str, str]] = []
+    for idx, nome in enumerate(nomes_unicos):
+        rot_raw = rot_map.get(nome)
+        rotulo = str(rot_raw).strip() if rot_raw is not None else ""
+        if not rotulo:
+            rotulo = nome
+
+        cor_norm = _normalizar_cor_hex_serie(cor_map.get(nome))
+        cor = cor_norm if cor_norm is not None else pal_ef[idx % len(pal_ef)]
+        resultado.append(
+            {
+                "nome_original": nome,
+                "rotulo": rotulo,
+                "cor": cor,
+            }
+        )
+    return resultado
+
+
+def _tag_serie(nome: str) -> str:
+    return f"{zlib.crc32(nome.encode('utf-8')) & 0xFFFFFFFF:08x}"
+
+
+def render_controle_series(
+    nomes_originais: Sequence[str],
+    cfg_plot: Mapping[str, Any],
+    key_prefix: str,
+    *,
+    titulo: str = "🎨 Ordem, Legendas e Cores das Séries",
+    paleta_padrao: Optional[Sequence[str]] = None,
+    estado: Optional[MutableMapping[str, Any]] = None,
+) -> List[Dict[str, str]]:
+    """
+    Renderiza um expander compacto para reordenar séries (`⬆️`/`⬇️`), editar rótulos
+    de legenda e escolher cores individuais, armazenando apenas primitivos em `session_state`.
+    """
+    nomes_unicos = sincronizar_ordem_series((), nomes_originais)
+    if not nomes_unicos:
+        return []
+
+    st_state = st.session_state if estado is None else estado
+    pref = str(key_prefix).strip() or "series"
+    k_ordem = f"{pref}_series_ordem"
+    k_rotulos = f"{pref}_series_rotulos"
+    k_cores = f"{pref}_series_cores"
+    k_rev = f"{pref}_series_rev"
+
+    ordem = sincronizar_ordem_series(st_state.get(k_ordem, ()), nomes_unicos)
+    st_state[k_ordem] = ordem
+    set_ativos = set(ordem)
+
+    rot_atual_map = st_state.get(k_rotulos)
+    rotulos_limpos = (
+        {str(k): str(v) for k, v in rot_atual_map.items() if str(k) in set_ativos and str(v).strip()}
+        if isinstance(rot_atual_map, Mapping)
+        else {}
+    )
+    st_state[k_rotulos] = rotulos_limpos
+
+    cor_atual_map = st_state.get(k_cores)
+    cores_limpas = {
+        str(k): cor_norm
+        for k, v in (cor_atual_map.items() if isinstance(cor_atual_map, Mapping) else ())
+        if str(k) in set_ativos
+        for cor_norm in (_normalizar_cor_hex_serie(v),)
+        if cor_norm is not None
+    }
+    st_state[k_cores] = cores_limpas
+
+    rev = int(st_state.get(k_rev, 0) or 0)
+    st_state[k_rev] = rev
+
+    paleta = _resolver_paleta_series(cfg_plot, paleta_padrao)
+    pal_sig = f"{zlib.crc32('|'.join(paleta).encode('utf-8')) & 0xFFFFFFFF:08x}"
+
+    def _ao_mover(idx_alvo: int, direcao: int) -> None:
+        ord_cur = list(st_state.get(k_ordem, ()))
+        nova_ord = mover_serie(ord_cur, idx_alvo, direcao)
+        if nova_ord != ord_cur:
+            st_state[k_ordem] = nova_ord
+            st_state[k_rev] = int(st_state.get(k_rev, 0) or 0) + 1
+
+    def _ao_editar_rotulo(nome_item: str, key_widget: str) -> None:
+        txt = str(st_state.get(key_widget, "") or "").strip()
+        mapa = dict(st_state.get(k_rotulos) or {})
+        if txt and txt != nome_item:
+            mapa[nome_item] = txt
+        else:
+            mapa.pop(nome_item, None)
+        st_state[k_rotulos] = mapa
+
+    def _ao_editar_cor(nome_item: str, cor_paleta_pos: str, key_widget: str) -> None:
+        nova_cor = _normalizar_cor_hex_serie(st_state.get(key_widget))
+        mapa = dict(st_state.get(k_cores) or {})
+        if nova_cor is not None and nova_cor != cor_paleta_pos.upper():
+            mapa[nome_item] = nova_cor
+        else:
+            mapa.pop(nome_item, None)
+        st_state[k_cores] = mapa
+
+    def _ao_restaurar() -> None:
+        st_state[k_ordem] = list(nomes_unicos)
+        st_state[k_rotulos] = {}
+        st_state[k_cores] = {}
+        st_state[k_rev] = int(st_state.get(k_rev, 0) or 0) + 1
+
+    with st.expander(titulo, expanded=False):
+        st.caption(
+            "Reordene as séries (⬆️/⬇️), personalize os rótulos da legenda ou escolha cores individuais."
+        )
+        for idx, nome in enumerate(ordem):
+            cor_pal = paleta[idx % len(paleta)]
+            cor_atual = cores_limpas.get(nome) or cor_pal
+            rotulo_atual = rotulos_limpos.get(nome) or nome
+            tag = _tag_serie(nome)
+
+            key_lbl = f"{pref}_ser_lbl_{tag}_{rev}"
+            key_cor = f"{pref}_ser_cor_{tag}_{pal_sig}_{rev}"
+
+            c_up, c_dn, c_lbl, c_cor = st.columns([0.42, 0.42, 2.8, 0.9])
+            c_up.button(
+                "⬆️",
+                key=f"{pref}_ser_up_{tag}_{rev}",
+                disabled=(idx == 0),
+                use_container_width=True,
+                on_click=_ao_mover,
+                args=(idx, -1),
+                help="Mover série para cima",
+            )
+            c_dn.button(
+                "⬇️",
+                key=f"{pref}_ser_dn_{tag}_{rev}",
+                disabled=(idx == len(ordem) - 1),
+                use_container_width=True,
+                on_click=_ao_mover,
+                args=(idx, 1),
+                help="Mover série para baixo",
+            )
+            c_lbl.text_input(
+                f"Rótulo série #{idx + 1}",
+                value=rotulo_atual,
+                key=key_lbl,
+                on_change=_ao_editar_rotulo,
+                args=(nome, key_lbl),
+                label_visibility="collapsed",
+                placeholder=nome,
+            )
+            c_cor.color_picker(
+                f"Cor série #{idx + 1}",
+                value=cor_atual,
+                key=key_cor,
+                on_change=_ao_editar_cor,
+                args=(nome, cor_pal, key_cor),
+                label_visibility="collapsed",
+            )
+
+        st.button(
+            "↺ Restaurar ordem e cores padrão",
+            key=f"{pref}_ser_reset_{rev}",
+            on_click=_ao_restaurar,
+            use_container_width=True,
+        )
+
+    return resolver_config_series(ordem, st_state[k_rotulos], st_state[k_cores], paleta)

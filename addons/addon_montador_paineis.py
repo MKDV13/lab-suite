@@ -1,0 +1,700 @@
+# -*- coding: utf-8 -*-
+"""
+addons/addon_montador_paineis.py
+Add-on utilitário: Montador de Painéis de Subfiguras (a), (b), (c), (d)
+
+Combina figuras capturadas na sessão (via botão "➕ Painel") e imagens enviadas
+(.png/.jpg, inclusive legendas isoladas) em grades prontas para artigo ou apresentação,
+preservando proporção original, fundo branco explícito e exportação vetorial/alta resolução.
+"""
+
+from __future__ import annotations
+
+import io
+from collections import OrderedDict
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+
+import matplotlib.pyplot as plt
+import numpy as np
+import streamlit as st
+from matplotlib.figure import Figure
+
+from core.addon_utils import executar_com_aviso_ui, namespace_estado
+from core.plotting import (
+    MAX_FIGURAS_PAINEL,
+    adicionar_figura_painel,
+    botao_download_figura,
+    limpar_galeria_painel,
+    listar_figuras_painel,
+    mover_figura_painel,
+    remover_figura_painel,
+    renomear_figura_painel,
+)
+from core.presets_export import PRESETS_DIMENSAO
+from core.ui import cabecalho_secao, msg_aviso, msg_sem_dados
+
+# ==============================================================================
+# CONTRATO OBRIGATÓRIO DO ADD-ON
+# ==============================================================================
+TITLE = "Montador de Painéis"
+ICON = "🖼️"
+ORDER = 995
+
+
+# ==============================================================================
+# CONSTANTES DE LAYOUT, RÓTULOS E DIMENSÕES
+# ==============================================================================
+LAYOUTS_PAINEL: "OrderedDict[str, Optional[Tuple[int, int]]]" = OrderedDict(
+    [
+        ("1x2", (1, 2)),
+        ("2x1", (2, 1)),
+        ("2x2", (2, 2)),
+        ("1x3", (1, 3)),
+        ("3x1", (3, 1)),
+        ("2x3", (2, 3)),
+        ("personalizado", None),
+    ]
+)
+
+ROTULOS_LAYOUTS: Dict[str, str] = {
+    "1x2": "1 × 2 (lado a lado)",
+    "2x1": "2 × 1 (empilhado)",
+    "2x2": "2 × 2 (grade quádrupla)",
+    "1x3": "1 × 3 (linha tripla)",
+    "3x1": "3 × 1 (coluna tripla)",
+    "2x3": "2 × 3 (6 painéis)",
+    "personalizado": "Grade personalizada (linhas × colunas)",
+}
+
+ESTILOS_ROTULO: Tuple[str, ...] = ("(a)", "a)", "A", "nenhum")
+ROTULOS_ESTILOS: Dict[str, str] = {
+    "(a)": "(a), (b), (c)...",
+    "a)": "a), b), c)...",
+    "A": "A, B, C...",
+    "nenhum": "Nenhum",
+}
+
+POSICOES_ROTULO: Tuple[str, ...] = ("interno_sup_esq", "acima_esq")
+ROTULOS_POSICOES: Dict[str, str] = {
+    "interno_sup_esq": "Canto superior esquerdo interno",
+    "acima_esq": "Acima da subfigura (à esquerda)",
+}
+
+
+# ==============================================================================
+# CAMADA 1 PURA — COMPOSITOR DE PAINÉIS (SEM st.*)
+# ==============================================================================
+def resolver_grade_painel(
+    layout: str,
+    *,
+    n_linhas: int = 2,
+    n_colunas: int = 2,
+) -> Tuple[int, int]:
+    """Resolve `(n_linhas, n_colunas)` a partir do layout nomeado ou grade personalizada."""
+    chave = str(layout or "").strip().lower().replace("×", "x")
+    if chave not in LAYOUTS_PAINEL:
+        raise ValueError(
+            f"Layout de painel desconhecido: '{layout}'. Opções: {list(LAYOUTS_PAINEL.keys())}."
+        )
+    fixo = LAYOUTS_PAINEL[chave]
+    if fixo is not None:
+        return fixo
+
+    rows = int(n_linhas)
+    cols = int(n_colunas)
+    if not (1 <= rows <= 6) or not (1 <= cols <= 6):
+        raise ValueError("A grade personalizada deve ter entre 1 e 6 linhas/colunas.")
+    return rows, cols
+
+
+def _indice_para_letras(indice: int) -> str:
+    """Converte 0 -> 'a', 25 -> 'z', 26 -> 'aa', ..."""
+    if indice < 0:
+        raise ValueError("Índice de subfigura não pode ser negativo.")
+    n = int(indice)
+    letras: List[str] = []
+    while True:
+        letras.append(chr(ord("a") + (n % 26)))
+        n = (n // 26) - 1
+        if n < 0:
+            break
+    return "".join(reversed(letras))
+
+
+def gerar_rotulo_subfigura(indice: int, estilo: str = "(a)") -> str:
+    """Gera o rótulo formatado de subfigura para `indice` (`0, 1, 2...`)."""
+    norm = str(estilo or "").strip()
+    if norm.lower() == "nenhum":
+        return ""
+    base = _indice_para_letras(indice)
+    if norm == "(a)":
+        return f"({base})"
+    if norm == "a)":
+        return f"{base})"
+    if norm == "A":
+        return base.upper()
+    raise ValueError(
+        f"Estilo de rótulo desconhecido: '{estilo}'. Opções: {list(ESTILOS_ROTULO)}."
+    )
+
+
+def carregar_imagem_para_array(origem: Union[Mapping[str, Any], bytes, bytearray, np.ndarray]) -> np.ndarray:
+    """
+    Decodifica imagem (`dict` da galeria, `bytes` PNG/JPG ou `np.ndarray`) para array RGB uint8/float,
+    compondo eventual canal alfa sobre fundo branco.
+    """
+    if isinstance(origem, Mapping):
+        if "png_bytes" in origem:
+            origem = origem["png_bytes"]
+        elif "bytes" in origem:
+            origem = origem["bytes"]
+        elif "imagem" in origem:
+            origem = origem["imagem"]
+        else:
+            raise ValueError("Item de imagem sem chave 'png_bytes', 'bytes' ou 'imagem'.")
+
+    if isinstance(origem, np.ndarray):
+        arr = np.asarray(origem)
+        if arr.size == 0 or arr.ndim not in (2, 3):
+            raise ValueError("Array de imagem deve ser 2D (tons de cinza) ou 3D (RGB/RGBA) não vazio.")
+        if arr.ndim == 3 and arr.shape[2] == 4:
+            # Compõe RGBA sobre fundo branco
+            if np.issubdtype(arr.dtype, np.integer):
+                rgba = arr.astype(np.float32) / 255.0
+            else:
+                rgba = np.clip(arr.astype(np.float32), 0.0, 1.0)
+            alfa = rgba[:, :, 3:4]
+            rgb = rgba[:, :, :3] * alfa + (1.0 - alfa)
+            return np.clip(rgb * 255.0, 0, 255).astype(np.uint8)
+        return arr
+
+    if isinstance(origem, (bytes, bytearray)):
+        raw = bytes(origem)
+        if not raw:
+            raise ValueError("Conteúdo de imagem vazio.")
+        try:
+            from PIL import Image  # noqa: PLC0415
+
+            with Image.open(io.BytesIO(raw)) as img:
+                img.load()
+                if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                    rgba = img.convert("RGBA")
+                    fundo = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                    rgb = Image.alpha_composite(fundo, rgba).convert("RGB")
+                else:
+                    rgb = img.convert("RGB")
+                return np.asarray(rgb, dtype=np.uint8)
+        except Exception as exc:
+            raise ValueError(f"Conteúdo de imagem inválido ou corrompido: {exc}") from exc
+
+    raise TypeError(
+        f"Tipo de entrada de imagem não suportado: {type(origem).__name__}. "
+        "Use bytes PNG/JPG, dict da galeria ou numpy.ndarray."
+    )
+
+
+def sugerir_dimensoes_painel(
+    imagens: Sequence[Union[Mapping[str, Any], bytes, bytearray, np.ndarray]],
+    n_linhas: int,
+    n_colunas: int,
+    *,
+    largura_pol: float = 7.01,
+    wspace: float = 0.08,
+    hspace: float = 0.12,
+) -> Tuple[float, float]:
+    """Sugere `(largura_pol, altura_pol)` preservando a razão de aspecto média das imagens."""
+    w_tot = max(2.0, min(18.0, float(largura_pol)))
+    rows = max(1, int(n_linhas))
+    cols = max(1, int(n_colunas))
+
+    razoes: List[float] = []
+    for item in imagens[: rows * cols]:
+        if isinstance(item, Mapping) and item.get("largura_px") and item.get("altura_px"):
+            w_px = float(item["largura_px"])
+            h_px = float(item["altura_px"])
+            if w_px > 0 and h_px > 0:
+                razoes.append(h_px / w_px)
+                continue
+        arr = carregar_imagem_para_array(item)
+        h_px, w_px = float(arr.shape[0]), float(arr.shape[1])
+        if w_px > 0 and h_px > 0:
+            razoes.append(h_px / w_px)
+
+    razao_media = float(np.mean(razoes)) if razoes else 0.72
+    w_cel = w_tot / (cols + max(0, cols - 1) * max(0.0, float(wspace)) * 0.5)
+    h_cel = w_cel * razao_media
+    h_tot = h_cel * rows * (1.0 + max(0, rows - 1) * max(0.0, float(hspace)) * 0.45) + 0.35
+    h_tot = max(2.0, min(18.0, float(h_tot)))
+    return round(w_tot, 2), round(h_tot, 2)
+
+
+def compor_painel_subfiguras(
+    imagens: Sequence[Union[Mapping[str, Any], bytes, bytearray, np.ndarray]],
+    cfg_plot: Optional[Mapping[str, Any]] = None,
+    *,
+    layout: str = "1x2",
+    n_linhas: int = 2,
+    n_colunas: int = 2,
+    estilo_rotulo: str = "(a)",
+    posicao_rotulo: str = "interno_sup_esq",
+    tamanho_rotulo: Optional[int] = None,
+    rotulo_negrito: bool = True,
+    wspace: float = 0.08,
+    hspace: float = 0.12,
+    margem_externa: float = 0.03,
+    largura_pol: Optional[float] = None,
+    altura_pol: Optional[float] = None,
+    dpi: int = 150,
+) -> Figure:
+    """
+    Compõe uma grade de subfiguras `(a)`, `(b)`, `(c)`... no padrão editorial do `lab-suite`.
+    Função pura sem `st.*`; não muta `cfg_plot` e fecha a figura caso ocorra erro interno.
+    """
+    if not imagens:
+        raise ValueError("Nenhuma imagem informada para compor o painel.")
+
+    cfg = dict(cfg_plot or {})
+    rows, cols = resolver_grade_painel(layout, n_linhas=n_linhas, n_colunas=n_colunas)
+
+    estilo_norm = str(estilo_rotulo or "").strip()
+    if estilo_norm.lower() == "nenhum":
+        estilo_norm = "nenhum"
+    if estilo_norm not in ESTILOS_ROTULO:
+        raise ValueError(
+            f"Estilo de rótulo inválido: '{estilo_rotulo}'. Opções: {list(ESTILOS_ROTULO)}."
+        )
+
+    pos_norm = str(posicao_rotulo or "").strip().lower()
+    if pos_norm not in POSICOES_ROTULO:
+        raise ValueError(
+            f"Posição de rótulo inválida: '{posicao_rotulo}'. Opções: {list(POSICOES_ROTULO)}."
+        )
+
+    capacidade = rows * cols
+    arrays: List[np.ndarray] = [carregar_imagem_para_array(item) for item in imagens[:capacidade]]
+
+    font_family = str(cfg.get("font_family", "sans-serif") or "sans-serif")
+    plt.rcParams["font.family"] = font_family
+    plt.rcParams["mathtext.fontset"] = "dejavusans" if font_family == "sans-serif" else "stix"
+
+    fig_w = float(largura_pol if largura_pol is not None else cfg.get("fig_w", 7.8))
+    fig_h = float(altura_pol if altura_pol is not None else cfg.get("fig_h", 5.5))
+    fig_w = max(2.0, min(20.0, fig_w))
+    fig_h = max(1.8, min(20.0, fig_h))
+
+    tam_rot = int(tamanho_rotulo if tamanho_rotulo is not None else cfg.get("font_labels", 12))
+    tam_rot = max(6, min(32, tam_rot))
+    peso_rot = "bold" if rotulo_negrito else "normal"
+
+    wsp = max(0.0, min(0.8, float(wspace)))
+    hsp = max(0.0, min(0.8, float(hspace)))
+    if pos_norm == "acima_esq" and estilo_norm != "nenhum":
+        hsp = max(hsp, 0.16)
+
+    marg = max(0.005, min(0.15, float(margem_externa)))
+    top_adj = 1.0 - marg
+    if pos_norm == "acima_esq" and estilo_norm != "nenhum":
+        top_adj = min(top_adj, 0.93)
+
+    fig, axes = plt.subplots(
+        rows,
+        cols,
+        figsize=(fig_w, fig_h),
+        dpi=max(72, int(dpi)),
+        squeeze=False,
+    )
+    try:
+        fig.patch.set_facecolor("white")
+        eixos_planos = list(axes.flat)
+
+        for idx, ax in enumerate(eixos_planos):
+            ax.set_facecolor("white")
+            ax.axis("off")
+
+            if idx >= len(arrays):
+                continue
+
+            ax.imshow(arrays[idx], aspect="equal", interpolation="lanczos")
+            rotulo = gerar_rotulo_subfigura(idx, estilo_norm)
+            if rotulo:
+                if pos_norm == "interno_sup_esq":
+                    ax.text(
+                        0.02,
+                        0.98,
+                        rotulo,
+                        transform=ax.transAxes,
+                        ha="left",
+                        va="top",
+                        fontsize=tam_rot,
+                        fontweight=peso_rot,
+                        fontfamily=font_family,
+                        color="black",
+                        bbox=dict(
+                            boxstyle="square,pad=0.18",
+                            facecolor="white",
+                            edgecolor="none",
+                            alpha=0.82,
+                        ),
+                        zorder=10,
+                    )
+                else:
+                    ax.set_title(
+                        rotulo,
+                        loc="left",
+                        fontsize=tam_rot,
+                        fontweight=peso_rot,
+                        fontfamily=font_family,
+                        color="black",
+                        pad=6,
+                    )
+
+        fig.subplots_adjust(
+            left=marg,
+            right=1.0 - marg,
+            bottom=marg,
+            top=top_adj,
+            wspace=wsp,
+            hspace=hsp,
+        )
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise
+
+
+# ==============================================================================
+# CAMADA 2: INTERFACE STREAMLIT (DENTRO DO @st.fragment DO app.py)
+# ==============================================================================
+def _ao_renomear_item(item_id: str, key_widget: str) -> None:
+    novo = str(st.session_state.get(key_widget, "") or "").strip()
+    if novo:
+        renomear_figura_painel(item_id, novo)
+
+
+def _ao_mover_item(item_id: str, delta: int) -> None:
+    mover_figura_painel(item_id, delta)
+
+
+def _ao_remover_item(item_id: str) -> None:
+    remover_figura_painel(item_id)
+
+
+def _ao_limpar_galeria() -> None:
+    limpar_galeria_painel()
+
+
+def _render_corpo(cfg_plot: dict) -> None:
+    estado = namespace_estado("painel")
+
+    cabecalho_secao(
+        "Montador de Painéis de Subfiguras (a), (b), (c), (d)",
+        "Combine gráficos capturados nas abas via botão **➕ Painel** ou imagens exportadas "
+        "(PNG/JPG, incluindo legendas isoladas) em grades prontas para publicação.",
+        icone=ICON,
+    )
+
+    # 1. Fontes de imagem: uploader + galeria da sessão
+    with st.expander("📥 Adicionar Imagens Externas (PNG / JPG)", expanded=False):
+        c_up, c_btn = st.columns([2.6, 1.0])
+        arqs_img = c_up.file_uploader(
+            "Enviar gráficos ou legendas isoladas (.png, .jpg, .jpeg)",
+            type=["png", "jpg", "jpeg"],
+            accept_multiple_files=True,
+            key=estado.key("uploader_imgs"),
+        )
+        with c_btn:
+            st.write("")
+            if st.button(
+                "➕ Importar para a galeria",
+                disabled=not bool(arqs_img),
+                use_container_width=True,
+                key=estado.key("btn_importar"),
+            ):
+                adicionadas = 0
+                for arq in arqs_img or []:
+                    titulo_padrao = Path(str(arq.name)).stem
+                    res_add = executar_com_aviso_ui(
+                        adicionar_figura_painel,
+                        arq.getvalue(),
+                        titulo=titulo_padrao,
+                        contexto=f"importação de '{arq.name}'",
+                        fallback=None,
+                    )
+                    if res_add is not None:
+                        adicionadas += 1
+                if adicionadas:
+                    st.success(f"{adicionadas} imagem(ns) adicionada(s) à galeria do painel.")
+
+    galeria = listar_figuras_painel()
+    ct1, ct2 = st.columns([3.0, 1.0])
+    ct1.markdown(f"**Figuras na Galeria da Sessão:** `{len(galeria)}/{MAX_FIGURAS_PAINEL}`")
+    ct2.button(
+        "🗑️ Limpar galeria",
+        disabled=(len(galeria) == 0),
+        use_container_width=True,
+        key=estado.key("btn_limpar"),
+        on_click=_ao_limpar_galeria,
+    )
+
+    if not galeria:
+        msg_sem_dados(
+            "Nenhuma figura na galeria ainda. Em qualquer gráfico das demais abas, clique no botão "
+            "**➕ Painel** ao lado do download, ou importe arquivos PNG/JPG acima."
+        )
+        return
+
+    # 2. Configuração do Painel
+    with st.expander("📐 Layout, Rótulos e Dimensões do Painel", expanded=True):
+        c_lay, c_est, c_pos = st.columns([1.2, 1.0, 1.3])
+        layout_sel = str(
+            c_lay.selectbox(
+                "Layout da grade",
+                options=list(LAYOUTS_PAINEL.keys()),
+                format_func=lambda k: ROTULOS_LAYOUTS.get(k, k),
+                index=0,
+                key=estado.key("layout"),
+            )
+        )
+        estilo_sel = str(
+            c_est.selectbox(
+                "Estilo dos rótulos",
+                options=list(ESTILOS_ROTULO),
+                format_func=lambda k: ROTULOS_ESTILOS.get(k, k),
+                index=0,
+                key=estado.key("estilo_rotulo"),
+            )
+        )
+        pos_sel = str(
+            c_pos.selectbox(
+                "Posição dos rótulos",
+                options=list(POSICOES_ROTULO),
+                format_func=lambda k: ROTULOS_POSICOES.get(k, k),
+                index=0,
+                disabled=(estilo_sel == "nenhum"),
+                key=estado.key("pos_rotulo"),
+            )
+        )
+
+        n_lin_custom = 2
+        n_col_custom = 2
+        if layout_sel == "personalizado":
+            cp1, cp2 = st.columns(2)
+            n_lin_custom = int(cp1.number_input("Linhas", min_value=1, max_value=6, value=2, step=1, key=estado.key("n_lin")))
+            n_col_custom = int(cp2.number_input("Colunas", min_value=1, max_value=6, value=2, step=1, key=estado.key("n_col")))
+
+        rows, cols = resolver_grade_painel(layout_sel, n_linhas=n_lin_custom, n_colunas=n_col_custom)
+
+        cr1, cr2, cr3, cr4 = st.columns([1.0, 1.0, 1.0, 1.1])
+        tam_rotulo = int(
+            cr1.number_input(
+                "Tamanho do rótulo",
+                min_value=6,
+                max_value=28,
+                value=int(cfg_plot.get("font_labels", 12)),
+                step=1,
+                disabled=(estilo_sel == "nenhum"),
+                key=estado.key("tam_rotulo"),
+            )
+        )
+        negrito = bool(
+            cr2.checkbox(
+                "Rótulo em negrito",
+                value=True,
+                disabled=(estilo_sel == "nenhum"),
+                key=estado.key("negrito"),
+            )
+        )
+        wspace = float(
+            cr3.slider(
+                "Espaço horizontal (wspace)",
+                min_value=0.0,
+                max_value=0.5,
+                value=0.08,
+                step=0.02,
+                key=estado.key("wspace"),
+            )
+        )
+        hspace = float(
+            cr4.slider(
+                "Espaço vertical (hspace)",
+                min_value=0.0,
+                max_value=0.5,
+                value=0.12,
+                step=0.02,
+                key=estado.key("hspace"),
+            )
+        )
+
+        cd1, cd2, cd3, cd4 = st.columns([1.5, 1.1, 1.0, 1.0])
+        preset_tam = str(
+            cd1.selectbox(
+                "Tamanho base do painel",
+                options=["sidebar_global", "artigo_coluna_dupla", "slide_16_9", "personalizado"],
+                format_func=lambda k: {
+                    "sidebar_global": f"Padrão da barra lateral ({cfg_plot.get('fig_w', 7.8):.2f} × {cfg_plot.get('fig_h', 5.5):.2f} pol)",
+                    "artigo_coluna_dupla": PRESETS_DIMENSAO["artigo_coluna_dupla"].nome,
+                    "slide_16_9": PRESETS_DIMENSAO["slide_16_9"].nome,
+                    "personalizado": "Personalizado (pol)",
+                }.get(k, k),
+                index=1,
+                key=estado.key("preset_tam"),
+            )
+        )
+        altura_auto = bool(
+            cd2.checkbox(
+                "Altura proporcional auto",
+                value=True,
+                key=estado.key("alt_auto"),
+                help="Calcula a altura final com base na proporção média das imagens e na grade.",
+            )
+        )
+        margem_ext = float(
+            cd3.number_input(
+                "Margem externa",
+                min_value=0.01,
+                max_value=0.12,
+                value=0.03,
+                step=0.01,
+                key=estado.key("margem"),
+            )
+        )
+
+        if preset_tam == "sidebar_global":
+            w_base = float(cfg_plot.get("fig_w", 7.8))
+            h_base = float(cfg_plot.get("fig_h", 5.5))
+        elif preset_tam in PRESETS_DIMENSAO:
+            pr = PRESETS_DIMENSAO[preset_tam]
+            w_base = float(pr.fig_w)
+            h_base = float(pr.fig_h)
+        else:
+            w_base = float(
+                cd4.number_input(
+                    "Largura (pol)",
+                    min_value=2.5,
+                    max_value=18.0,
+                    value=7.8,
+                    step=0.1,
+                    key=estado.key("w_manual"),
+                )
+            )
+            h_base = float(cfg_plot.get("fig_h", 5.5))
+
+        if altura_auto:
+            w_painel, h_painel = sugerir_dimensoes_painel(
+                galeria,
+                rows,
+                cols,
+                largura_pol=w_base,
+                wspace=wspace,
+                hspace=hspace,
+            )
+            if preset_tam != "personalizado":
+                cd4.metric("Dimensão final (pol)", f"{w_painel:.2f} × {h_painel:.2f}")
+        else:
+            w_painel = w_base
+            h_painel = float(
+                st.number_input(
+                    "Altura manual do painel (pol)",
+                    min_value=2.0,
+                    max_value=18.0,
+                    value=h_base,
+                    step=0.1,
+                    key=estado.key("h_manual"),
+                )
+            )
+
+    # 3. Organização da ordem e títulos
+    with st.expander("🗂️ Ordenar, Renomear e Remover Subfiguras", expanded=True):
+        capacidade = rows * cols
+        for idx, item in enumerate(galeria):
+            item_id = str(item["id"])
+            rot_prev = gerar_rotulo_subfigura(idx, estilo_sel) if idx < capacidade else "fora da grade"
+            col_img, col_tit, col_dim, col_up, col_dn, col_rm = st.columns([0.9, 2.5, 1.0, 0.5, 0.5, 0.5])
+            col_img.image(item["png_bytes"], width=92)
+            key_tit = estado.key("tit", item_id)
+            if key_tit not in st.session_state:
+                st.session_state[key_tit] = item["titulo"]
+            col_tit.text_input(
+                f"Subfigura {rot_prev or f'#{idx + 1}'}",
+                key=key_tit,
+                on_change=_ao_renomear_item,
+                args=(item_id, key_tit),
+            )
+            col_dim.caption(f"`{item['largura_px']}×{item['altura_px']} px`\nPosição: `{rot_prev or 'sem rótulo'}`")
+            with col_up:
+                st.write("")
+                st.button(
+                    "⬆️",
+                    key=estado.key("up", item_id),
+                    disabled=(idx == 0),
+                    use_container_width=True,
+                    on_click=_ao_mover_item,
+                    args=(item_id, -1),
+                    help="Mover para cima",
+                )
+            with col_dn:
+                st.write("")
+                st.button(
+                    "⬇️",
+                    key=estado.key("dn", item_id),
+                    disabled=(idx == len(galeria) - 1),
+                    use_container_width=True,
+                    on_click=_ao_mover_item,
+                    args=(item_id, 1),
+                    help="Mover para baixo",
+                )
+            with col_rm:
+                st.write("")
+                st.button(
+                    "🗑️",
+                    key=estado.key("rm", item_id),
+                    use_container_width=True,
+                    on_click=_ao_remover_item,
+                    args=(item_id,),
+                    help="Remover da galeria",
+                )
+
+    capacidade = rows * cols
+    if len(galeria) > capacidade:
+        msg_aviso(
+            f"O layout **{rows}×{cols}** comporta até **{capacidade}** subfigura(s), mas há "
+            f"**{len(galeria)}** na galeria. As primeiras {capacidade} serão exibidas; ajuste o layout "
+            "ou reordene acima para incluir as demais."
+        )
+
+    # 4. Prévia e Exportação
+    st.markdown("### 🖼️ Prévia do Painel Composto")
+    fig_painel = compor_painel_subfiguras(
+        galeria,
+        cfg_plot,
+        layout=layout_sel,
+        n_linhas=n_lin_custom,
+        n_colunas=n_col_custom,
+        estilo_rotulo=estilo_sel,
+        posicao_rotulo=pos_sel,
+        tamanho_rotulo=tam_rotulo,
+        rotulo_negrito=negrito,
+        wspace=wspace,
+        hspace=hspace,
+        margem_externa=margem_ext,
+        largura_pol=w_painel,
+        altura_pol=h_painel,
+    )
+    try:
+        st.pyplot(fig_painel, use_container_width=False)
+        nome_arquivo_base = f"Painel_{rows}x{cols}_{min(len(galeria), capacidade)}figs"
+        botao_download_figura(
+            fig_painel,
+            nome_arquivo_base,
+            cfg_plot,
+            estado.key("dl_painel"),
+            permitir_painel=False,
+        )
+    finally:
+        plt.close(fig_painel)
+
+
+def render(cfg_plot: dict) -> None:
+    """Ponto de entrada obrigatório chamado pelo `app.py` dentro de um `@st.fragment`."""
+    _render_corpo(cfg_plot)

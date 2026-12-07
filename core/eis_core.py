@@ -1673,6 +1673,8 @@ def plotar_nyquist_por_amostra(
     limites_eixos: Optional[Tuple[Tuple[float, float], Tuple[float, float]]] = None,
     mostrar_ajuste: bool = True,
     titulo: Optional[str] = None,
+    rotulos_custom: Optional[Sequence[str]] = None,
+    cores_custom: Optional[Sequence[str]] = None,
 ) -> Figure:
     """
     Gera gráfico de Nyquist exclusivo para UMA amostra, sobrepondo apenas suas condições
@@ -1687,7 +1689,16 @@ def plotar_nyquist_por_amostra(
     lw_fit, ms_exp = estilo_serie_cfg(cfg_plot)
 
     for idx, (analise, rotulo) in enumerate(zip(analises_da_amostra, rotulos)):
-        cor = _cor(idx, cfg_plot)
+        rotulo_eff = (
+            str(rotulos_custom[idx]).strip()
+            if (rotulos_custom is not None and idx < len(rotulos_custom) and str(rotulos_custom[idx]).strip())
+            else rotulo
+        )
+        cor = (
+            str(cores_custom[idx]).strip()
+            if (cores_custom is not None and idx < len(cores_custom) and str(cores_custom[idx]).strip())
+            else _cor(idx, cfg_plot)
+        )
         mk = _marcador(idx)
         df = analise.espectro.df
         ax.plot(
@@ -1727,7 +1738,7 @@ def plotar_nyquist_por_amostra(
                 markersize=ms_exp,
                 linestyle="-" if tem_curva_fit else "none",
                 linewidth=lw_fit if tem_curva_fit else 0.0,
-                label=rotulo,
+                label=rotulo_eff,
             )
         )
 
@@ -1758,12 +1769,15 @@ def gerar_figuras_nyquist_por_amostra(
     aspecto_1_1: bool = True,
     unificar_limites: bool = False,
     mostrar_ajuste: bool = True,
+    rotulos_custom: Optional[Mapping[str, str]] = None,
+    cores_custom: Optional[Mapping[str, str]] = None,
 ) -> "OrderedDict[str, Figure]":
     """Agrupa espectros estritamente por amostra e gera um Nyquist separado por amostra."""
-    por_amostra: "OrderedDict[str, List[AnaliseEspectroEIS]]" = OrderedDict()
-    for a in analises:
+    chaves_todas = _rotulo_unico_condicoes(analises, incluir_amostra=True)
+    por_amostra: "OrderedDict[str, List[Tuple[str, AnaliseEspectroEIS]]]" = OrderedDict()
+    for ch, a in zip(chaves_todas, analises):
         am = a.espectro.metadados.amostra.strip() or "Amostra"
-        por_amostra.setdefault(am, []).append(a)
+        por_amostra.setdefault(am, []).append((ch, a))
 
     limites_globais = (
         calcular_limites_nyquist(analises, aspecto_1_1=aspecto_1_1)
@@ -1771,7 +1785,11 @@ def gerar_figuras_nyquist_por_amostra(
         else None
     )
     figuras: "OrderedDict[str, Figure]" = OrderedDict()
-    for am, grupo in por_amostra.items():
+    for am, pares_grupo in por_amostra.items():
+        chaves_gr = [ch for ch, _ in pares_grupo]
+        grupo = [a for _, a in pares_grupo]
+        rot_gr = [str(rotulos_custom.get(ch, "")).strip() for ch in chaves_gr] if rotulos_custom else None
+        cor_gr = [str(cores_custom.get(ch, "")).strip() for ch in chaves_gr] if cores_custom else None
         figuras[am] = plotar_nyquist_por_amostra(
             am,
             grupo,
@@ -1779,6 +1797,8 @@ def gerar_figuras_nyquist_por_amostra(
             aspecto_1_1=aspecto_1_1,
             limites_eixos=limites_globais,
             mostrar_ajuste=mostrar_ajuste,
+            rotulos_custom=rot_gr,
+            cores_custom=cor_gr,
         )
     return figuras
 
@@ -1790,6 +1810,8 @@ def plotar_bode_comparativo(
     mostrar_ajuste: bool = True,
     notacao_potencia_freq: bool = True,
     titulo: Optional[str] = None,
+    rotulos_custom: Optional[Sequence[str]] = None,
+    cores_custom: Optional[Sequence[str]] = None,
 ) -> Figure:
     """
     Gera diagrama de Bode comparativo (|Z| e -Fase vs. log f) para múltiplas
@@ -1807,7 +1829,16 @@ def plotar_bode_comparativo(
     lw_fit, ms_exp = estilo_serie_cfg(cfg_plot)
 
     for idx, (analise, rotulo) in enumerate(zip(analises, rotulos)):
-        cor = _cor(idx, cfg_plot)
+        rotulo_eff = (
+            str(rotulos_custom[idx]).strip()
+            if (rotulos_custom is not None and idx < len(rotulos_custom) and str(rotulos_custom[idx]).strip())
+            else rotulo
+        )
+        cor = (
+            str(cores_custom[idx]).strip()
+            if (cores_custom is not None and idx < len(cores_custom) and str(cores_custom[idx]).strip())
+            else _cor(idx, cfg_plot)
+        )
         mk = _marcador(idx)
         df = analise.espectro.df
         f_exp = df["Freq"].to_numpy(dtype=float)
@@ -1859,7 +1890,7 @@ def plotar_bode_comparativo(
                 markersize=max(3.5, ms_exp - 0.3),
                 linestyle="-" if tem_fit else "none",
                 linewidth=lw_fit if tem_fit else 0.0,
-                label=rotulo,
+                label=rotulo_eff,
             )
         )
 
@@ -2282,6 +2313,8 @@ def escrever_pacote_eis_no_zip(
     preset_id: Optional[str] = None,
     palette_override: Optional[str] = None,
     pacote_rastreador: Optional[PacoteExportacaoZip] = None,
+    rotulos_custom: Optional[Mapping[str, str]] = None,
+    cores_custom: Optional[Mapping[str, str]] = None,
 ) -> List[str]:
     """
     Escreve em um `ZipFile` aberto:
@@ -2323,6 +2356,8 @@ def escrever_pacote_eis_no_zip(
             aspecto_1_1=aspecto_1_1,
             unificar_limites=unificar_limites_nyquist,
             mostrar_ajuste=True,
+            rotulos_custom=rotulos_custom,
+            cores_custom=cores_custom,
         )
         for am, fig in figs_nyq.items():
             try:
@@ -2336,11 +2371,16 @@ def escrever_pacote_eis_no_zip(
     if incluir_bode:
         fig_bode: Optional[Figure] = None
         try:
+            chaves_bode = _rotulo_unico_condicoes(analises, incluir_amostra=True)
+            rot_bode = [str(rotulos_custom.get(ch, "")).strip() for ch in chaves_bode] if rotulos_custom else None
+            cor_bode = [str(cores_custom.get(ch, "")).strip() for ch in chaves_bode] if cores_custom else None
             fig_bode = plotar_bode_comparativo(
                 analises,
                 cfg_efetivo,
                 mostrar_ajuste=True,
                 notacao_potencia_freq=notacao_potencia_freq,
+                rotulos_custom=rot_bode,
+                cores_custom=cor_bode,
             )
             raw, ext = _fig_para_bytes(fig_bode, cfg_efetivo)
             _gravar_bytes(f"{pref}figuras/bode/bode_comparativo.{ext}", raw)
@@ -2390,6 +2430,8 @@ def exportar_pacote_zip_eis(
     incluir_residuos: bool = True,
     preset_id: Optional[str] = None,
     palette_override: Optional[str] = None,
+    rotulos_custom: Optional[Mapping[str, str]] = None,
+    cores_custom: Optional[Mapping[str, str]] = None,
 ) -> bytes:
     """Empacota tabelas CSV, curvas experimentais/ajustadas, figuras e MANIFEST.json em um único .zip em memória."""
     cfg_efetivo = (
@@ -2416,6 +2458,8 @@ def exportar_pacote_zip_eis(
         incluir_bode=incluir_bode,
         incluir_residuos=incluir_residuos,
         pacote_rastreador=pacote,
+        rotulos_custom=rotulos_custom,
+        cores_custom=cores_custom,
     )
     for f_msg in falhas:
         pacote.registrar_aviso(f_msg)
