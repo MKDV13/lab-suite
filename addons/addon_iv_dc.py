@@ -54,6 +54,14 @@ from core.iv_core import (
     plotar_iv_linear,
     plotar_iv_residuo_linear,
     plotar_iv_semilog,
+    IRRADIANCIA_AM15G_MW_CM2,
+    UNIDADES_AREA_PV,
+    UNIDADES_IRRADIANCIA_PV,
+    converter_area_para_cm2,
+    converter_irradiancia_para_mw_cm2,
+    plotar_jv_opv,
+    plotar_potencia_opv,
+    preparar_comparacao_opv,
 )
 from core.parsers import OpcoesParser, exibir_diagnostico_leitura, extrair_keithley_iv
 from core.plotting import (
@@ -86,6 +94,13 @@ TIPOS_UPLOAD = None  # Aceita arquivos com ou sem extensão (ex.: saídas direta
 # Registro central de resultados + símbolos reutilizados por `core/lote_tecnicas.py`
 _ORIGEM_REGISTRO = "addon_iv_dc"
 _KEY_SERIES_IV = "ivdc"
+_MODO_SENSORES = "sensores"
+_MODO_OPV = "opv"
+_MODOS_TRABALHO_IV: Tuple[str, str] = (_MODO_SENSORES, _MODO_OPV)
+_ROTULOS_MODO_IV: Dict[str, str] = {
+    _MODO_SENSORES: "Modo 1 — Sensores (COVs, Gases & Umidade)",
+    _MODO_OPV: "Modo 2 — Células Fotovoltaicas (OPVs · J–V Escuro / AM 1,5G)",
+}
 _UNIDADES_IV: Dict[str, str] = dict(UNIDADES_IV_REGISTRO)
 _integrar_trapezio = integrar_trapezio
 _interpolar_ramo = interpolar_ramo_iv
@@ -466,10 +481,11 @@ def _podar_estado_iv(
     *,
     assin_cols_ativa: Optional[str] = None,
     assin_arqs_ativa: Optional[str] = None,
+    modo_ativo: Optional[str] = None,
     limpar_series: bool = False,
     store: Optional[MutableMapping[str, Any]] = None,
 ) -> int:
-    """Remove chaves órfãs de colunas/seleção/legado I×V e limpa controle de séries quando vazio."""
+    """Remove chaves órfãs de colunas/seleção/limites I×V e limpa controle de séries quando vazio."""
     st_state = st.session_state if store is None else store
     removidas = 0
 
@@ -480,8 +496,10 @@ def _podar_estado_iv(
     pref_col_v = estado.key("ovr_col_v") + "_"
     pref_col_i = estado.key("ovr_col_i") + "_"
     pref_sel = estado.key("sel_files") + "_"
+    prefixos_lim = tuple(estado.key(p) + "_" for p in ("lim_xmin", "lim_xmax", "lim_ymin", "lim_ymax"))
     chave_sel_leg = estado.key("sel_files")
     chave_cor_leg = estado.key("cor_ida")
+    tag_modo_ativo = f"_{modo_ativo}_" if modo_ativo in _MODOS_TRABALHO_IV else None
 
     for k in list(st_state.keys()):
         if not isinstance(k, str):
@@ -498,17 +516,50 @@ def _podar_estado_iv(
             if limpar_series or (chave_sel_at is not None and k != chave_sel_at):
                 del st_state[k]
                 removidas += 1
+        elif k.startswith(prefixos_lim):
+            if limpar_series or (tag_modo_ativo is not None and tag_modo_ativo not in k):
+                del st_state[k]
+                removidas += 1
         elif k == chave_cor_leg or (k == chave_sel_leg and (limpar_series or chave_sel_at is not None)):
             del st_state[k]
             removidas += 1
 
+    if modo_ativo == _MODO_OPV:
+        for suf_sens in ("leg", "leg_auto"):
+            k_sens = estado.key(suf_sens)
+            if k_sens in st_state:
+                del st_state[k_sens]
+                removidas += 1
+
     if limpar_series:
         removidas += limpar_estado_controle_series(_KEY_SERIES_IV, estado=st_state)
-        for suf_limpar in ("v_range", "leg", "leg_auto"):
+        for suf_limpar in ("v_range", "leg", "leg_auto", "cache_zip", "zip_bytes", "zip_sig"):
             k_limpar = estado.key(suf_limpar)
             if k_limpar in st_state:
                 del st_state[k_limpar]
                 removidas += 1
+    return removidas
+
+
+def _ao_trocar_modo_iv(
+    estado: Any,
+    store: Optional[MutableMapping[str, Any]] = None,
+) -> int:
+    """Callback `on_change` ao alternar entre Sensores e OPVs sem `st.rerun()` global."""
+    st_state = st.session_state if store is None else store
+    modo_bruto = st_state.get(estado.key("modo_trabalho"), _MODO_SENSORES)
+    modo_atual = str(modo_bruto) if modo_bruto in _MODOS_TRABALHO_IV else _MODO_SENSORES
+    removidas = _podar_estado_iv(
+        estado,
+        modo_ativo=modo_atual,
+        limpar_series=False,
+        store=st_state,
+    )
+    for suf_zip in ("cache_zip", "zip_bytes", "zip_sig"):
+        k_zip = estado.key(suf_zip)
+        if k_zip in st_state:
+            del st_state[k_zip]
+            removidas += 1
     return removidas
 
 
@@ -858,10 +909,10 @@ def _render_aba_linear(
     if limites_manuais_iv and y_extremos:
         y_cat = np.concatenate(y_extremos)
         lc1, lc2, lc3, lc4 = st.columns(4)
-        xmin_m = lc1.number_input("X mín", value=float((v_min_sel - 0.8) * mult_v), key=estado.key("lim_xmin", sufixo_modo))
-        xmax_m = lc2.number_input("X máx", value=float((v_max_sel + 0.8) * mult_v), key=estado.key("lim_xmax", sufixo_modo))
-        ymin_m = lc3.number_input("Y mín", value=float(np.min(y_cat) * 1.15), key=estado.key("lim_ymin", sufixo_modo))
-        ymax_m = lc4.number_input("Y máx", value=float(np.max(y_cat) * 1.15), key=estado.key("lim_ymax", sufixo_modo))
+        xmin_m = lc1.number_input("X mín", value=float((v_min_sel - 0.8) * mult_v), key=estado.key("lim_xmin", _MODO_SENSORES, sufixo_modo))
+        xmax_m = lc2.number_input("X máx", value=float((v_max_sel + 0.8) * mult_v), key=estado.key("lim_xmax", _MODO_SENSORES, sufixo_modo))
+        ymin_m = lc3.number_input("Y mín", value=float(np.min(y_cat) * 1.15), key=estado.key("lim_ymin", _MODO_SENSORES, sufixo_modo))
+        ymax_m = lc4.number_input("Y máx", value=float(np.max(y_cat) * 1.15), key=estado.key("lim_ymax", _MODO_SENSORES, sufixo_modo))
         limites = (float(xmin_m), float(xmax_m), float(ymin_m), float(ymax_m))
 
     def _gerar_fig_linear() -> Figure:
@@ -1394,31 +1445,374 @@ def _render_aba_diferencial_residuo(
     }
 
 
+def _render_modo_opv(
+    *,
+    estado: Any,
+    cfg_efetivo: Dict[str, Any],
+    coletor: ColetorResultados,
+    ativas_ord: List[Dict[str, Any]],
+    df_diag_ativas: pd.DataFrame,
+    v_min_sel: float,
+    v_max_sel: float,
+    unid_v: str,
+    area_opv_cm2: float,
+    area_opv_val: float,
+    area_opv_unid: str,
+    irr_opv_mw_cm2: float,
+    irr_opv_val: float,
+    irr_opv_unid: str,
+    ramo_opv: str,
+    inv_j_opv: bool,
+    destacar_mpp: bool,
+    eixos_zero_opv: bool,
+    limites_manuais_opv: bool,
+    xlabel_opv: str,
+    ylabel_opv: str,
+    mostrar_pv: bool,
+    mostrar_semilog_opv: bool,
+    usar_virgula: bool,
+) -> None:
+    """Renderiza o Modo 2 dedicado a células fotovoltaicas orgânicas (OPVs)."""
+    sinal_ramo_opv: Optional[int]
+    if ramo_opv.startswith("Apenas Ida"):
+        sinal_ramo_opv = 1
+    elif ramo_opv.startswith("Apenas Volta"):
+        sinal_ramo_opv = -1
+    else:
+        sinal_ramo_opv = None
+
+    prep_opv = executar_com_aviso_ui(
+        preparar_comparacao_opv,
+        ativas_ord,
+        area_cm2=area_opv_cm2,
+        unidade_area="cm²",
+        irradiancia=irr_opv_mw_cm2,
+        unidade_irradiancia="mW/cm²",
+        v_min=v_min_sel,
+        v_max=v_max_sel,
+        sinal_ramo=sinal_ramo_opv,
+        inverter_corrente=inv_j_opv,
+        contexto="análise fotovoltaica OPV",
+        fallback=None,
+    )
+    if prep_opv is None:
+        return
+    series_opv, df_resumo_pv = prep_opv
+    if not series_opv:
+        msg_aviso("Nenhuma curva com pontos suficientes no intervalo/ramo selecionado para análise OPV.")
+        return
+
+    series_validas = [s for s in series_opv if s["pv"]["valido_pv"]]
+    melhor_eta = max((float(s["pv"]["eta_pct"]) for s in series_validas), default=float("nan"))
+
+    for item_opv in series_opv:
+        pv = item_opv["pv"]
+        metricas_reg_pv: Dict[str, Any] = {}
+        for chave_m, chave_pv in (
+            ("J_sc", "j_sc_ma_cm2"),
+            ("V_oc", "v_oc_v"),
+            ("J_max_pv", "j_max_ma_cm2"),
+            ("V_max_pv", "v_max_v"),
+            ("P_max", "p_max_mw_cm2"),
+            ("FF", "ff_pct"),
+            ("eta", "eta_pct"),
+            ("R_s_pv", "r_s_ohm_cm2"),
+            ("R_sh_pv", "r_sh_ohm_cm2"),
+        ):
+            val_m = pv.get(chave_pv)
+            if val_m is not None and np.isfinite(float(val_m)):
+                metricas_reg_pv[chave_m] = float(val_m)
+        if metricas_reg_pv:
+            coletor.adicionar(
+                item_opv["nome_canonico"],
+                metricas_reg_pv,
+                unidades=_UNIDADES_IV,
+                meta={
+                    "modo": _MODO_OPV,
+                    "condicao": item_opv["condicao"],
+                    "arquivo": item_opv["nome"],
+                    "rotulo_legenda": item_opv["label"],
+                    "area_cm2": area_opv_cm2,
+                    "irradiancia_mw_cm2": irr_opv_mw_cm2,
+                    "v_min_V": v_min_sel,
+                    "v_max_V": v_max_sel,
+                },
+            )
+
+    linha_metricas(
+        [
+            ("Curvas ativas", len(series_opv)),
+            ("Área ativa (cm²)", fmt_num(area_opv_cm2, 4, usar_virgula)),
+            ("Irradiância (mW/cm²)", fmt_num(irr_opv_mw_cm2, 1, usar_virgula)),
+            ("Melhor η (%)", f"{fmt_num(melhor_eta, 2, usar_virgula)} %" if np.isfinite(melhor_eta) else "—"),
+        ],
+        usar_virgula=usar_virgula,
+        casas=3,
+    )
+
+    st.markdown("#### Parâmetros Fotovoltaicos por Amostra / Condição")
+    st.dataframe(df_resumo_pv, use_container_width=True, hide_index=True)
+    rotulo_base_opv = series_opv[0]["label"]
+    botao_download_csv(
+        df_resumo_pv,
+        f"Parametros_OPV_{rotulo_base_opv}",
+        cfg_efetivo,
+        estado.key("csv_opv_resumo"),
+        label="📊 Baixar Tabela OPV (.CSV)",
+    )
+
+    mult_v = UNIDADES_TENSAO[unid_v]
+    frames_jv: List[pd.DataFrame] = []
+    x_ext_list: List[np.ndarray] = []
+    y_ext_list: List[np.ndarray] = []
+    for item_opv in series_opv:
+        pv = item_opv["pv"]
+        v_ord = np.asarray(pv["v_ordenado"], dtype=float)
+        j_ord = np.asarray(pv["j_ma_cm2"], dtype=float)
+        p_ord = np.asarray(pv["potencia_mw_cm2"], dtype=float)
+        x_ext_list.append(v_ord * mult_v)
+        y_ext_list.append(j_ord)
+        frames_jv.append(
+            pd.DataFrame(
+                {
+                    "Serie": item_opv["label"],
+                    "Arquivo": item_opv["nome"],
+                    "Condicao": item_opv["condicao"],
+                    f"Tensao ({unid_v})": v_ord * mult_v,
+                    "J (mA/cm²)": j_ord,
+                    "P (mW/cm²)": p_ord,
+                }
+            )
+        )
+    df_curvas_jv = pd.concat(frames_jv, ignore_index=True)
+
+    limites_jv: Optional[Tuple[float, float, float, float]] = None
+    if limites_manuais_opv and x_ext_list and y_ext_list:
+        x_cat = np.concatenate(x_ext_list)
+        y_cat = np.concatenate(y_ext_list)
+        lc1, lc2, lc3, lc4 = st.columns(4)
+        xmin_m = lc1.number_input("X mín", value=float(np.min(x_cat)), key=estado.key("lim_xmin", _MODO_OPV, "jv"))
+        xmax_m = lc2.number_input("X máx", value=float(np.max(x_cat)), key=estado.key("lim_xmax", _MODO_OPV, "jv"))
+        ymin_m = lc3.number_input("Y mín", value=float(np.min(y_cat) * 1.1), key=estado.key("lim_ymin", _MODO_OPV, "jv"))
+        ymax_m = lc4.number_input("Y máx", value=float(np.max(y_cat) * 1.1), key=estado.key("lim_ymax", _MODO_OPV, "jv"))
+        limites_jv = (float(xmin_m), float(xmax_m), float(ymin_m), float(ymax_m))
+
+    def _gerar_fig_jv() -> Figure:
+        return plotar_jv_opv(
+            series_opv,
+            cfg_efetivo,
+            xlabel=xlabel_opv,
+            ylabel=ylabel_opv,
+            unid_v=unid_v,
+            destacar_mpp=destacar_mpp,
+            destacar_quadrante_potencia=(len(series_validas) == 1),
+            eixos_zero=eixos_zero_opv,
+            limites_manuais=limites_jv,
+        )
+
+    fig_jv = executar_com_aviso_ui(_gerar_fig_jv, contexto="plotagem J×V OPV", fallback=None)
+    st.markdown("#### Curvas $J \\times V$ (Escuro / AM 1,5G)")
+    tem_fig_jv = fig_jv is not None
+    try:
+        col_g, col_m = st.columns([2.25, 1.0])
+        with col_g:
+            if fig_jv is not None:
+                st.pyplot(fig_jv)
+        with col_m:
+            st.markdown("#### Métricas OPV")
+            if series_validas:
+                prim = max(series_validas, key=lambda it: float(it["pv"]["eta_pct"]))
+                pv_p = prim["pv"]
+                st.caption(f"**Destaque:** {prim['label']}")
+                st.metric("J_sc", f"{fmt_num(pv_p['j_sc_ma_cm2'], 3, usar_virgula)} mA/cm²")
+                st.metric("V_oc", f"{fmt_num(pv_p['v_oc_v'], 3, usar_virgula)} V")
+                st.metric("FF", f"{fmt_num(pv_p['ff_pct'], 2, usar_virgula)} %")
+                st.metric("η (PCE)", f"{fmt_num(pv_p['eta_pct'], 2, usar_virgula)} %")
+                st.metric("P_max", f"{fmt_num(pv_p['p_max_mw_cm2'], 3, usar_virgula)} mW/cm²")
+            else:
+                st.info("ℹ️ Nenhuma curva apresentou geração de potência no 4º quadrante (ex.: apenas medidas no escuro).")
+            if fig_jv is not None:
+                botao_download_figura(fig_jv, f"OPV_JxV_{rotulo_base_opv}", cfg_efetivo, estado.key("fig_opv_jv"))
+            botao_download_csv(df_curvas_jv, f"Dados_OPV_JxV_{rotulo_base_opv}", cfg_efetivo, estado.key("csv_opv_jv"))
+    finally:
+        if fig_jv is not None:
+            plt.close(fig_jv)
+
+    fig_pv_fn = None
+    if mostrar_pv:
+        st.markdown("#### Densidade de Potência ($P \\times V$)")
+        if series_validas:
+            def _gerar_fig_pv() -> Figure:
+                return plotar_potencia_opv(
+                    series_opv,
+                    cfg_efetivo,
+                    xlabel=xlabel_opv,
+                    ylabel="Densidade de Potência, P (mW/cm²)",
+                    unid_v=unid_v,
+                    destacar_mpp=destacar_mpp,
+                )
+
+            fig_pv = executar_com_aviso_ui(_gerar_fig_pv, contexto="plotagem P×V OPV", fallback=None)
+            if fig_pv is not None:
+                fig_pv_fn = _gerar_fig_pv
+                st.pyplot(fig_pv)
+                botao_download_figura(fig_pv, f"OPV_PxV_{rotulo_base_opv}", cfg_efetivo, estado.key("fig_opv_pv"))
+                plt.close(fig_pv)
+        else:
+            st.info("ℹ️ Curva P × V disponível apenas quando há geração fotovoltaica no 4º quadrante.")
+
+    fig_log_fn = None
+    if mostrar_semilog_opv:
+        st.markdown("#### Semilog ($\\log|J| \\times V$ — Escuro vs. Iluminado)")
+        curvas_log_opv = [
+            {
+                "rotulo": item_opv["label"],
+                "voltage": item_opv["df_filtrado"]["Voltage"].to_numpy(dtype=float),
+                "current": item_opv["df_filtrado"]["Current"].to_numpy(dtype=float),
+                "cor": item_opv["color"],
+            }
+            for item_opv in series_opv
+        ]
+
+        def _gerar_fig_log_opv() -> Figure:
+            return plotar_iv_semilog(
+                curvas_log_opv,
+                cfg_efetivo,
+                xlabel=xlabel_opv,
+                ylabel="|J| (mA/cm²)",
+                unid_v=unid_v,
+                unid_i="mA",
+                area_cm2=area_opv_cm2,
+            )
+
+        fig_log_opv = executar_com_aviso_ui(_gerar_fig_log_opv, contexto="plotagem semilog OPV", fallback=None)
+        if fig_log_opv is not None:
+            fig_log_fn = _gerar_fig_log_opv
+            st.pyplot(fig_log_opv)
+            botao_download_figura(fig_log_opv, f"OPV_Semilog_{rotulo_base_opv}", cfg_efetivo, estado.key("fig_opv_log"))
+            plt.close(fig_log_opv)
+
+    st.divider()
+    assinatura_zip_opv = hashlib.sha1(
+        "|".join(
+            [f"{a['nome_canonico']}|{a['label']}|{a['color']}" for a in ativas_ord]
+            + [
+                _MODO_OPV,
+                unid_v,
+                f"{area_opv_cm2:.8g}",
+                f"{irr_opv_mw_cm2:.8g}",
+                ramo_opv,
+                str(inv_j_opv),
+                str(destacar_mpp),
+                str(eixos_zero_opv),
+                str(mostrar_pv),
+                str(mostrar_semilog_opv),
+                str(v_min_sel),
+                str(v_max_sel),
+                str(cfg_efetivo.get("preset_id")),
+                str(cfg_efetivo.get("palette_id")),
+                str(cfg_efetivo.get("export_fmt")),
+                str(cfg_efetivo.get("export_dpi")),
+                str(cfg_efetivo.get("csv_br")),
+            ]
+        ).encode("utf-8")
+    ).hexdigest()[:12]
+
+    def _construir_zip_opv() -> bytes:
+        figuras_zip: Dict[str, Figure] = {}
+        if tem_fig_jv:
+            figuras_zip[f"figuras/opv_jv_{nome_seguro_arquivo(rotulo_base_opv)}"] = _gerar_fig_jv()
+        if fig_pv_fn is not None:
+            figuras_zip[f"figuras/opv_pv_{nome_seguro_arquivo(rotulo_base_opv)}"] = fig_pv_fn()
+        if fig_log_fn is not None:
+            figuras_zip[f"figuras/opv_semilog_{nome_seguro_arquivo(rotulo_base_opv)}"] = fig_log_fn()
+
+        return construir_pacote_zip_iv(
+            cfg_efetivo,
+            df_resumo=df_resumo_pv,
+            df_curvas=df_curvas_jv,
+            df_diagnostico=df_diag_ativas,
+            figuras=figuras_zip,
+            metadados={
+                "modulo": TITLE,
+                "modo_trabalho": _MODO_OPV,
+                "area_ativa_input": f"{area_opv_val} {area_opv_unid}",
+                "area_cm2": area_opv_cm2,
+                "irradiancia_input": f"{irr_opv_val} {irr_opv_unid}",
+                "irradiancia_mw_cm2": irr_opv_mw_cm2,
+                "ramo": ramo_opv,
+                "inverter_corrente": inv_j_opv,
+                "arquivos": [a["nome"] for a in ativas_ord],
+                "nomes_canonicos": [a["nome_canonico"] for a in ativas_ord],
+                "rotulos_series": [a["label"] for a in ativas_ord],
+                "cores_series": {a["nome_canonico"]: a["color"] for a in ativas_ord},
+                "v_min_V": v_min_sel,
+                "v_max_V": v_max_sel,
+            },
+        )
+
+    render_botao_exportacao_zip(
+        estado,
+        cfg_efetivo,
+        _construir_zip_opv,
+        assinatura=assinatura_zip_opv,
+        nome_arquivo=f"Pacote_OPV_JxV_{nome_seguro_arquivo(rotulo_base_opv)}.zip",
+        label_gerar="📦 Gerar Pacote Consolidado OPV (.ZIP)",
+        label_baixar="📥 Baixar Pacote OPV (.ZIP)",
+    )
+
+
 def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     estado = namespace_estado("iv")
 
     cabecalho_secao(
         "Caracterização Elétrica DC (I × V / J × V) — Universal & Keithley",
         "Compatível com arquivos com ou sem extensão da Keithley, LabWorks Log Data File, Keysight, Autolab, Ivium e planilhas (.dat, .csv, .txt, .tsv, .xlsx): "
-        "análise Ôhmica, Semilog/Retificação, Histerese cíclica, dI/dV & Resíduo linear opcionais, presets visuais e exportação em `.zip`.",
+        "alternância entre Sensores (COVs, gases e umidade) e Células Fotovoltaicas OPVs (J–V escuro / AM 1,5G), presets visuais e exportação em `.zip`.",
         icone=ICON,
     )
 
+    chave_modo_iv = estado.key("modo_trabalho")
+    if chave_modo_iv in st.session_state and st.session_state[chave_modo_iv] not in _MODOS_TRABALHO_IV:
+        st.session_state[chave_modo_iv] = _MODO_SENSORES
+
+    modo_sel = st.radio(
+        "Modo de Trabalho",
+        options=list(_MODOS_TRABALHO_IV),
+        format_func=lambda m: _ROTULOS_MODO_IV.get(str(m), str(m)),
+        horizontal=True,
+        key=chave_modo_iv,
+        on_change=_ao_trocar_modo_iv,
+        args=(estado,),
+    )
+    modo_trabalho = str(modo_sel) if modo_sel in _MODOS_TRABALHO_IV else _MODO_SENSORES
+
+    rotulo_uploader = (
+        "Carregar arquivo(s) I × V de sensores (com ou sem extensão — .dat, .csv, .txt, .tsv, .xlsx)"
+        if modo_trabalho == _MODO_SENSORES
+        else "Carregar curva(s) J × V / I × V de OPVs (escuro, AM 1,5G ou lotes — .dat, .csv, .txt, .tsv, .xlsx)"
+    )
     entrada = painel_entrada(
         "iv",
-        "Carregar arquivo(s) I × V (com ou sem extensão — .dat, .csv, .txt, .tsv, .xlsx)",
+        rotulo_uploader,
         tipos=TIPOS_UPLOAD,
         multiplos=True,
         key_uploader=estado.key("uploader"),
     )
 
     if entrada.vazia:
-        _podar_estado_iv(estado, limpar_series=True)
+        _podar_estado_iv(estado, modo_ativo=modo_trabalho, limpar_series=True)
         with st.expander("🎛️ Pré-visualização de Parâmetros e Modos de Análise", expanded=False):
-            st.caption(
-                "Carregue seus arquivos acima para habilitar mapeamento de colunas, ajuste Ôhmico, "
-                "Semilog/Retificação (log|I| × V), Histerese cíclica e densidade de corrente (J × V)."
-            )
+            if modo_trabalho == _MODO_SENSORES:
+                st.caption(
+                    "Modo 1 (Sensores): habilite mapeamento de colunas, ajuste Ôhmico, "
+                    "Semilog/Retificação (log|I| × V), Histerese cíclica e densidade de corrente (J × V)."
+                )
+            else:
+                st.caption(
+                    "Modo 2 (OPVs): informe área ativa e irradiância (padrão AM 1,5G = 100 mW/cm²) para extrair "
+                    "J_sc, V_oc, ponto de máxima potência (P_max), FF e eficiência η em múltiplas condições."
+                )
         msg_sem_dados("Carregue um ou mais arquivos I × V para iniciar a análise.")
         return
 
@@ -1436,7 +1830,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             msg_erro_leitura(str(arq.name), exc, contexto="arquivo I × V")
 
     if not curvas_lidas:
-        _podar_estado_iv(estado, limpar_series=True)
+        _podar_estado_iv(estado, modo_ativo=modo_trabalho, limpar_series=True)
         return
 
     if entrada.slot_diag is not None:
@@ -1444,7 +1838,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     # 2) Override opcional de colunas e unidade de entrada (útil para planilhas atípicas)
     assin_cols = _assinatura_colunas_arquivo(curvas_lidas)
-    _podar_estado_iv(estado, assin_cols_ativa=assin_cols)
+    _podar_estado_iv(estado, assin_cols_ativa=assin_cols, modo_ativo=modo_trabalho)
     cols_disp_ref = list(curvas_lidas[0].colunas_numericas)
     with st.expander("🔧 Mapeamento de Colunas e Unidade de Entrada (Opcional)", expanded=False):
         st.caption(
@@ -1482,164 +1876,236 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             if curva_re is not None:
                 re_lidas.append(curva_re)
         if not re_lidas:
-            _podar_estado_iv(estado, assin_cols_ativa=assin_cols, limpar_series=True)
+            _podar_estado_iv(estado, assin_cols_ativa=assin_cols, modo_ativo=modo_trabalho, limpar_series=True)
             return
         curvas_lidas = re_lidas
 
-    # 3) Parâmetros físicos, geometria, modos de análise e preset visual (sem st.sidebar)
-    with st.expander("🎛️ Parâmetros Físicos, Modos de Análise e Estilo Visual", expanded=True):
-        c1, c2, c3, c4 = st.columns(4)
-        legenda_grupo_iv = ""
-        if len(curvas_lidas) > 1:
-            legenda_padrao = curvas_lidas[0].metadados.amostra or "Amostra"
-            _resolver_label_auto(estado, "leg", "leg_auto", legenda_padrao)
-            legenda_grupo_iv = c1.text_input("Nome do Grupo (Curva Média)", key=estado.key("leg"))
-        else:
-            c1.caption("🎨 Rótulo e cor controlados em *Ordem, Legendas e Cores das Curvas I×V* abaixo.")
-        unid_v = c2.selectbox("Unidade de Tensão", list(UNIDADES_TENSAO.keys()), index=0, key=estado.key("unid_v"))
-        unid_i = c3.selectbox("Unidade de Corrente", ["µA", "mA", "nA", "A"], index=0, key=estado.key("unid_i"))
-        usar_j = c4.checkbox("Plotar Densidade J × V", value=False, key=estado.key("usar_j"))
+    # 3) Parâmetros físicos e estilo visual por modo (sem st.sidebar)
+    kw_geom: Dict[str, Any] = {"fator_geom": None, "espessura_cm": None, "area_cm2": None}
+    if modo_trabalho == _MODO_SENSORES:
+        with st.expander("🎛️ Parâmetros Físicos, Modos de Análise e Estilo Visual", expanded=True):
+            c1, c2, c3, c4 = st.columns(4)
+            legenda_grupo_iv = ""
+            if len(curvas_lidas) > 1:
+                legenda_padrao = curvas_lidas[0].metadados.amostra or "Amostra"
+                _resolver_label_auto(estado, "leg", "leg_auto", legenda_padrao)
+                legenda_grupo_iv = c1.text_input("Nome do Grupo (Curva Média)", key=estado.key("leg"))
+            else:
+                c1.caption("🎨 Rótulo e cor controlados em *Ordem, Legendas e Cores das Curvas I×V* abaixo.")
+            unid_v = c2.selectbox("Unidade de Tensão", list(UNIDADES_TENSAO.keys()), index=0, key=estado.key("unid_v"))
+            unid_i = c3.selectbox("Unidade de Corrente", ["µA", "mA", "nA", "A"], index=0, key=estado.key("unid_i"))
+            usar_j = c4.checkbox("Plotar Densidade J × V", value=False, key=estado.key("usar_j"))
 
-        area_cm2: Optional[float] = None
-        if usar_j:
-            area_cm2 = float(
-                st.number_input(
-                    "Área ativa para J = I / A (cm²)",
-                    min_value=1e-9,
+            area_cm2: Optional[float] = None
+            if usar_j:
+                area_cm2 = float(
+                    st.number_input(
+                        "Área ativa para J = I / A (cm²)",
+                        min_value=1e-9,
+                        max_value=1e5,
+                        value=0.10,
+                        step=0.01,
+                        format="%.5f",
+                        key=estado.key("area_j_cm2"),
+                    )
+                )
+            rotulo_unid_y = f"{unid_i}/cm²" if area_cm2 is not None else unid_i
+
+            g1, g2, g3 = st.columns([1.2, 1.0, 1.0])
+            modo_geom = g1.selectbox(
+                "Geometria para σ e ρ (Opcional)",
+                [
+                    "Fator Geométrico k (m⁻¹)",
+                    "Espessura L e Área A (cm / cm²)",
+                    "Sem geometria (apenas R e G)",
+                ],
+                index=0,
+                key=estado.key("modo_geom"),
+            )
+            fator_geom_meta = 5.1
+            if modo_geom.startswith("Fator Geométrico"):
+                fator_geom = float(
+                    g2.number_input(
+                        "Fator Geométrico k (m⁻¹)",
+                        min_value=0.0001,
+                        max_value=1e7,
+                        value=5.1000,
+                        step=0.1,
+                        format="%.4f",
+                        help="σ = k × G (ΔI/ΔV). Padrão IDE = 5,1 m⁻¹.",
+                        key=estado.key("k_geom"),
+                    )
+                )
+                kw_geom["fator_geom"] = fator_geom
+                fator_geom_meta = fator_geom
+            elif modo_geom.startswith("Espessura L"):
+                esp_cm = float(g2.number_input("Espessura / Distância L (cm)", min_value=1e-7, max_value=100.0, value=0.01, format="%.5f", key=estado.key("esp_cm")))
+                area_geom_cm2 = float(g3.number_input("Área transversal A (cm²)", min_value=1e-7, max_value=1e4, value=0.10, format="%.5f", key=estado.key("area_geom_cm2")))
+                kw_geom["espessura_cm"] = esp_cm
+                kw_geom["area_cm2"] = area_geom_cm2
+                fator_geom_meta = (esp_cm / area_geom_cm2) * 100.0
+
+            st.markdown("**Modos de Análise Ativos:**")
+            ma1, ma2, ma3, ma4, ma5 = st.columns([0.95, 1.05, 1.05, 1.05, 0.85])
+            ativar_linear = ma1.checkbox("Regime Ôhmico / Linear", value=True, key=estado.key("mod_lin"))
+            ativar_semilog = ma2.checkbox("Semilog / Retificação (log|I|×V)", value=False, key=estado.key("mod_log"))
+            ativar_histerese_aba = ma3.checkbox("Histerese / Varredura Cíclica", value=False, key=estado.key("mod_hist"))
+            ativar_diff_res = ma4.checkbox("dI/dV & Resíduo Linear", value=False, key=estado.key("mod_diff_res"))
+            v0_retif = float(
+                ma5.number_input(
+                    "V₀ Retificação (V)",
+                    min_value=1e-4,
+                    max_value=1000.0,
+                    value=1.0,
+                    step=0.1,
+                    disabled=not ativar_semilog,
+                    key=estado.key("v0_retif"),
+                )
+            )
+
+            c5, c6, c7, c8 = st.columns(4)
+            modo_varredura = c5.selectbox(
+                "Tratamento na Curva Linear",
+                options=[
+                    "Curva Média Consolidada (Ida + Volta)",
+                    "Separar Ida (ΔV > 0) e Volta (ΔV < 0) — Histerese",
+                    "Apenas Ramo de Ida (ΔV > 0)",
+                    "Apenas Ramo de Volta (ΔV < 0)",
+                ],
+                index=0,
+                key=estado.key("modo_hist"),
+            )
+            fmt_res_sel = c6.selectbox(
+                "Formato da Resistência (R)",
+                ["Notação Científica (Ω)", "kΩ", "MΩ", "Ω", "GΩ"],
+                index=0,
+                key=estado.key("fmt_r"),
+            )
+            fmt_cond_sel = c7.selectbox(
+                "Formato da Condutividade (σ)",
+                [
+                    "Notação Científica × 10⁻⁶ S/m",
+                    "Notação Científica Automática (S/m)",
+                    "S/m",
+                    "S/cm",
+                    "µS/m",
+                    "mS/m",
+                ],
+                index=0,
+                key=estado.key("fmt_sig"),
+            )
+            estilo_erro_iv = c8.selectbox(
+                "Representação de Média/Erro",
+                ["Barras de Erro (Padrão Origin)", "Banda Sombreada", "Apenas Pontos Médios"],
+                index=0,
+                key=estado.key("est_err"),
+            )
+
+            default_xlab = f"Voltagem, V ({unid_v})"
+            default_ylab = (
+                f"Densidade de Corrente, J ({rotulo_unid_y})"
+                if area_cm2 is not None
+                else f"Corrente, I ({rotulo_unid_y})"
+            )
+            _resolver_label_auto(estado, "xlab", "xlab_auto", default_xlab)
+            _resolver_label_auto(estado, "ylab", "ylab_auto", default_ylab)
+
+            c9, c10, c11, c13 = st.columns([1.25, 1.25, 1.0, 0.9])
+            xlabel_iv = c9.text_input("Rótulo Eixo X", key=estado.key("xlab"))
+            ylabel_iv = c10.text_input("Rótulo Eixo Y", key=estado.key("ylab"))
+            n_pts_iv = int(c11.slider("Pontos interpolados", 25, 250, 100, key=estado.key("npts")))
+            cor_volta_or_fit = c13.color_picker(
+                "Cor Volta" if "Separar" in modo_varredura else "Cor Reta Fit",
+                value="#1F618D" if "Separar" in modo_varredura else "#E60000",
+                key=estado.key("cor_sec"),
+            )
+
+            c14, c15, c16, c17 = st.columns(4)
+            eixos_zero_iv = c14.checkbox("Cruzar eixos em (0, 0)", value=True, key=estado.key("zero_ax"))
+            mostrar_indiv_iv = c15.checkbox("Mostrar curvas individuais ao fundo", value=False, key=estado.key("show_ind"))
+            mostrar_r2_iv = c16.checkbox("Exibir R² na anotação", value=False, key=estado.key("show_r2"))
+            limites_manuais_iv = c17.checkbox("Definir limites manuais dos eixos", value=False, key=estado.key("man_lim"))
+
+            cfg_efetivo = seletor_preset_ui(cfg_plot, estado, mostrar_paleta=True)
+
+        if not (ativar_linear or ativar_semilog or ativar_histerese_aba or ativar_diff_res):
+            msg_aviso("Ative pelo menos um modo de análise (Ôhmico, Semilog, Histerese ou dI/dV & Resíduo).")
+            return
+    else:
+        with st.expander("☀️ Parâmetros Fotovoltaicos (OPV), Condições de Medida e Estilo Visual", expanded=True):
+            op1, op2, op3, op4, op5 = st.columns([1.0, 0.75, 1.05, 0.8, 0.9])
+            area_opv_val = float(
+                op1.number_input(
+                    "Área ativa",
+                    min_value=1e-7,
                     max_value=1e5,
                     value=0.10,
                     step=0.01,
                     format="%.5f",
-                    key=estado.key("area_j_cm2"),
+                    key=estado.key("opv_area_val"),
                 )
             )
-        rotulo_unid_y = f"{unid_i}/cm²" if area_cm2 is not None else unid_i
-
-        g1, g2, g3 = st.columns([1.2, 1.0, 1.0])
-        modo_geom = g1.selectbox(
-            "Geometria para σ e ρ (Opcional)",
-            [
-                "Fator Geométrico k (m⁻¹)",
-                "Espessura L e Área A (cm / cm²)",
-                "Sem geometria (apenas R e G)",
-            ],
-            index=0,
-            key=estado.key("modo_geom"),
-        )
-        kw_geom: Dict[str, Any] = {"fator_geom": None, "espessura_cm": None, "area_cm2": None}
-        fator_geom_meta = 5.1
-        if modo_geom.startswith("Fator Geométrico"):
-            fator_geom = float(
-                g2.number_input(
-                    "Fator Geométrico k (m⁻¹)",
-                    min_value=0.0001,
-                    max_value=1e7,
-                    value=5.1000,
-                    step=0.1,
-                    format="%.4f",
-                    help="σ = k × G (ΔI/ΔV). Padrão IDE = 5,1 m⁻¹.",
-                    key=estado.key("k_geom"),
+            area_opv_unid = op2.selectbox(
+                "Unid. Área",
+                list(UNIDADES_AREA_PV.keys()),
+                index=0,
+                key=estado.key("opv_area_unid"),
+            )
+            irr_opv_val = float(
+                op3.number_input(
+                    "Irradiância (AM 1,5G)",
+                    min_value=1e-4,
+                    max_value=1e6,
+                    value=float(IRRADIANCIA_AM15G_MW_CM2),
+                    step=5.0,
+                    format="%.3f",
+                    key=estado.key("opv_irr_val"),
                 )
             )
-            kw_geom["fator_geom"] = fator_geom
-            fator_geom_meta = fator_geom
-        elif modo_geom.startswith("Espessura L"):
-            esp_cm = float(g2.number_input("Espessura / Distância L (cm)", min_value=1e-7, max_value=100.0, value=0.01, format="%.5f", key=estado.key("esp_cm")))
-            area_geom_cm2 = float(g3.number_input("Área transversal A (cm²)", min_value=1e-7, max_value=1e4, value=0.10, format="%.5f", key=estado.key("area_geom_cm2")))
-            kw_geom["espessura_cm"] = esp_cm
-            kw_geom["area_cm2"] = area_geom_cm2
-            fator_geom_meta = (esp_cm / area_geom_cm2) * 100.0
-
-        st.markdown("**Modos de Análise Ativos:**")
-        ma1, ma2, ma3, ma4, ma5 = st.columns([0.95, 1.05, 1.05, 1.05, 0.85])
-        ativar_linear = ma1.checkbox("Regime Ôhmico / Linear", value=True, key=estado.key("mod_lin"))
-        ativar_semilog = ma2.checkbox("Semilog / Retificação (log|I|×V)", value=False, key=estado.key("mod_log"))
-        ativar_histerese_aba = ma3.checkbox("Histerese / Varredura Cíclica", value=False, key=estado.key("mod_hist"))
-        ativar_diff_res = ma4.checkbox("dI/dV & Resíduo Linear", value=False, key=estado.key("mod_diff_res"))
-        v0_retif = float(
-            ma5.number_input(
-                "V₀ Retificação (V)",
-                min_value=1e-4,
-                max_value=1000.0,
-                value=1.0,
-                step=0.1,
-                disabled=not ativar_semilog,
-                key=estado.key("v0_retif"),
+            irr_opv_unid = op4.selectbox(
+                "Unid. Irradiância",
+                list(UNIDADES_IRRADIANCIA_PV.keys()),
+                index=0,
+                key=estado.key("opv_irr_unid"),
             )
-        )
+            unid_v = op5.selectbox(
+                "Unidade de Tensão",
+                list(UNIDADES_TENSAO.keys()),
+                index=0,
+                key=estado.key("opv_unid_v"),
+            )
 
-        c5, c6, c7, c8 = st.columns(4)
-        modo_varredura = c5.selectbox(
-            "Tratamento na Curva Linear",
-            options=[
-                "Curva Média Consolidada (Ida + Volta)",
-                "Separar Ida (ΔV > 0) e Volta (ΔV < 0) — Histerese",
-                "Apenas Ramo de Ida (ΔV > 0)",
-                "Apenas Ramo de Volta (ΔV < 0)",
-            ],
-            index=0,
-            key=estado.key("modo_hist"),
-        )
-        fmt_res_sel = c6.selectbox(
-            "Formato da Resistência (R)",
-            ["Notação Científica (Ω)", "kΩ", "MΩ", "Ω", "GΩ"],
-            index=0,
-            key=estado.key("fmt_r"),
-        )
-        fmt_cond_sel = c7.selectbox(
-            "Formato da Condutividade (σ)",
-            [
-                "Notação Científica × 10⁻⁶ S/m",
-                "Notação Científica Automática (S/m)",
-                "S/m",
-                "S/cm",
-                "µS/m",
-                "mS/m",
-            ],
-            index=0,
-            key=estado.key("fmt_sig"),
-        )
-        estilo_erro_iv = c8.selectbox(
-            "Representação de Média/Erro",
-            ["Barras de Erro (Padrão Origin)", "Banda Sombreada", "Apenas Pontos Médios"],
-            index=0,
-            key=estado.key("est_err"),
-        )
+            area_opv_cm2 = converter_area_para_cm2(area_opv_val, area_opv_unid)
+            irr_opv_mw_cm2 = converter_irradiancia_para_mw_cm2(irr_opv_val, irr_opv_unid)
 
-        default_xlab = f"Voltagem, V ({unid_v})"
-        default_ylab = (
-            f"Densidade de Corrente, J ({rotulo_unid_y})"
-            if area_cm2 is not None
-            else f"Corrente, I ({rotulo_unid_y})"
-        )
-        _resolver_label_auto(estado, "xlab", "xlab_auto", default_xlab)
-        _resolver_label_auto(estado, "ylab", "ylab_auto", default_ylab)
+            op6, op7, op8, op9 = st.columns([1.2, 1.0, 1.0, 1.0])
+            ramo_opv = op6.selectbox(
+                "Ramo analisado",
+                ["Consolidado (Ida + Volta)", "Apenas Ida (ΔV > 0)", "Apenas Volta (ΔV < 0)"],
+                index=0,
+                key=estado.key("opv_ramo"),
+            )
+            inv_j_opv = op7.checkbox("Inverter sinal de corrente (-J)", value=False, key=estado.key("opv_inv_j"))
+            destacar_mpp = op8.checkbox("Destacar MPP (Vmax, Jmax)", value=True, key=estado.key("opv_dest_mpp"))
+            eixos_zero_opv = op9.checkbox("Cruzar eixos em (0, 0)", value=True, key=estado.key("opv_eixos_zero"))
 
-        c9, c10, c11, c13 = st.columns([1.25, 1.25, 1.0, 0.9])
-        xlabel_iv = c9.text_input("Rótulo Eixo X", key=estado.key("xlab"))
-        ylabel_iv = c10.text_input("Rótulo Eixo Y", key=estado.key("ylab"))
-        n_pts_iv = int(c11.slider("Pontos interpolados", 25, 250, 100, key=estado.key("npts")))
-        cor_volta_or_fit = c13.color_picker(
-            "Cor Volta" if "Separar" in modo_varredura else "Cor Reta Fit",
-            value="#1F618D" if "Separar" in modo_varredura else "#E60000",
-            key=estado.key("cor_sec"),
-        )
+            default_xlab_opv = f"Tensão, V ({unid_v})"
+            default_ylab_opv = "Densidade de Corrente, J (mA/cm²)"
+            _resolver_label_auto(estado, "opv_xlab", "opv_xlab_auto", default_xlab_opv)
+            _resolver_label_auto(estado, "opv_ylab", "opv_ylab_auto", default_ylab_opv)
 
-        c14, c15, c16, c17 = st.columns(4)
-        eixos_zero_iv = c14.checkbox("Cruzar eixos em (0, 0)", value=True, key=estado.key("zero_ax"))
-        mostrar_indiv_iv = c15.checkbox("Mostrar curvas individuais ao fundo", value=False, key=estado.key("show_ind"))
-        mostrar_r2_iv = c16.checkbox("Exibir R² na anotação", value=False, key=estado.key("show_r2"))
-        limites_manuais_iv = c17.checkbox("Definir limites manuais dos eixos", value=False, key=estado.key("man_lim"))
+            op10, op11, op12, op13, op14 = st.columns([1.25, 1.25, 0.9, 0.95, 0.95])
+            xlabel_opv = op10.text_input("Rótulo Eixo X", key=estado.key("opv_xlab"))
+            ylabel_opv = op11.text_input("Rótulo Eixo Y", key=estado.key("opv_ylab"))
+            limites_manuais_opv = op12.checkbox("Limites manuais", value=False, key=estado.key("opv_man_lim"))
+            mostrar_pv = op13.checkbox("Plotar P × V", value=True, key=estado.key("opv_show_pv"))
+            mostrar_semilog_opv = op14.checkbox("Plotar log|J| × V", value=True, key=estado.key("opv_show_semilog"))
 
-        cfg_efetivo = seletor_preset_ui(cfg_plot, estado, mostrar_paleta=True)
+            cfg_efetivo = seletor_preset_ui(cfg_plot, estado, mostrar_paleta=True)
 
     usar_virgula = bool(cfg_efetivo.get("usar_virgula", True))
 
-    if not (ativar_linear or ativar_semilog or ativar_histerese_aba or ativar_diff_res):
-        msg_aviso("Ative pelo menos um modo de análise (Ôhmico, Semilog, Histerese ou dI/dV & Resíduo).")
-        return
-
-    # 4) Diagnóstico individual por arquivo & filtro de outliers
+    # 4) Diagnóstico individual por arquivo & filtro de amostras
     nomes_can_lidos = _extrair_nomes_canonicos_iv([c.nome_arquivo for c in curvas_lidas])
     amostras_lidas: List[Dict[str, Any]] = []
     for c, nome_can in zip(curvas_lidas, nomes_can_lidos):
@@ -1668,13 +2134,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
 
     if not amostras_lidas:
-        _podar_estado_iv(estado, assin_cols_ativa=assin_cols, limpar_series=True)
+        _podar_estado_iv(estado, assin_cols_ativa=assin_cols, modo_ativo=modo_trabalho, limpar_series=True)
         return
 
     assin_arqs = hashlib.sha1(
         "|".join(f"{a['nome_canonico']}:{len(a['df'])}" for a in amostras_lidas).encode("utf-8")
     ).hexdigest()[:10]
-    _podar_estado_iv(estado, assin_cols_ativa=assin_cols, assin_arqs_ativa=assin_arqs)
+    _podar_estado_iv(estado, assin_cols_ativa=assin_cols, assin_arqs_ativa=assin_arqs, modo_ativo=modo_trabalho)
 
     df_diag_iv = pd.DataFrame(
         [
@@ -1706,21 +2172,28 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             key=estado.key("sel_files", assin_arqs),
         )
 
-        res_vals = [
-            a["R_kOhm"]
-            for a in amostras_lidas
-            if a["nome"] in selecionados_iv and np.isfinite(a["R_kOhm"]) and a["R_kOhm"] > 0
-        ]
-        if len(res_vals) >= 2 and (max(res_vals) / min(res_vals)) > 1.5:
-            msg_aviso(
-                f"⚠️ Atenção: A maior resistência selecionada ({max(res_vals):.2f} kΩ) é "
-                f"**{max(res_vals) / min(res_vals):.2f}×** maior que a menor ({min(res_vals):.2f} kΩ). "
-                "Verifique o contato das ponteiras ou a homogeneidade do filme caso a barra de erro fique muito aberta."
-            )
+        if modo_trabalho == _MODO_SENSORES:
+            res_vals = [
+                a["R_kOhm"]
+                for a in amostras_lidas
+                if a["nome"] in selecionados_iv and np.isfinite(a["R_kOhm"]) and a["R_kOhm"] > 0
+            ]
+            if len(res_vals) >= 2 and (max(res_vals) / min(res_vals)) > 1.5:
+                msg_aviso(
+                    f"⚠️ Atenção: A maior resistência selecionada ({max(res_vals):.2f} kΩ) é "
+                    f"**{max(res_vals) / min(res_vals):.2f}×** maior que a menor ({min(res_vals):.2f} kΩ). "
+                    "Verifique o contato das ponteiras ou a homogeneidade do filme caso a barra de erro fique muito aberta."
+                )
 
     ativas = [a for a in amostras_lidas if a["nome"] in selecionados_iv]
     if not ativas:
-        _podar_estado_iv(estado, assin_cols_ativa=assin_cols, assin_arqs_ativa=assin_arqs, limpar_series=True)
+        _podar_estado_iv(
+            estado,
+            assin_cols_ativa=assin_cols,
+            assin_arqs_ativa=assin_arqs,
+            modo_ativo=modo_trabalho,
+            limpar_series=True,
+        )
         msg_sem_dados("Selecione pelo menos um arquivo acima para gerar o gráfico.")
         return
 
@@ -1732,25 +2205,14 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     )
     ativas_ord = aplicar_config_series_iv(ativas, cfg_series_iv)
     if not ativas_ord:
-        _podar_estado_iv(estado, assin_cols_ativa=assin_cols, assin_arqs_ativa=assin_arqs, limpar_series=True)
-        return
-
-    cor_principal_iv = ativas_ord[0]["color"]
-    if "Separar" in modo_varredura:
-        cor_volta_ef = cor_volta_or_fit
-    else:
-        cor_pal_1 = cor_da_paleta(1, cfg_efetivo)
-        cor_volta_ef = cor_pal_1 if str(cor_pal_1).upper() != str(cor_principal_iv).upper() else cor_da_paleta(2, cfg_efetivo)
-
-    if len(ativas_ord) == 1:
-        rotulo_principal_iv = ativas_ord[0]["label"]
-        nome_canonico_reg = ativas_ord[0]["nome_canonico"]
-    else:
-        rotulo_principal_iv = legenda_grupo_iv.strip() or ativas_ord[0]["label"]
-        nome_canonico_reg = (
-            str(ativas_ord[0]["curva"].metadados.amostra or ativas_ord[0]["nome_canonico"]).strip()
-            or ativas_ord[0]["nome_canonico"]
+        _podar_estado_iv(
+            estado,
+            assin_cols_ativa=assin_cols,
+            assin_arqs_ativa=assin_arqs,
+            modo_ativo=modo_trabalho,
+            limpar_series=True,
         )
+        return
 
     df_diag_ativas = pd.DataFrame(
         [
@@ -1801,12 +2263,58 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     if chave_v_range not in st.session_state:
         kwargs_sl_v["value"] = (v_min_lim, v_max_lim)
     v_min_sel, v_max_sel = st.slider(
-        "Intervalo de Tensão para Análise e Ajuste Linear (V)",
+        "Intervalo de Tensão para Análise (V)",
         **kwargs_sl_v,
     )
     if v_max_sel <= v_min_sel:
         msg_aviso("Selecione um intervalo onde V_máx > V_mín.")
         return
+
+    if modo_trabalho == _MODO_OPV:
+        _render_modo_opv(
+            estado=estado,
+            cfg_efetivo=cfg_efetivo,
+            coletor=coletor,
+            ativas_ord=ativas_ord,
+            df_diag_ativas=df_diag_ativas,
+            v_min_sel=v_min_sel,
+            v_max_sel=v_max_sel,
+            unid_v=unid_v,
+            area_opv_cm2=area_opv_cm2,
+            area_opv_val=area_opv_val,
+            area_opv_unid=area_opv_unid,
+            irr_opv_mw_cm2=irr_opv_mw_cm2,
+            irr_opv_val=irr_opv_val,
+            irr_opv_unid=irr_opv_unid,
+            ramo_opv=ramo_opv,
+            inv_j_opv=inv_j_opv,
+            destacar_mpp=destacar_mpp,
+            eixos_zero_opv=eixos_zero_opv,
+            limites_manuais_opv=limites_manuais_opv,
+            xlabel_opv=xlabel_opv,
+            ylabel_opv=ylabel_opv,
+            mostrar_pv=mostrar_pv,
+            mostrar_semilog_opv=mostrar_semilog_opv,
+            usar_virgula=usar_virgula,
+        )
+        return
+
+    cor_principal_iv = ativas_ord[0]["color"]
+    if "Separar" in modo_varredura:
+        cor_volta_ef = cor_volta_or_fit
+    else:
+        cor_pal_1 = cor_da_paleta(1, cfg_efetivo)
+        cor_volta_ef = cor_pal_1 if str(cor_pal_1).upper() != str(cor_principal_iv).upper() else cor_da_paleta(2, cfg_efetivo)
+
+    if len(ativas_ord) == 1:
+        rotulo_principal_iv = ativas_ord[0]["label"]
+        nome_canonico_reg = ativas_ord[0]["nome_canonico"]
+    else:
+        rotulo_principal_iv = legenda_grupo_iv.strip() or ativas_ord[0]["label"]
+        nome_canonico_reg = (
+            str(ativas_ord[0]["curva"].metadados.amostra or ativas_ord[0]["nome_canonico"]).strip()
+            or ativas_ord[0]["nome_canonico"]
+        )
 
     v_grid = np.linspace(v_min_sel, v_max_sel, n_pts_iv)
     correntes_ativas = np.concatenate([a["df"]["Current"].to_numpy(dtype=float) for a in ativas_ord])
@@ -1948,6 +2456,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         "|".join(
             [f"{a['nome_canonico']}|{a['label']}|{a['color']}" for a in ativas_ord]
             + [
+                modo_trabalho,
                 rotulo_principal_iv,
                 cor_volta_or_fit,
                 unid_v,
@@ -2037,6 +2546,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             tabelas_extras=tabelas_extras,
             metadados={
                 "modulo": TITLE,
+                "modo_trabalho": modo_trabalho,
                 "amostra": rotulo_principal_iv,
                 "nome_canonico": nome_canonico_reg,
                 "arquivos": [a["nome"] for a in ativas_ord],

@@ -86,6 +86,58 @@ UNIDADES_IV_REGISTRO: Dict[str, str] = {
     "desvio_max_histerese": "%",
     "razao_retificacao": "adim",
     "J_max": "A/cm²",
+    "J_sc": "mA/cm²",
+    "V_oc": "V",
+    "J_max_pv": "mA/cm²",
+    "V_max_pv": "V",
+    "P_max": "mW/cm²",
+    "FF": "%",
+    "eta": "%",
+    "R_s_pv": "Ω·cm²",
+    "R_sh_pv": "Ω·cm²",
+}
+
+IRRADIANCIA_AM15G_MW_CM2: float = 100.0
+
+UNIDADES_AREA_PV: Dict[str, float] = {
+    "cm²": 1.0,
+    "mm²": 1e-2,
+    "m²": 1e4,
+}
+_ALIASES_AREA_PV: Dict[str, float] = {
+    **UNIDADES_AREA_PV,
+    "cm2": 1.0,
+    "mm2": 1e-2,
+    "m2": 1e4,
+}
+
+UNIDADES_IRRADIANCIA_PV: Dict[str, float] = {
+    "mW/cm²": 1.0,
+    "W/m²": 0.1,
+    "W/cm²": 1e3,
+}
+_ALIASES_IRRADIANCIA_PV: Dict[str, float] = {
+    **UNIDADES_IRRADIANCIA_PV,
+    "mW/cm2": 1.0,
+    "W/m2": 0.1,
+    "W/cm2": 1e3,
+}
+
+UNIDADES_J_PV: Dict[str, float] = {
+    "mA/cm²": 1.0,
+    "A/cm²": 1e3,
+    "µA/cm²": 1e-3,
+    "A/m²": 0.1,
+}
+_ALIASES_J_PV: Dict[str, float] = {
+    **UNIDADES_J_PV,
+    "mA/cm2": 1.0,
+    "A/cm2": 1e3,
+    "uA/cm2": 1e-3,
+    "uA/cm²": 1e-3,
+    "μA/cm²": 1e-3,
+    "μA/cm2": 1e-3,
+    "A/m2": 0.1,
 }
 
 _ALIASES_IV_LONGOS: Dict[str, Tuple[str, ...]] = {
@@ -1672,3 +1724,586 @@ def construir_pacote_zip_iv(
         avisos=avisos,
         fechar_figuras=True,
     )
+
+
+# ==============================================================================
+# CARACTERIZAÇÃO FOTOVOLTAICA (OPVs — J-V ESCURO / ILUMINAÇÃO AM 1,5G)
+# ==============================================================================
+def converter_area_para_cm2(valor: float, unidade: str = "cm²") -> float:
+    """Converte área ativa informada em `cm²`, `mm²` ou `m²` para `cm²`."""
+    try:
+        area_val = float(valor)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("A área ativa deve ser um número positivo e finito.") from exc
+    if not np.isfinite(area_val) or area_val <= 0.0:
+        raise ValueError("A área ativa deve ser um número positivo e finito.")
+    unid_norm = str(unidade or "").strip()
+    if unid_norm not in _ALIASES_AREA_PV:
+        raise ValueError(f"Unidade de área desconhecida: '{unidade}'.")
+    return area_val * _ALIASES_AREA_PV[unid_norm]
+
+
+def converter_irradiancia_para_mw_cm2(valor: float, unidade: str = "mW/cm²") -> float:
+    """Converte irradiância incidente (`mW/cm²`, `W/m²`, `W/cm²`) para `mW/cm²`."""
+    try:
+        irr_val = float(valor)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("A irradiância incidente deve ser um número positivo e finito.") from exc
+    if not np.isfinite(irr_val) or irr_val <= 0.0:
+        raise ValueError("A irradiância incidente deve ser um número positivo e finito.")
+    unid_norm = str(unidade or "").strip()
+    if unid_norm not in _ALIASES_IRRADIANCIA_PV:
+        raise ValueError(f"Unidade de irradiância desconhecida: '{unidade}'.")
+    return irr_val * _ALIASES_IRRADIANCIA_PV[unid_norm]
+
+
+def _estimar_resistencia_local_ohm_cm2(
+    v_ord: np.ndarray,
+    j_ma_cm2: np.ndarray,
+    v_alvo: float,
+) -> float:
+    """Estima resistência diferencial local `(dJ/dV)^-1` em `Ω·cm²` próximo a `v_alvo`."""
+    if len(v_ord) < 2 or not np.isfinite(v_alvo):
+        return float("nan")
+
+    idx_ord = np.argsort(np.abs(v_ord - v_alvo))
+    n_pts = min(4, len(v_ord))
+    sel = np.sort(idx_ord[:n_pts])
+    v_loc = v_ord[sel]
+    j_loc = j_ma_cm2[sel]
+
+    slope = float("nan")
+    if len(np.unique(v_loc)) >= 2 and np.ptp(v_loc) > 1e-12:
+        slope_fit, _ = np.polyfit(v_loc, j_loc, 1)
+        slope = float(slope_fit)
+
+    if not np.isfinite(slope) or slope <= 1e-12:
+        # Fallback para o par imediatamente adjacente ao alvo
+        idx_dir = int(np.searchsorted(v_ord, v_alvo))
+        i0 = max(0, min(len(v_ord) - 2, idx_dir - 1))
+        dv = float(v_ord[i0 + 1] - v_ord[i0])
+        if dv > 1e-12:
+            slope = float((j_ma_cm2[i0 + 1] - j_ma_cm2[i0]) / dv)
+
+    if not np.isfinite(slope) or slope <= 1e-12:
+        return float("nan")
+    return float(1000.0 / slope)
+
+
+def extrair_parametros_fotovoltaicos(
+    v: Sequence[float] | np.ndarray,
+    corrente_ou_j: Sequence[float] | np.ndarray,
+    *,
+    area_cm2: Optional[float] = None,
+    unidade_area: str = "cm²",
+    irradiancia: float = IRRADIANCIA_AM15G_MW_CM2,
+    unidade_irradiancia: str = "mW/cm²",
+    entrada_eh_j: bool = False,
+    unidade_j_entrada: str = "mA/cm²",
+    inverter_corrente: bool = False,
+    tol_potencia: float = 1e-9,
+) -> Dict[str, Any]:
+    """
+    Extrai parâmetros fotovoltaicos (`J_sc`, `V_oc`, `J_max`, `V_max`, `P_max`, `FF`, `η`,
+    `R_s`, `R_sh`) na convenção do 4º quadrante (`V > 0`, `J < 0` => `P = -V·J > 0`).
+    """
+    irr_mw_cm2 = converter_irradiancia_para_mw_cm2(irradiancia, unidade_irradiancia)
+
+    v_arr = np.asarray(v, dtype=float)
+    y_arr = np.asarray(corrente_ou_j, dtype=float)
+    if v_arr.shape != y_arr.shape:
+        raise ValueError("Os vetores de tensão e corrente/densidade devem ter o mesmo tamanho.")
+
+    if entrada_eh_j:
+        unid_j_norm = str(unidade_j_entrada or "").strip()
+        if unid_j_norm not in _ALIASES_J_PV:
+            raise ValueError(f"Unidade de densidade de corrente desconhecida: '{unidade_j_entrada}'.")
+        area_conv_cm2 = (
+            converter_area_para_cm2(area_cm2, unidade_area)
+            if area_cm2 is not None
+            else None
+        )
+        j_bruto_ma_cm2 = y_arr * _ALIASES_J_PV[unid_j_norm]
+    else:
+        if area_cm2 is None:
+            raise ValueError("Informe `area_cm2` quando a entrada estiver em corrente (A).")
+        area_conv_cm2 = converter_area_para_cm2(area_cm2, unidade_area)
+        j_bruto_ma_cm2 = (y_arr / area_conv_cm2) * 1e3
+
+    if inverter_corrente:
+        j_bruto_ma_cm2 = -j_bruto_ma_cm2
+
+    mask_ok = np.isfinite(v_arr) & np.isfinite(j_bruto_ma_cm2)
+    if int(np.sum(mask_ok)) < 2:
+        raise ValueError("São necessários pelo menos 2 pontos válidos para análise fotovoltaica.")
+
+    df_ord = pd.DataFrame({"V": v_arr[mask_ok], "J": j_bruto_ma_cm2[mask_ok]})
+    df_ord["V_round"] = df_ord["V"].round(6)
+    df_grp = (
+        df_ord.groupby("V_round", as_index=False)[["V", "J"]]
+        .mean()
+        .sort_values("V")
+        .reset_index(drop=True)
+    )
+    if len(df_grp) < 2:
+        raise ValueError("São necessários pelo menos 2 pontos distintos de tensão para análise fotovoltaica.")
+
+    v_ord = df_grp["V"].to_numpy(dtype=float)
+    j_ord = df_grp["J"].to_numpy(dtype=float)
+    potencia_mw_cm2 = -v_ord * j_ord
+
+    cruzou_v0 = bool(v_ord[0] <= 0.0 <= v_ord[-1])
+    j_0 = float(np.interp(0.0, v_ord, j_ord)) if cruzou_v0 else float("nan")
+
+    v_oc_v = float("nan")
+    cruzou_j0 = False
+    if cruzou_v0:
+        mask_pos = v_ord > 1e-12
+        v_pos = np.concatenate(([0.0], v_ord[mask_pos]))
+        j_pos = np.concatenate(([j_0], j_ord[mask_pos]))
+    else:
+        mask_pos = v_ord > 0.0
+        v_pos = v_ord[mask_pos]
+        j_pos = j_ord[mask_pos]
+
+    for k in range(len(v_pos) - 1):
+        j_k = float(j_pos[k])
+        j_nxt = float(j_pos[k + 1])
+        v_k = float(v_pos[k])
+        v_nxt = float(v_pos[k + 1])
+        if j_k < -1e-12 and j_nxt >= 0.0 and (j_nxt - j_k) > 1e-15:
+            v_cand_oc = v_k - j_k * (v_nxt - v_k) / (j_nxt - j_k)
+            if v_cand_oc > 0.0:
+                v_oc_v = float(v_cand_oc)
+                cruzou_j0 = True
+                break
+
+    if cruzou_v0:
+        if j_0 < -1e-12:
+            j_sc_ma_cm2 = abs(j_0)
+        elif abs(j_0) <= 1e-12:
+            j_sc_ma_cm2 = 0.0
+        else:
+            j_sc_ma_cm2 = float("nan")
+    else:
+        j_sc_ma_cm2 = float("nan")
+
+    v_max_v = float("nan")
+    j_max_ma_cm2 = float("nan")
+    j_max_assinado = float("nan")
+    p_max_mw_cm2 = float("nan")
+    ff = float("nan")
+    ff_pct = float("nan")
+    eta_pct = float("nan")
+    r_s_ohm_cm2 = float("nan")
+    r_sh_ohm_cm2 = (
+        _estimar_resistencia_local_ohm_cm2(v_ord, j_ord, 0.0) if cruzou_v0 else float("nan")
+    )
+    valido_pv = False
+    if cruzou_v0 and j_0 >= -1e-12:
+        tem_potencia_gerada = False
+    else:
+        tem_potencia_gerada = bool(
+            np.any((v_ord > 0.0) & (j_ord < 0.0) & (potencia_mw_cm2 > float(tol_potencia)))
+        )
+
+    if cruzou_v0 and j_0 < -1e-12 and cruzou_j0 and np.isfinite(v_oc_v) and v_oc_v > 0.0:
+        mask_q4_int = (v_ord > 1e-12) & (v_ord < v_oc_v - 1e-12)
+        v_q4 = np.concatenate(([0.0], v_ord[mask_q4_int], [v_oc_v]))
+        j_q4 = np.concatenate(([j_0], j_ord[mask_q4_int], [0.0]))
+
+        candidatos: List[Tuple[float, float, float]] = [
+            (float(vq), float(jq), float(-vq * jq))
+            for vq, jq in zip(v_q4, j_q4)
+        ]
+        for m in range(len(v_q4) - 1):
+            vm = float(v_q4[m])
+            vn = float(v_q4[m + 1])
+            jm = float(j_q4[m])
+            jn = float(j_q4[m + 1])
+            dv = vn - vm
+            if dv <= 1e-15:
+                continue
+            b = (jn - jm) / dv
+            a = jm - b * vm
+            if b > 1e-15:
+                v_star = -a / (2.0 * b)
+                if vm < v_star < vn:
+                    j_star = a + b * v_star
+                    candidatos.append((float(v_star), float(j_star), float(-v_star * j_star)))
+
+        v_best, j_best, p_best = max(candidatos, key=lambda item: item[2])
+        if p_best > float(tol_potencia):
+            tem_potencia_gerada = True
+            valido_pv = True
+            v_max_v = float(v_best)
+            j_max_assinado = float(j_best)
+            j_max_ma_cm2 = abs(float(j_best))
+            p_max_mw_cm2 = float(p_best)
+            ff = float(p_max_mw_cm2 / (v_oc_v * j_sc_ma_cm2))
+            ff_pct = float(ff * 100.0)
+            eta_pct = float((p_max_mw_cm2 / irr_mw_cm2) * 100.0)
+            r_s_ohm_cm2 = _estimar_resistencia_local_ohm_cm2(v_ord, j_ord, v_oc_v)
+
+    if valido_pv:
+        motivo = ""
+    elif not cruzou_v0:
+        motivo = "Janela de tensão não inclui V = 0 V (Jsc indisponível)."
+    elif not tem_potencia_gerada:
+        motivo = "Sem geração de potência no 4º quadrante (curva no escuro ou polaridade invertida)."
+    elif not cruzou_j0:
+        motivo = "Curva não cruzou J = 0 para V > 0 (Voc e FF indisponíveis)."
+    else:
+        motivo = "Potência gerada abaixo do limiar numérico."
+
+    return {
+        "valido_pv": valido_pv,
+        "tem_potencia_gerada": tem_potencia_gerada,
+        "cruzou_v0": cruzou_v0,
+        "cruzou_j0": cruzou_j0,
+        "motivo": motivo,
+        "j_0_ma_cm2": j_0,
+        "j_sc_ma_cm2": j_sc_ma_cm2,
+        "v_oc_v": v_oc_v,
+        "v_max_v": v_max_v,
+        "j_max_ma_cm2": j_max_ma_cm2,
+        "j_max_assinado_ma_cm2": j_max_assinado,
+        "p_max_mw_cm2": p_max_mw_cm2,
+        "ff": ff,
+        "ff_pct": ff_pct,
+        "eta_pct": eta_pct,
+        "r_s_ohm_cm2": r_s_ohm_cm2,
+        "r_sh_ohm_cm2": r_sh_ohm_cm2,
+        "area_cm2": area_conv_cm2,
+        "irradiancia_mw_cm2": irr_mw_cm2,
+        "v_ordenado": v_ord,
+        "j_ma_cm2": j_ord,
+        "potencia_mw_cm2": potencia_mw_cm2,
+    }
+
+
+def preparar_comparacao_opv(
+    amostras: Sequence[Mapping[str, Any]],
+    *,
+    area_cm2: float,
+    unidade_area: str = "cm²",
+    irradiancia: float = IRRADIANCIA_AM15G_MW_CM2,
+    unidade_irradiancia: str = "mW/cm²",
+    v_min: Optional[float] = None,
+    v_max: Optional[float] = None,
+    sinal_ramo: Optional[int] = None,
+    inverter_corrente: bool = False,
+    tol_potencia: float = 1e-9,
+) -> Tuple[List[Dict[str, Any]], pd.DataFrame]:
+    """
+    Avalia individualmente múltiplas curvas OPV (ex.: escuro vs. luz, lotes ou técnicas)
+    sem promediar amostras distintas e sem mutar os dicionários de entrada.
+    """
+    area_padrao_cm2 = converter_area_para_cm2(area_cm2, unidade_area)
+    irr_mw_cm2 = converter_irradiancia_para_mw_cm2(irradiancia, unidade_irradiancia)
+
+    series_opv: List[Dict[str, Any]] = []
+    linhas_resumo: List[Dict[str, Any]] = []
+
+    for item in amostras or ():
+        df_a = item.get("df")
+        if df_a is None or len(df_a) == 0:
+            continue
+
+        mask = pd.Series(True, index=df_a.index)
+        if v_min is not None:
+            mask = mask & (df_a["Voltage"] >= float(v_min))
+        if v_max is not None:
+            mask = mask & (df_a["Voltage"] <= float(v_max))
+        if sinal_ramo is not None and "Sweep_Sign" in df_a.columns:
+            mask = mask & (df_a["Sweep_Sign"] == int(sinal_ramo))
+
+        df_sub = df_a.loc[mask]
+        if len(df_sub) < 2:
+            continue
+
+        v_arr = df_sub["Voltage"].to_numpy(dtype=float)
+        i_arr = df_sub["Current"].to_numpy(dtype=float)
+        area_item = item.get("area_cm2")
+        area_item_cm2 = (
+            converter_area_para_cm2(float(area_item), "cm²")
+            if area_item is not None
+            else area_padrao_cm2
+        )
+
+        pv = extrair_parametros_fotovoltaicos(
+            v_arr,
+            i_arr,
+            area_cm2=area_item_cm2,
+            unidade_area="cm²",
+            irradiancia=irr_mw_cm2,
+            unidade_irradiancia="mW/cm²",
+            entrada_eh_j=False,
+            inverter_corrente=inverter_corrente,
+            tol_potencia=tol_potencia,
+        )
+
+        nome_arq = str(item.get("nome") or item.get("nome_canonico") or f"Curva {len(series_opv) + 1}")
+        nome_can = str(item.get("nome_canonico") or nome_arq)
+        rotulo = str(item.get("label") or nome_can)
+        cor = item.get("color")
+
+        if pv["valido_pv"]:
+            condicao = "Iluminada (AM 1,5G / PV)"
+        elif pv["cruzou_v0"] and not pv["tem_potencia_gerada"]:
+            condicao = "Escuro / Sem geração"
+        else:
+            condicao = "Parcial / Incompleta"
+
+        series_opv.append(
+            {
+                "nome": nome_arq,
+                "nome_canonico": nome_can,
+                "label": rotulo,
+                "color": cor,
+                "condicao": condicao,
+                "pv": pv,
+                "df_filtrado": df_sub,
+            }
+        )
+        linhas_resumo.append(
+            {
+                "Série": rotulo,
+                "Arquivo": nome_arq,
+                "Condição": condicao,
+                "J_sc (mA/cm²)": pv["j_sc_ma_cm2"],
+                "V_oc (V)": pv["v_oc_v"],
+                "J_max (mA/cm²)": pv["j_max_ma_cm2"],
+                "V_max (V)": pv["v_max_v"],
+                "P_max (mW/cm²)": pv["p_max_mw_cm2"],
+                "FF (%)": pv["ff_pct"],
+                "η (%)": pv["eta_pct"],
+                "R_s (Ω·cm²)": pv["r_s_ohm_cm2"],
+                "R_sh (Ω·cm²)": pv["r_sh_ohm_cm2"],
+                "Observação": pv["motivo"] or "OK",
+            }
+        )
+
+    colunas_pv = [
+        "Série",
+        "Arquivo",
+        "Condição",
+        "J_sc (mA/cm²)",
+        "V_oc (V)",
+        "J_max (mA/cm²)",
+        "V_max (V)",
+        "P_max (mW/cm²)",
+        "FF (%)",
+        "η (%)",
+        "R_s (Ω·cm²)",
+        "R_sh (Ω·cm²)",
+        "Observação",
+    ]
+    df_resumo = pd.DataFrame(linhas_resumo, columns=colunas_pv)
+    return series_opv, df_resumo
+
+
+def plotar_jv_opv(
+    series_opv: Sequence[Mapping[str, Any]],
+    cfg_plot: Mapping[str, Any],
+    *,
+    xlabel: str = "Tensão, V (V)",
+    ylabel: str = "Densidade de Corrente, J (mA/cm²)",
+    titulo: Optional[str] = None,
+    unid_v: str = "V",
+    destacar_mpp: bool = True,
+    destacar_quadrante_potencia: bool = True,
+    eixos_zero: bool = True,
+    limites_manuais: Optional[Tuple[float, float, float, float]] = None,
+    anotacoes: Sequence[str] = (),
+    legenda_loc: str = "best",
+) -> Figure:
+    """Plota comparação multi-amostra de curvas `J × V` para OPVs respeitando `cfg_plot`."""
+    if not series_opv:
+        raise ValueError("Nenhuma série disponível para o gráfico J×V OPV.")
+
+    mult_v = UNIDADES_TENSAO[unid_v]
+    fig, ax = plt.subplots(
+        figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.5))),
+        dpi=150,
+    )
+    lw, ms = estilo_serie_cfg(cfg_plot)
+
+    if eixos_zero:
+        ax.axhline(0.0, color="black", linewidth=0.85, zorder=1)
+        ax.axvline(0.0, color="black", linewidth=0.85, zorder=1)
+
+    n_validas_pv = sum(1 for item in series_opv if item.get("pv", {}).get("valido_pv"))
+    for idx, item in enumerate(series_opv):
+        pv = item["pv"]
+        x_arr = np.asarray(pv["v_ordenado"], dtype=float) * mult_v
+        j_arr = np.asarray(pv["j_ma_cm2"], dtype=float)
+        cor = str(item.get("color") or cor_da_paleta(idx, cfg_plot))
+        marcador = str(item.get("marcador") or _MARCADORES_SERIE[idx % len(_MARCADORES_SERIE)])
+        rotulo = str(item.get("label") or item.get("nome_canonico") or f"Série {idx + 1}")
+        estilo_linha = str(item.get("linestyle") or ("-" if pv.get("valido_pv") else "--"))
+
+        ax.plot(
+            x_arr,
+            j_arr,
+            linestyle=estilo_linha,
+            marker=marcador,
+            color=cor,
+            linewidth=lw,
+            markersize=max(3.0, ms * 0.78),
+            label=rotulo,
+            zorder=3 + idx,
+        )
+
+        if destacar_mpp and pv.get("valido_pv"):
+            v_mpp = float(pv["v_max_v"]) * mult_v
+            j_mpp = float(pv["j_max_assinado_ma_cm2"])
+            if destacar_quadrante_potencia and n_validas_pv == 1:
+                from matplotlib.patches import Rectangle  # noqa: PLC0415
+
+                rect = Rectangle(
+                    (0.0, j_mpp),
+                    v_mpp,
+                    abs(j_mpp),
+                    facecolor=cor,
+                    alpha=0.10,
+                    edgecolor="none",
+                    zorder=2,
+                )
+                ax.add_patch(rect)
+
+            ax.plot(
+                [0.0, v_mpp, v_mpp],
+                [j_mpp, j_mpp, 0.0],
+                linestyle=":",
+                color=cor,
+                linewidth=max(0.9, lw * 0.75),
+                alpha=0.8,
+                zorder=5 + idx,
+            )
+            ax.plot(
+                [v_mpp],
+                [j_mpp],
+                marker="*",
+                color=cor,
+                markeredgecolor="black",
+                markeredgewidth=0.65,
+                markersize=max(7.5, ms * 1.6),
+                linestyle="None",
+                label="MPP" if n_validas_pv == 1 else "",
+                zorder=8 + idx,
+            )
+
+    if limites_manuais is not None:
+        ax.set_xlim(limites_manuais[0], limites_manuais[1])
+        ax.set_ylim(limites_manuais[2], limites_manuais[3])
+
+    if anotacoes:
+        ax.text(
+            0.04,
+            0.94,
+            "\n".join(anotacoes),
+            transform=ax.transAxes,
+            fontsize=max(8, int(cfg_plot.get("font_labels", 12)) - 1),
+            verticalalignment="top",
+        )
+
+    aplicar_estilo_figura(
+        fig,
+        ax,
+        cfg_plot,
+        xlabel=xlabel,
+        ylabel=ylabel,
+        titulo=titulo,
+        legenda_loc=legenda_loc,
+        labelpad=7,
+    )
+    return fig
+
+
+def plotar_potencia_opv(
+    series_opv: Sequence[Mapping[str, Any]],
+    cfg_plot: Mapping[str, Any],
+    *,
+    xlabel: str = "Tensão, V (V)",
+    ylabel: str = "Densidade de Potência, P (mW/cm²)",
+    titulo: Optional[str] = None,
+    unid_v: str = "V",
+    destacar_mpp: bool = True,
+    limites_manuais: Optional[Tuple[float, float, float, float]] = None,
+    legenda_loc: str = "best",
+) -> Figure:
+    """Plota curvas de densidade de potência `P × V` no 4º quadrante para séries OPV válidas."""
+    series_validas = [item for item in (series_opv or ()) if item.get("pv", {}).get("valido_pv")]
+    if not series_validas:
+        raise ValueError("Nenhuma curva com geração de potência fotovoltaica válida para plotar P×V.")
+
+    mult_v = UNIDADES_TENSAO[unid_v]
+    fig, ax = plt.subplots(
+        figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.0))),
+        dpi=150,
+    )
+    lw, ms = estilo_serie_cfg(cfg_plot)
+
+    for idx, item in enumerate(series_validas):
+        pv = item["pv"]
+        v_ord = np.asarray(pv["v_ordenado"], dtype=float)
+        p_ord = np.asarray(pv["potencia_mw_cm2"], dtype=float)
+        v_oc = float(pv["v_oc_v"])
+
+        mask_q4 = (v_ord >= 0.0) & (v_ord <= v_oc)
+        v_q4 = v_ord[mask_q4]
+        p_q4 = np.clip(p_ord[mask_q4], 0.0, None)
+        if len(v_q4) == 0 or v_q4[0] > 1e-12:
+            v_q4 = np.concatenate(([0.0], v_q4))
+            p_q4 = np.concatenate(([0.0], p_q4))
+        if v_q4[-1] < v_oc - 1e-12:
+            v_q4 = np.concatenate((v_q4, [v_oc]))
+            p_q4 = np.concatenate((p_q4, [0.0]))
+
+        cor = str(item.get("color") or cor_da_paleta(idx, cfg_plot))
+        marcador = str(item.get("marcador") or _MARCADORES_SERIE[idx % len(_MARCADORES_SERIE)])
+        rotulo = str(item.get("label") or item.get("nome_canonico") or f"Série {idx + 1}")
+
+        ax.plot(
+            v_q4 * mult_v,
+            p_q4,
+            linestyle="-",
+            marker=marcador,
+            color=cor,
+            linewidth=lw,
+            markersize=max(3.0, ms * 0.72),
+            label=rotulo,
+            zorder=3 + idx,
+        )
+
+        if destacar_mpp:
+            v_mpp = float(pv["v_max_v"]) * mult_v
+            p_mpp = float(pv["p_max_mw_cm2"])
+            ax.plot(
+                [v_mpp],
+                [p_mpp],
+                marker="*",
+                color=cor,
+                markeredgecolor="black",
+                markeredgewidth=0.65,
+                markersize=max(7.5, ms * 1.6),
+                linestyle="None",
+                zorder=8 + idx,
+            )
+
+    if limites_manuais is not None:
+        ax.set_xlim(limites_manuais[0], limites_manuais[1])
+        ax.set_ylim(limites_manuais[2], limites_manuais[3])
+
+    aplicar_estilo_figura(
+        fig,
+        ax,
+        cfg_plot,
+        xlabel=xlabel,
+        ylabel=ylabel,
+        titulo=titulo,
+        legenda_loc=legenda_loc,
+        labelpad=7,
+    )
+    return fig
