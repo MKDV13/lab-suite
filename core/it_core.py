@@ -342,6 +342,8 @@ def plotar_tensao_it(
     *,
     xlabel: str,
     titulo: Optional[str] = None,
+    cor: Optional[str] = None,
+    rotulo: Optional[str] = None,
 ) -> Figure:
     """Plota o perfil de tensão aplicada `V(t)` respeitando `cfg_plot`."""
     t_np = np.asarray(t_plot, dtype=float)
@@ -351,14 +353,16 @@ def plotar_tensao_it(
         dpi=150,
     )
     lw, ms = estilo_serie_cfg(cfg_plot)
+    cor_ef = str(cor) if cor else cor_da_paleta(0, cfg_plot)
+    rotulo_ef = str(rotulo).strip() if rotulo is not None and str(rotulo).strip() else "Tensão Aplicada, V(t)"
     ax.plot(
         t_np,
         v_np,
-        color=cor_da_paleta(0, cfg_plot),
+        color=cor_ef,
         linewidth=lw,
         marker="o",
         markersize=max(2.5, ms * 0.55),
-        label="Tensão Aplicada, V(t)",
+        label=rotulo_ef,
         zorder=3,
     )
     aplicar_estilo_figura(
@@ -381,6 +385,8 @@ def plotar_estabilidade_it(
     fator_tempo_para_plot: float = 1.0,
     exibir_bruto_zero_v: bool = True,
     titulo: Optional[str] = None,
+    cor_patamar: Optional[str] = None,
+    rotulo_patamar: Optional[str] = None,
 ) -> Figure:
     """
     Gera figura dupla (`I(t)/I(t₀)` e `Variação Acumulada (%)`) destacando eventual ponto 0 V
@@ -399,11 +405,16 @@ def plotar_estabilidade_it(
         dpi=150,
     )
     lw, ms = estilo_serie_cfg(cfg_plot)
-    cor_pat = cor_da_paleta(0, cfg_plot)
+    cor_pat = str(cor_patamar) if cor_patamar else cor_da_paleta(0, cfg_plot)
     cor_var = cor_da_paleta(1, cfg_plot)
+    rot_pat = (
+        str(rotulo_patamar).strip()
+        if rotulo_patamar is not None and str(rotulo_patamar).strip()
+        else "Patamar Ativo: I(t)/I(t₀)"
+    )
 
     ax1.axhline(1.0, color="#666666", linestyle="--", linewidth=0.9, zorder=1)
-    ax1.plot(t_pat, y_norm_pat, color=cor_pat, linewidth=lw, label="Patamar Ativo: I(t)/I(t₀)", zorder=3)
+    ax1.plot(t_pat, y_norm_pat, color=cor_pat, linewidth=lw, label=rot_pat, zorder=3)
 
     ax2.axhline(0.0, color="#666666", linestyle="--", linewidth=0.9, zorder=1)
     ax2.plot(t_pat, y_var_pat, color=cor_var, linewidth=lw, label="Variação Acumulada (%)", zorder=3)
@@ -447,6 +458,8 @@ def plotar_dinamica_it(
     unidade_corrente: str = "µA",
     mostrar_extremos: bool = True,
     titulo: Optional[str] = None,
+    cor_corrente: Optional[str] = None,
+    rotulo_corrente: Optional[str] = None,
 ) -> Figure:
     """Gera figura dupla com `I(t)` (picos/vales locais opcionais) e `dI/dt`."""
     fator_t = max(1e-12, float(fator_tempo_para_plot))
@@ -465,8 +478,14 @@ def plotar_dinamica_it(
         dpi=150,
     )
     lw, ms = estilo_serie_cfg(cfg_plot)
+    cor_i = str(cor_corrente) if cor_corrente else cor_da_paleta(0, cfg_plot)
+    rot_i = (
+        str(rotulo_corrente).strip()
+        if rotulo_corrente is not None and str(rotulo_corrente).strip()
+        else "Corrente, I(t)"
+    )
 
-    ax1.plot(t_plot, i_plot, color=cor_da_paleta(0, cfg_plot), linewidth=lw, label="Corrente, I(t)", zorder=3)
+    ax1.plot(t_plot, i_plot, color=cor_i, linewidth=lw, label=rot_i, zorder=3)
     if mostrar_extremos:
         t_pk = np.asarray(res_din.get("t_picos", []), dtype=float)
         i_pk = np.asarray(res_din.get("i_picos", []), dtype=float)

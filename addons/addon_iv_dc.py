@@ -14,7 +14,8 @@ Módulo: Caracterização Elétrica DC (I × V Universal / 2 Terminais)
 from __future__ import annotations
 
 import hashlib
-from typing import Any, Dict, List, Optional, Tuple
+import re
+from typing import Any, Dict, List, Mapping, MutableMapping, Optional, Sequence, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -67,11 +68,13 @@ from core.ui import (
     cabecalho_secao,
     legenda_origin,
     linha_metricas,
+    limpar_estado_controle_series,
     msg_aviso,
     msg_erro_leitura,
     msg_sem_dados,
     nova_figura_origin,
     painel_entrada,
+    render_controle_series,
     sessao_resultados,
 )
 
@@ -82,9 +85,94 @@ TIPOS_UPLOAD = None  # Aceita arquivos com ou sem extensão (ex.: saídas direta
 
 # Registro central de resultados + símbolos reutilizados por `core/lote_tecnicas.py`
 _ORIGEM_REGISTRO = "addon_iv_dc"
+_KEY_SERIES_IV = "ivdc"
 _UNIDADES_IV: Dict[str, str] = dict(UNIDADES_IV_REGISTRO)
 _integrar_trapezio = integrar_trapezio
 _interpolar_ramo = interpolar_ramo_iv
+
+
+def _extrair_nomes_canonicos_iv(nomes_arquivos: Sequence[str]) -> List[str]:
+    """Extrai nomes canônicos únicos sem extensão preservando os nomes originais dos arquivos."""
+    bases: List[str] = []
+    origs: List[str] = []
+    for raw in nomes_arquivos:
+        orig = str(raw or "").strip() or "Curva_IV"
+        origs.append(orig)
+        base = re.sub(r"\.(dat|csv|txt|tsv|xlsx|xls)$", "", orig, flags=re.IGNORECASE).strip()
+        bases.append(base or orig)
+
+    contagem_base: Dict[str, int] = {}
+    for b in bases:
+        contagem_base[b] = contagem_base.get(b, 0) + 1
+
+    candidatos: List[str] = []
+    for b, orig in zip(bases, origs):
+        if contagem_base[b] > 1 and orig != b:
+            candidatos.append(f"{b} [{orig}]")
+        else:
+            candidatos.append(b)
+
+    contagem_cand: Dict[str, int] = {}
+    for c in candidatos:
+        contagem_cand[c] = contagem_cand.get(c, 0) + 1
+
+    vistos: Dict[str, int] = {}
+    unicos: List[str] = []
+    for c in candidatos:
+        if contagem_cand[c] == 1:
+            unicos.append(c)
+        else:
+            k = vistos.get(c, 0) + 1
+            vistos[c] = k
+            unicos.append(f"{c} (#{k})")
+    return unicos
+
+
+def aplicar_config_series_iv(
+    ativas: Sequence[Mapping[str, Any]],
+    cfg_series: Sequence[Mapping[str, str]],
+) -> List[Dict[str, Any]]:
+    """
+    Aplica ordem, rótulos de legenda e cores sobre as curvas I×V ativas sem mutar
+    `nome` (arquivo original) nem `nome_canonico`.
+    """
+    por_nome: Dict[str, Mapping[str, Any]] = {}
+    for item in ativas or ():
+        nome_can = str(item.get("nome_canonico") or item.get("nome") or "")
+        if nome_can and nome_can not in por_nome:
+            por_nome[nome_can] = item
+
+    saida: List[Dict[str, Any]] = []
+    for serie_cfg in cfg_series or ():
+        nome_can = str(serie_cfg.get("nome_original") or "")
+        if nome_can not in por_nome:
+            continue
+        copia = dict(por_nome[nome_can])
+        copia["nome_canonico"] = nome_can
+        copia["label"] = str(serie_cfg.get("rotulo") or nome_can)
+        copia["color"] = str(serie_cfg.get("cor") or "#000000")
+        saida.append(copia)
+    return saida
+
+
+def _interpolar_ramo_com_ativos(
+    amostras: Sequence[Mapping[str, Any]],
+    v_grid: np.ndarray,
+    v_min: float,
+    v_max: float,
+    sinal_ramo: Optional[int] = None,
+) -> Tuple[Optional[np.ndarray], List[Mapping[str, Any]]]:
+    """Interpola ramo por item preservando alinhamento exato com `amostras` ordenadas."""
+    linhas: List[np.ndarray] = []
+    validos: List[Mapping[str, Any]] = []
+    for item in amostras:
+        mat_i = _interpolar_ramo([item], v_grid, v_min, v_max, sinal_ramo=sinal_ramo)
+        if mat_i is not None and len(mat_i) > 0:
+            linhas.append(mat_i[0])
+            validos.append(item)
+    if not linhas:
+        return None, []
+    return np.vstack(linhas), validos
 
 
 def _meta_registro_iv(
@@ -94,8 +182,11 @@ def _meta_registro_iv(
     v_min: float,
     v_max: float,
     n_pontos: int,
+    *,
+    rotulo_legenda: Optional[str] = None,
+    rotulos_series: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
-    return {
+    meta: Dict[str, Any] = {
         "modo": modo,
         "arquivos": [a["nome"] for a in ativas],
         "k_geometrico_m-1": float(fator_geom),
@@ -103,6 +194,11 @@ def _meta_registro_iv(
         "v_max_V": float(v_max),
         "pontos_interpolados": int(n_pontos),
     }
+    if rotulo_legenda is not None:
+        meta["rotulo_legenda"] = str(rotulo_legenda)
+    if rotulos_series is not None:
+        meta["rotulos_series"] = [str(r) for r in rotulos_series]
+    return meta
 
 
 def _ajustar_reta_ohm(v_grid: np.ndarray, i_mean: np.ndarray, fator_geom: float) -> Dict[str, float]:
@@ -365,6 +461,57 @@ def _assinatura_colunas_arquivo(curvas: List[CurvaIVCarregada]) -> str:
     return hashlib.sha1("|".join(partes).encode("utf-8")).hexdigest()[:10]
 
 
+def _podar_estado_iv(
+    estado: Any,
+    *,
+    assin_cols_ativa: Optional[str] = None,
+    assin_arqs_ativa: Optional[str] = None,
+    limpar_series: bool = False,
+    store: Optional[MutableMapping[str, Any]] = None,
+) -> int:
+    """Remove chaves órfãs de colunas/seleção/legado I×V e limpa controle de séries quando vazio."""
+    st_state = st.session_state if store is None else store
+    removidas = 0
+
+    chave_col_v_at = estado.key("ovr_col_v", assin_cols_ativa) if assin_cols_ativa else None
+    chave_col_i_at = estado.key("ovr_col_i", assin_cols_ativa) if assin_cols_ativa else None
+    chave_sel_at = estado.key("sel_files", assin_arqs_ativa) if assin_arqs_ativa else None
+
+    pref_col_v = estado.key("ovr_col_v") + "_"
+    pref_col_i = estado.key("ovr_col_i") + "_"
+    pref_sel = estado.key("sel_files") + "_"
+    chave_sel_leg = estado.key("sel_files")
+    chave_cor_leg = estado.key("cor_ida")
+
+    for k in list(st_state.keys()):
+        if not isinstance(k, str):
+            continue
+        if k.startswith(pref_col_v):
+            if limpar_series or (chave_col_v_at is not None and k != chave_col_v_at):
+                del st_state[k]
+                removidas += 1
+        elif k.startswith(pref_col_i):
+            if limpar_series or (chave_col_i_at is not None and k != chave_col_i_at):
+                del st_state[k]
+                removidas += 1
+        elif k.startswith(pref_sel):
+            if limpar_series or (chave_sel_at is not None and k != chave_sel_at):
+                del st_state[k]
+                removidas += 1
+        elif k == chave_cor_leg or (k == chave_sel_leg and (limpar_series or chave_sel_at is not None)):
+            del st_state[k]
+            removidas += 1
+
+    if limpar_series:
+        removidas += limpar_estado_controle_series(_KEY_SERIES_IV, estado=st_state)
+        for suf_limpar in ("v_range", "leg", "leg_auto"):
+            k_limpar = estado.key(suf_limpar)
+            if k_limpar in st_state:
+                del st_state[k_limpar]
+                removidas += 1
+    return removidas
+
+
 def _resolver_label_auto(estado: Any, chave_val: str, chave_auto: str, novo_padrao: str) -> None:
     atual = estado.get(chave_val)
     auto_ant = estado.get(chave_auto)
@@ -384,6 +531,7 @@ def _render_aba_linear(
     v_max_sel: float,
     n_pts_iv: int,
     legenda_iv: str,
+    nome_canonico_reg: Optional[str] = None,
     unid_v: str,
     unid_i: str,
     area_cm2: Optional[float],
@@ -407,6 +555,8 @@ def _render_aba_linear(
     mult_v = UNIDADES_TENSAO[unid_v]
     x_plot = v_grid * mult_v
     separar_histerese = modo_varredura.startswith("Separar Ida")
+    nome_reg_alvo = nome_canonico_reg or legenda_iv
+    rotulos_series_meta = [str(a.get("label") or a.get("nome_canonico") or a["nome"]) for a in ativas]
 
     colunas_export: Dict[str, np.ndarray] = {f"Tensao ({unid_v})": x_plot}
     resumo_linhas: List[Dict[str, Any]] = []
@@ -416,8 +566,8 @@ def _render_aba_linear(
     y_extremos: List[np.ndarray] = []
 
     if separar_histerese:
-        mat_ida = _interpolar_ramo(ativas, v_grid, v_min_sel, v_max_sel, sinal_ramo=1)
-        mat_volta = _interpolar_ramo(ativas, v_grid, v_min_sel, v_max_sel, sinal_ramo=-1)
+        mat_ida, ativas_ida = _interpolar_ramo_com_ativos(ativas, v_grid, v_min_sel, v_max_sel, sinal_ramo=1)
+        mat_volta, ativas_volta = _interpolar_ramo_com_ativos(ativas, v_grid, v_min_sel, v_max_sel, sinal_ramo=-1)
         if mat_ida is None and mat_volta is None:
             msg_aviso("Não há pontos suficientes no intervalo de tensão selecionado.")
             return None
@@ -454,6 +604,10 @@ def _render_aba_linear(
                     "i_std": i_std_ida,
                     "n_amostras": len(mat_ida),
                     "individuais": mat_ida,
+                    "individuais_cores": [str(it.get("color") or cor_pts_iv) for it in ativas_ida],
+                    "individuais_rotulos": [
+                        f"{it.get('label') or it['nome']} (Ida)" for it in ativas_ida
+                    ],
                     "fit": fit_ida,
                     "label_fit": "Ajuste Linear (Ida)" if fit_ida else "",
                     "cor": cor_pts_iv,
@@ -520,6 +674,10 @@ def _render_aba_linear(
                     "i_std": i_std_volta,
                     "n_amostras": len(mat_volta),
                     "individuais": mat_volta,
+                    "individuais_cores": [str(it.get("color") or cor_volta_or_fit) for it in ativas_volta],
+                    "individuais_rotulos": [
+                        f"{it.get('label') or it['nome']} (Volta)" for it in ativas_volta
+                    ],
                     "fit": fit_volta,
                     "label_fit": "Ajuste Linear (Volta)" if fit_volta else "",
                     "cor": cor_volta_or_fit,
@@ -576,10 +734,19 @@ def _render_aba_linear(
 
         metricas_reg["ciclo_fechado"] = bool(fit_ida is not None and fit_volta is not None)
         coletor.adicionar(
-            legenda_iv,
+            nome_reg_alvo,
             metricas_reg,
             unidades=_UNIDADES_IV,
-            meta=_meta_registro_iv(ativas, "Histerese (Ida e Volta)", fator_geom_meta, v_min_sel, v_max_sel, n_pts_iv),
+            meta=_meta_registro_iv(
+                ativas,
+                "Histerese (Ida e Volta)",
+                fator_geom_meta,
+                v_min_sel,
+                v_max_sel,
+                n_pts_iv,
+                rotulo_legenda=legenda_iv,
+                rotulos_series=rotulos_series_meta,
+            ),
         )
         sufixo_modo = "Histerese"
     else:
@@ -593,7 +760,7 @@ def _render_aba_linear(
             sinal_filtro = None
             sufixo_modo = "Consolidado"
 
-        matriz_i = _interpolar_ramo(ativas, v_grid, v_min_sel, v_max_sel, sinal_ramo=sinal_filtro)
+        matriz_i, ativas_ramo = _interpolar_ramo_com_ativos(ativas, v_grid, v_min_sel, v_max_sel, sinal_ramo=sinal_filtro)
         if matriz_i is None:
             msg_aviso("Nenhum ponto válido encontrado para o ramo/intervalo de tensão selecionado.")
             return None
@@ -627,6 +794,8 @@ def _render_aba_linear(
                 "i_std": i_std,
                 "n_amostras": len(matriz_i),
                 "individuais": matriz_i,
+                "individuais_cores": [str(it.get("color") or cor_pts_iv) for it in ativas_ramo],
+                "individuais_rotulos": [str(it.get("label") or it["nome"]) for it in ativas_ramo],
                 "fit": fit_res,
                 "label_fit": "Ajuste Linear",
                 "cor": cor_pts_iv,
@@ -659,10 +828,19 @@ def _render_aba_linear(
             metricas_reg["J_max"] = float(np.max(np.abs(j_vals)))
 
         coletor.adicionar(
-            legenda_iv,
+            nome_reg_alvo,
             metricas_reg,
             unidades=_UNIDADES_IV,
-            meta=_meta_registro_iv(ativas, sufixo_modo, fator_geom_meta, v_min_sel, v_max_sel, n_pts_iv),
+            meta=_meta_registro_iv(
+                ativas,
+                sufixo_modo,
+                fator_geom_meta,
+                v_min_sel,
+                v_max_sel,
+                n_pts_iv,
+                rotulo_legenda=legenda_iv,
+                rotulos_series=rotulos_series_meta,
+            ),
         )
         resumo_linhas.append(
             {
@@ -744,16 +922,21 @@ def _render_aba_semilog(
     v_min_sel: float,
     v_max_sel: float,
     legenda_iv: str,
+    nome_canonico_reg: Optional[str] = None,
     unid_v: str,
     unid_i: str,
     area_cm2: Optional[float],
     rotulo_unid_y: str,
     v0_retif: float,
+    cor_volta_ef: Optional[str] = None,
     usar_virgula: bool,
 ) -> Optional[Dict[str, Any]]:
     curvas_semilog: List[Dict[str, Any]] = []
     v_comb: List[np.ndarray] = []
     i_comb: List[np.ndarray] = []
+    frames_log: List[pd.DataFrame] = []
+    nome_reg_alvo = nome_canonico_reg or legenda_iv
+    mult_v_log = UNIDADES_TENSAO[unid_v]
 
     for idx, item in enumerate(ativas):
         df_a = item["df"]
@@ -766,21 +949,44 @@ def _render_aba_semilog(
         v_comb.append(v_arr)
         i_comb.append(i_arr)
 
+        cor_item = str(item.get("color") or cor_da_paleta(idx, cfg_efetivo))
+        rot_item = str(item.get("label") or item.get("nome_canonico") or item["nome"])
+
+        y_item_conv, _ = converter_eixo_y(i_arr, unidade_corrente=unid_i, area_cm2=area_cm2)
+        frames_log.append(
+            pd.DataFrame(
+                {
+                    "Serie": rot_item,
+                    "Arquivo": item["nome"],
+                    f"Tensao ({unid_v})": v_arr * mult_v_log,
+                    f"Modulo_Corrente ({rotulo_unid_y})": np.abs(y_item_conv),
+                }
+            )
+        )
+
         if len(ativas) == 1 and bool(df_sub["Sweep_Sign"].nunique() > 1):
-            for s_val, tag, ls in ((1, "Ida", "-"), (-1, "Volta", "--")):
+            cor_volta_log = str(cor_volta_ef or cor_da_paleta(1, cfg_efetivo))
+            for s_val, tag, ls, cor_r in ((1, "Ida", "-", cor_item), (-1, "Volta", "--", cor_volta_log)):
                 m_s = df_sub["Sweep_Sign"].to_numpy() == s_val
                 if int(m_s.sum()) >= 2:
                     curvas_semilog.append(
                         {
-                            "rotulo": f"{legenda_iv} — {tag}",
+                            "rotulo": f"{rot_item} — {tag}",
                             "voltage": v_arr[m_s],
                             "current": i_arr[m_s],
                             "linestyle": ls,
+                            "cor": cor_r,
                         }
                     )
         else:
-            rot = legenda_iv if len(ativas) == 1 else f"{legenda_iv} ({item['nome']})"
-            curvas_semilog.append({"rotulo": rot, "voltage": v_arr, "current": i_arr})
+            curvas_semilog.append(
+                {
+                    "rotulo": rot_item,
+                    "voltage": v_arr,
+                    "current": i_arr,
+                    "cor": cor_item,
+                }
+            )
 
     if not curvas_semilog:
         msg_aviso("Não há pontos suficientes no intervalo selecionado para a análise semilog.")
@@ -802,7 +1008,7 @@ def _render_aba_semilog(
         rr = retif["razao_retificacao"]
         if np.isfinite(rr):
             anotacoes_log.append(f"|I(+{fmt_num(v0_retif, 2, usar_virgula)} V) / I(-{fmt_num(v0_retif, 2, usar_virgula)} V)| = {fmt_cientifico(rr, 2, None, usar_virgula)}")
-            coletor.adicionar(legenda_iv, {"razao_retificacao": float(rr)}, unidades=_UNIDADES_IV)
+            coletor.adicionar(nome_reg_alvo, {"razao_retificacao": float(rr)}, unidades=_UNIDADES_IV)
         elif np.isinf(rr):
             anotacoes_log.append(f"|I(+{v0_retif:g} V) / I(-{v0_retif:g} V)| = ∞ (corrente reversa ≈ 0)")
 
@@ -826,13 +1032,7 @@ def _render_aba_semilog(
     if fig_log is None:
         return None
 
-    y_all_conv, _ = converter_eixo_y(i_all, unidade_corrente=unid_i, area_cm2=area_cm2)
-    df_log_csv = pd.DataFrame(
-        {
-            f"Tensao ({unid_v})": v_all * UNIDADES_TENSAO[unid_v],
-            f"Modulo_Corrente ({rotulo_unid_y})": np.abs(y_all_conv),
-        }
-    )
+    df_log_csv = pd.concat(frames_log, ignore_index=True)
 
     col_g, col_m = st.columns([2.25, 1.0])
     with col_g:
@@ -875,12 +1075,15 @@ def _render_aba_histerese(
     v_min_sel: float,
     v_max_sel: float,
     legenda_iv: str,
+    nome_canonico_reg: Optional[str] = None,
     unid_v: str,
     unid_i: str,
     area_cm2: Optional[float],
     rotulo_unid_y: str,
     xlabel_iv: str,
     ylabel_iv: str,
+    cor_ida: Optional[str] = None,
+    cor_volta: Optional[str] = None,
     usar_virgula: bool,
 ) -> Optional[Dict[str, Any]]:
     mat_ida = _interpolar_ramo(ativas, v_grid, v_min_sel, v_max_sel, sinal_ramo=1)
@@ -896,7 +1099,7 @@ def _render_aba_histerese(
     i_volta = np.mean(mat_volta, axis=0)
     hist = analisar_histerese_iv(v_grid, i_ida, i_volta, area_cm2=area_cm2)
     coletor.adicionar(
-        legenda_iv,
+        nome_canonico_reg or legenda_iv,
         {
             "area_histerese": hist["area_histerese_w"],
             "abertura_histerese": hist["abertura_max_a"],
@@ -923,6 +1126,8 @@ def _render_aba_histerese(
             unid_i=unid_i,
             area_cm2=area_cm2,
             anotacoes=anot_hist,
+            cor_ida=cor_ida,
+            cor_volta=cor_volta,
         )
 
     fig_h = _gerar_fig_hist()
@@ -976,6 +1181,8 @@ def _render_aba_diferencial_residuo(
     rotulo_unid_y: str,
     kw_geom: Dict[str, Any],
     separar_padrao: bool,
+    cor_principal: Optional[str] = None,
+    cor_volta: Optional[str] = None,
     usar_virgula: bool,
 ) -> Optional[Dict[str, Any]]:
     st.markdown("#### Condutância Diferencial ($dI/dV$) & Resíduo de Linearidade ($\\Delta I = I - I_{\\text{linear}}$)")
@@ -1052,6 +1259,11 @@ def _render_aba_diferencial_residuo(
         if res_d is None or res_r is None:
             continue
 
+        cor_ramo = (
+            str(cor_volta)
+            if (sinal_r == -1 and cor_volta)
+            else str(cor_principal or cor_da_paleta(0, cfg_efetivo))
+        )
         series_diff.append(
             {
                 "rotulo": rot_serie,
@@ -1059,6 +1271,7 @@ def _render_aba_diferencial_residuo(
                 "g_diff_s": res_d["g_diff_s"],
                 "r_diff_ohm": res_d["r_diff_ohm"],
                 "linestyle": ls,
+                "cor": cor_ramo,
                 "res": res_d,
             }
         )
@@ -1068,6 +1281,7 @@ def _render_aba_diferencial_residuo(
                 "v": res_r["v"],
                 "residuo_a": res_r["residuo_a"],
                 "linestyle": ls,
+                "cor": cor_ramo,
                 "res": res_r,
             }
         )
@@ -1199,6 +1413,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     )
 
     if entrada.vazia:
+        _podar_estado_iv(estado, limpar_series=True)
         with st.expander("🎛️ Pré-visualização de Parâmetros e Modos de Análise", expanded=False):
             st.caption(
                 "Carregue seus arquivos acima para habilitar mapeamento de colunas, ajuste Ôhmico, "
@@ -1221,6 +1436,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             msg_erro_leitura(str(arq.name), exc, contexto="arquivo I × V")
 
     if not curvas_lidas:
+        _podar_estado_iv(estado, limpar_series=True)
         return
 
     if entrada.slot_diag is not None:
@@ -1228,6 +1444,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     # 2) Override opcional de colunas e unidade de entrada (útil para planilhas atípicas)
     assin_cols = _assinatura_colunas_arquivo(curvas_lidas)
+    _podar_estado_iv(estado, assin_cols_ativa=assin_cols)
     cols_disp_ref = list(curvas_lidas[0].colunas_numericas)
     with st.expander("🔧 Mapeamento de Colunas e Unidade de Entrada (Opcional)", expanded=False):
         st.caption(
@@ -1265,16 +1482,20 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             if curva_re is not None:
                 re_lidas.append(curva_re)
         if not re_lidas:
+            _podar_estado_iv(estado, assin_cols_ativa=assin_cols, limpar_series=True)
             return
         curvas_lidas = re_lidas
 
     # 3) Parâmetros físicos, geometria, modos de análise e preset visual (sem st.sidebar)
     with st.expander("🎛️ Parâmetros Físicos, Modos de Análise e Estilo Visual", expanded=True):
         c1, c2, c3, c4 = st.columns(4)
-        legenda_padrao = curvas_lidas[0].metadados.amostra if len(curvas_lidas) == 1 else "P3HT"
-        if estado.get("leg") is None:
-            estado.set("leg", legenda_padrao or "Amostra")
-        legenda_iv = c1.text_input("Nome na Legenda", key=estado.key("leg"))
+        legenda_grupo_iv = ""
+        if len(curvas_lidas) > 1:
+            legenda_padrao = curvas_lidas[0].metadados.amostra or "Amostra"
+            _resolver_label_auto(estado, "leg", "leg_auto", legenda_padrao)
+            legenda_grupo_iv = c1.text_input("Nome do Grupo (Curva Média)", key=estado.key("leg"))
+        else:
+            c1.caption("🎨 Rótulo e cor controlados em *Ordem, Legendas e Cores das Curvas I×V* abaixo.")
         unid_v = c2.selectbox("Unidade de Tensão", list(UNIDADES_TENSAO.keys()), index=0, key=estado.key("unid_v"))
         unid_i = c3.selectbox("Unidade de Corrente", ["µA", "mA", "nA", "A"], index=0, key=estado.key("unid_i"))
         usar_j = c4.checkbox("Plotar Densidade J × V", value=False, key=estado.key("usar_j"))
@@ -1394,11 +1615,10 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         _resolver_label_auto(estado, "xlab", "xlab_auto", default_xlab)
         _resolver_label_auto(estado, "ylab", "ylab_auto", default_ylab)
 
-        c9, c10, c11, c12, c13 = st.columns([1.2, 1.2, 1.0, 0.8, 0.8])
+        c9, c10, c11, c13 = st.columns([1.25, 1.25, 1.0, 0.9])
         xlabel_iv = c9.text_input("Rótulo Eixo X", key=estado.key("xlab"))
         ylabel_iv = c10.text_input("Rótulo Eixo Y", key=estado.key("ylab"))
         n_pts_iv = int(c11.slider("Pontos interpolados", 25, 250, 100, key=estado.key("npts")))
-        cor_pts_iv = c12.color_picker("Cor Principal / Ida", value="#000000", key=estado.key("cor_ida"))
         cor_volta_or_fit = c13.color_picker(
             "Cor Volta" if "Separar" in modo_varredura else "Cor Reta Fit",
             value="#1F618D" if "Separar" in modo_varredura else "#E60000",
@@ -1420,8 +1640,9 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         return
 
     # 4) Diagnóstico individual por arquivo & filtro de outliers
+    nomes_can_lidos = _extrair_nomes_canonicos_iv([c.nome_arquivo for c in curvas_lidas])
     amostras_lidas: List[Dict[str, Any]] = []
-    for c in curvas_lidas:
+    for c, nome_can in zip(curvas_lidas, nomes_can_lidos):
         fit_ind = executar_com_aviso_ui(
             ajustar_regime_ohmico,
             c.df["Voltage"].to_numpy(dtype=float),
@@ -1435,6 +1656,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         amostras_lidas.append(
             {
                 "nome": c.nome_arquivo,
+                "nome_canonico": nome_can,
                 "df": c.df,
                 "curva": c,
                 "slope": fit_ind["slope"],
@@ -1446,7 +1668,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
 
     if not amostras_lidas:
+        _podar_estado_iv(estado, assin_cols_ativa=assin_cols, limpar_series=True)
         return
+
+    assin_arqs = hashlib.sha1(
+        "|".join(f"{a['nome_canonico']}:{len(a['df'])}" for a in amostras_lidas).encode("utf-8")
+    ).hexdigest()[:10]
+    _podar_estado_iv(estado, assin_cols_ativa=assin_cols, assin_arqs_ativa=assin_arqs)
 
     df_diag_iv = pd.DataFrame(
         [
@@ -1475,7 +1703,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             "Arquivos incluídos na análise (desmarque eventuais outliers):",
             options=nomes_disp,
             default=nomes_disp,
-            key=estado.key("sel_files"),
+            key=estado.key("sel_files", assin_arqs),
         )
 
         res_vals = [
@@ -1492,35 +1720,103 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     ativas = [a for a in amostras_lidas if a["nome"] in selecionados_iv]
     if not ativas:
+        _podar_estado_iv(estado, assin_cols_ativa=assin_cols, assin_arqs_ativa=assin_arqs, limpar_series=True)
         msg_sem_dados("Selecione pelo menos um arquivo acima para gerar o gráfico.")
         return
 
-    v_global_min = float(min(a["df"]["Voltage"].min() for a in ativas))
-    v_global_max = float(max(a["df"]["Voltage"].max() for a in ativas))
+    cfg_series_iv = render_controle_series(
+        [a["nome_canonico"] for a in ativas],
+        cfg_efetivo,
+        _KEY_SERIES_IV,
+        titulo="🎨 Ordem, Legendas e Cores das Curvas I×V",
+    )
+    ativas_ord = aplicar_config_series_iv(ativas, cfg_series_iv)
+    if not ativas_ord:
+        _podar_estado_iv(estado, assin_cols_ativa=assin_cols, assin_arqs_ativa=assin_arqs, limpar_series=True)
+        return
+
+    cor_principal_iv = ativas_ord[0]["color"]
+    if "Separar" in modo_varredura:
+        cor_volta_ef = cor_volta_or_fit
+    else:
+        cor_pal_1 = cor_da_paleta(1, cfg_efetivo)
+        cor_volta_ef = cor_pal_1 if str(cor_pal_1).upper() != str(cor_principal_iv).upper() else cor_da_paleta(2, cfg_efetivo)
+
+    if len(ativas_ord) == 1:
+        rotulo_principal_iv = ativas_ord[0]["label"]
+        nome_canonico_reg = ativas_ord[0]["nome_canonico"]
+    else:
+        rotulo_principal_iv = legenda_grupo_iv.strip() or ativas_ord[0]["label"]
+        nome_canonico_reg = (
+            str(ativas_ord[0]["curva"].metadados.amostra or ativas_ord[0]["nome_canonico"]).strip()
+            or ativas_ord[0]["nome_canonico"]
+        )
+
+    df_diag_ativas = pd.DataFrame(
+        [
+            {
+                "Série": a["label"],
+                "Arquivo": a["nome"],
+                "Parser": a["curva"].origem_parser,
+                "Colunas (V / I)": f"{a['curva'].col_v_origem} / {a['curva'].col_i_origem}",
+                "Ciclo Ida/Volta": "Sim" if a["tem_histerese"] else "Rampa Única",
+                "Condutância (S)": f"{a['slope']:.3e}",
+                "Resistência (kΩ)": round(a["R_kOhm"], 3) if np.isfinite(a["R_kOhm"]) else np.nan,
+                "Condutividade (S/m)": f"{a['sigma_Sm']:.3e}" if np.isfinite(a["sigma_Sm"]) else "—",
+                "R² Linear": round(a["R2"], 5),
+            }
+            for a in ativas_ord
+        ]
+    )
+
+    v_global_min = float(min(a["df"]["Voltage"].min() for a in ativas_ord))
+    v_global_max = float(max(a["df"]["Voltage"].max() for a in ativas_ord))
     if v_global_max <= v_global_min:
         msg_aviso("O intervalo de tensão nos arquivos selecionados é constante (ΔV = 0).")
         return
 
+    v_min_lim = float(round(v_global_min, 4))
+    v_max_lim = float(round(v_global_max, 4))
+    if v_max_lim <= v_min_lim:
+        v_min_lim, v_max_lim = v_global_min, v_global_max
+    chave_v_range = estado.key("v_range")
+    if chave_v_range in st.session_state:
+        prev_v = st.session_state[chave_v_range]
+        if isinstance(prev_v, (tuple, list)) and len(prev_v) == 2:
+            try:
+                p0, p1 = float(prev_v[0]), float(prev_v[1])
+                c0 = float(min(max(p0, v_min_lim), v_max_lim))
+                c1 = float(min(max(p1, v_min_lim), v_max_lim))
+                st.session_state[chave_v_range] = (c0, c1) if c1 > c0 else (v_min_lim, v_max_lim)
+            except (TypeError, ValueError):
+                st.session_state[chave_v_range] = (v_min_lim, v_max_lim)
+        else:
+            st.session_state[chave_v_range] = (v_min_lim, v_max_lim)
+
+    kwargs_sl_v: Dict[str, Any] = {
+        "min_value": v_min_lim,
+        "max_value": v_max_lim,
+        "key": chave_v_range,
+    }
+    if chave_v_range not in st.session_state:
+        kwargs_sl_v["value"] = (v_min_lim, v_max_lim)
     v_min_sel, v_max_sel = st.slider(
         "Intervalo de Tensão para Análise e Ajuste Linear (V)",
-        min_value=float(round(v_global_min, 4)),
-        max_value=float(round(v_global_max, 4)),
-        value=(float(round(v_global_min, 4)), float(round(v_global_max, 4))),
-        key=estado.key("v_range"),
+        **kwargs_sl_v,
     )
     if v_max_sel <= v_min_sel:
         msg_aviso("Selecione um intervalo onde V_máx > V_mín.")
         return
 
     v_grid = np.linspace(v_min_sel, v_max_sel, n_pts_iv)
-    correntes_ativas = np.concatenate([a["df"]["Current"].to_numpy(dtype=float) for a in ativas])
+    correntes_ativas = np.concatenate([a["df"]["Current"].to_numpy(dtype=float) for a in ativas_ord])
     i_pico_a = float(np.max(np.abs(correntes_ativas)))
     linha_metricas(
         [
-            ("Arquivos ativos", len(ativas)),
+            ("Arquivos ativos", len(ativas_ord)),
             ("Faixa V (V)", f"{fmt_num(v_min_sel, 2, usar_virgula)} a {fmt_num(v_max_sel, 2, usar_virgula)}"),
             (f"Pico |{'J' if area_cm2 else 'I'}| ({rotulo_unid_y})", float(converter_eixo_y(np.array([i_pico_a]), unidade_corrente=unid_i, area_cm2=area_cm2)[0][0])),
-            ("Ciclo Ida/Volta", "Sim" if any(a["tem_histerese"] for a in ativas) else "Rampa"),
+            ("Ciclo Ida/Volta", "Sim" if any(a["tem_histerese"] for a in ativas_ord) else "Rampa"),
         ],
         usar_virgula=usar_virgula,
         casas=3,
@@ -1554,12 +1850,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 estado=estado,
                 cfg_efetivo=cfg_efetivo,
                 coletor=coletor,
-                ativas=ativas,
+                ativas=ativas_ord,
                 v_grid=v_grid,
                 v_min_sel=v_min_sel,
                 v_max_sel=v_max_sel,
                 n_pts_iv=n_pts_iv,
-                legenda_iv=legenda_iv,
+                legenda_iv=rotulo_principal_iv,
+                nome_canonico_reg=nome_canonico_reg,
                 unid_v=unid_v,
                 unid_i=unid_i,
                 area_cm2=area_cm2,
@@ -1572,7 +1869,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 estilo_erro_iv=estilo_erro_iv,
                 xlabel_iv=xlabel_iv,
                 ylabel_iv=ylabel_iv,
-                cor_pts_iv=cor_pts_iv,
+                cor_pts_iv=cor_principal_iv,
                 cor_volta_or_fit=cor_volta_or_fit,
                 eixos_zero_iv=eixos_zero_iv,
                 mostrar_indiv_iv=mostrar_indiv_iv,
@@ -1587,15 +1884,17 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 estado=estado,
                 cfg_efetivo=cfg_efetivo,
                 coletor=coletor,
-                ativas=ativas,
+                ativas=ativas_ord,
                 v_min_sel=v_min_sel,
                 v_max_sel=v_max_sel,
-                legenda_iv=legenda_iv,
+                legenda_iv=rotulo_principal_iv,
+                nome_canonico_reg=nome_canonico_reg,
                 unid_v=unid_v,
                 unid_i=unid_i,
                 area_cm2=area_cm2,
                 rotulo_unid_y=rotulo_unid_y,
                 v0_retif=v0_retif,
+                cor_volta_ef=cor_volta_ef,
                 usar_virgula=usar_virgula,
             )
 
@@ -1605,17 +1904,20 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 estado=estado,
                 cfg_efetivo=cfg_efetivo,
                 coletor=coletor,
-                ativas=ativas,
+                ativas=ativas_ord,
                 v_grid=v_grid,
                 v_min_sel=v_min_sel,
                 v_max_sel=v_max_sel,
-                legenda_iv=legenda_iv,
+                legenda_iv=rotulo_principal_iv,
+                nome_canonico_reg=nome_canonico_reg,
                 unid_v=unid_v,
                 unid_i=unid_i,
                 area_cm2=area_cm2,
                 rotulo_unid_y=rotulo_unid_y,
                 xlabel_iv=xlabel_iv,
                 ylabel_iv=ylabel_iv,
+                cor_ida=cor_principal_iv,
+                cor_volta=cor_volta_ef,
                 usar_virgula=usar_virgula,
             )
 
@@ -1624,17 +1926,19 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             res_diff_res = _render_aba_diferencial_residuo(
                 estado=estado,
                 cfg_efetivo=cfg_efetivo,
-                ativas=ativas,
+                ativas=ativas_ord,
                 v_grid=v_grid,
                 v_min_sel=v_min_sel,
                 v_max_sel=v_max_sel,
-                legenda_iv=legenda_iv,
+                legenda_iv=rotulo_principal_iv,
                 unid_v=unid_v,
                 unid_i=unid_i,
                 area_cm2=area_cm2,
                 rotulo_unid_y=rotulo_unid_y,
                 kw_geom=kw_geom,
                 separar_padrao=modo_varredura.startswith("Separar Ida"),
+                cor_principal=cor_principal_iv,
+                cor_volta=cor_volta_ef,
                 usar_virgula=usar_virgula,
             )
 
@@ -1642,9 +1946,10 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     st.divider()
     assinatura_zip = hashlib.sha1(
         "|".join(
-            [a["nome"] for a in ativas]
+            [f"{a['nome_canonico']}|{a['label']}|{a['color']}" for a in ativas_ord]
             + [
-                legenda_iv,
+                rotulo_principal_iv,
+                cor_volta_or_fit,
                 unid_v,
                 unid_i,
                 str(area_cm2),
@@ -1684,7 +1989,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             ret = res_semilog["retificacao"]
             linhas_resumo.append(
                 {
-                    "Série": f"{legenda_iv} (Retificação ±{v0_retif:g} V)",
+                    "Série": f"{rotulo_principal_iv} (Retificação ±{v0_retif:g} V)",
                     "Razão_Retificação": ret.get("razao_retificacao"),
                     "log10_RR": ret.get("log10_rr"),
                     "I_+V0 (A)": ret.get("i_pos"),
@@ -1699,7 +2004,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             mh = res_hist["metricas"]
             linhas_resumo.append(
                 {
-                    "Série": f"{legenda_iv} (Histerese)",
+                    "Série": f"{rotulo_principal_iv} (Histerese)",
                     "Area_Histerese (W)": mh["area_histerese_w"],
                     "Abertura_Max (A)": mh["abertura_max_a"],
                     "V_Abertura_Max (V)": mh["v_abertura_max_v"],
@@ -1720,20 +2025,24 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             if not blocos_curvas:
                 blocos_curvas.append(res_diff_res["df_diff"])
 
-        df_resumo_out = pd.DataFrame(linhas_resumo) if linhas_resumo else df_diag_iv
-        df_curvas_out = blocos_curvas[0] if blocos_curvas else pd.concat([a["df"] for a in ativas], ignore_index=True)
+        df_resumo_out = pd.DataFrame(linhas_resumo) if linhas_resumo else df_diag_ativas
+        df_curvas_out = blocos_curvas[0] if blocos_curvas else pd.concat([a["df"] for a in ativas_ord], ignore_index=True)
 
         return construir_pacote_zip_iv(
             cfg_efetivo,
             df_resumo=df_resumo_out,
             df_curvas=df_curvas_out,
-            df_diagnostico=df_diag_iv,
+            df_diagnostico=df_diag_ativas,
             figuras=figuras_zip,
             tabelas_extras=tabelas_extras,
             metadados={
                 "modulo": TITLE,
-                "amostra": legenda_iv,
-                "arquivos": [a["nome"] for a in ativas],
+                "amostra": rotulo_principal_iv,
+                "nome_canonico": nome_canonico_reg,
+                "arquivos": [a["nome"] for a in ativas_ord],
+                "nomes_canonicos": [a["nome_canonico"] for a in ativas_ord],
+                "rotulos_series": [a["label"] for a in ativas_ord],
+                "cores_series": {a["nome_canonico"]: a["color"] for a in ativas_ord},
                 "unid_v": unid_v,
                 "unid_i": rotulo_unid_y,
                 "area_cm2": area_cm2,
@@ -1747,7 +2056,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         cfg_efetivo,
         _construir_zip_iv,
         assinatura=assinatura_zip,
-        nome_arquivo=f"Pacote_IxV_{nome_seguro_arquivo(legenda_iv)}.zip",
+        nome_arquivo=f"Pacote_IxV_{nome_seguro_arquivo(rotulo_principal_iv)}.zip",
         label_gerar="📦 Gerar Pacote Consolidado I×V (.ZIP)",
         label_baixar="📥 Baixar Pacote I×V (.ZIP)",
     )

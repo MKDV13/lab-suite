@@ -1089,15 +1089,36 @@ def plotar_iv_linear(
 
         if mostrar_individuais and serie.get("individuais") is not None:
             mat = np.asarray(serie["individuais"], dtype=float)
+            ind_cores = serie.get("individuais_cores")
+            ind_rotulos = serie.get("individuais_rotulos")
+            tem_cores_ind = (
+                isinstance(ind_cores, Sequence)
+                and not isinstance(ind_cores, (str, bytes))
+            )
+            tem_rotulos_ind = (
+                isinstance(ind_rotulos, Sequence)
+                and not isinstance(ind_rotulos, (str, bytes))
+            )
             for j, arr_i in enumerate(mat):
                 y_ind, _ = converter_eixo_y(arr_i, unidade_corrente=unid_i, area_cm2=area_cm2)
+                cor_ind = (
+                    str(ind_cores[j] or cor)
+                    if tem_cores_ind and j < len(ind_cores)
+                    else cor
+                )
+                if tem_rotulos_ind and j < len(ind_rotulos):
+                    lbl_ind = str(ind_rotulos[j] or "").strip()
+                    alpha_ind = 0.45
+                else:
+                    lbl_ind = f"Individuais ({rotulo})" if j == 0 else ""
+                    alpha_ind = 0.22
                 ax.plot(
                     x_plot,
                     y_ind,
-                    color=cor,
-                    alpha=0.22,
+                    color=cor_ind,
+                    alpha=alpha_ind,
                     linewidth=max(0.8, lw * 0.6),
-                    label=f"Individuais ({rotulo})" if j == 0 else "",
+                    label=lbl_ind,
                     zorder=1,
                 )
 
@@ -1256,6 +1277,8 @@ def plotar_iv_histerese(
     unid_i: str = "µA",
     area_cm2: Optional[float] = None,
     anotacoes: Sequence[str] = (),
+    cor_ida: Optional[str] = None,
+    cor_volta: Optional[str] = None,
 ) -> Figure:
     """Plota o laço de histerese Ida vs. Volta com sombreado da abertura entre ramos."""
     if i_ida is None and i_volta is None:
@@ -1271,8 +1294,8 @@ def plotar_iv_histerese(
     ax.axhline(0, color="black", linewidth=0.85, zorder=1)
     ax.axvline(0, color="black", linewidth=0.85, zorder=1)
 
-    cor_ida = cor_da_paleta(0, cfg_plot)
-    cor_volta = cor_da_paleta(1, cfg_plot)
+    cor_ida_ef = str(cor_ida) if cor_ida else cor_da_paleta(0, cfg_plot)
+    cor_volta_ef = str(cor_volta) if cor_volta else cor_da_paleta(1, cfg_plot)
 
     y_ida = None
     y_volta = None
@@ -1283,7 +1306,7 @@ def plotar_iv_histerese(
             y_ida,
             linestyle="-",
             marker="o",
-            color=cor_ida,
+            color=cor_ida_ef,
             linewidth=lw,
             markersize=max(3.2, ms * 0.85),
             label=f"{rotulo_base} — Ida (ΔV > 0)",
@@ -1296,7 +1319,7 @@ def plotar_iv_histerese(
             y_volta,
             linestyle="--",
             marker="s",
-            color=cor_volta,
+            color=cor_volta_ef,
             linewidth=lw,
             markersize=max(3.2, ms * 0.85),
             label=f"{rotulo_base} — Volta (ΔV < 0)",

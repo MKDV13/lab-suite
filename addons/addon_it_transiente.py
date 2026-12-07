@@ -15,7 +15,8 @@ Módulo 2: Resposta Dinâmica de Sensoriamento (I × t — Ciclos de Gás, Umida
 from __future__ import annotations
 
 import hashlib
-from typing import Any, Dict, List, Optional, Tuple
+import re
+from typing import Any, Dict, List, Mapping, MutableMapping, Optional, Sequence, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -52,10 +53,12 @@ from core.ui import (
     cabecalho_secao,
     legenda_origin,
     ler_arquivos,
+    limpar_estado_controle_series,
     msg_aviso,
     msg_sem_dados,
     nova_figura_origin,
     painel_entrada,
+    render_controle_series,
     sessao_resultados,
 )
 
@@ -64,6 +67,11 @@ ICON = "⏱️"
 ORDER = 20
 
 _ORIGEM_REGISTRO = "addon_it_transiente"
+_KEY_SERIES_IT = "ittrans"
+_SERIE_IT_BRUTO = "Sinal Bruto (Com Drift)"
+_SERIE_IT_DERIVA = "Deriva de Base Estimada"
+_SERIE_IT_T90 = "Ponto t90"
+_SERIE_IT_TREC90 = "Ponto t_rec90"
 _UNIDADES_IT = {
     "sensibilidade": "%",
     "t90": "s",
@@ -781,6 +789,55 @@ def get_batch_spec() -> Any:
     )
 
 
+def _nome_canonico_arquivo_it(nome_arquivo: str) -> str:
+    """Remove extensão padrão preservando o nome original do arquivo para uso canônico."""
+    orig = str(nome_arquivo or "").strip()
+    if not orig:
+        return "Curva I×t"
+    base = re.sub(r"\.(dat|csv|txt|tsv|xlsx|xls)$", "", orig, flags=re.IGNORECASE).strip()
+    return base or orig
+
+
+def listar_series_ativas_it(
+    nome_canonico: str,
+    *,
+    exibir_drift_ref: bool = False,
+    marcar_pontos_cinetica: bool = False,
+) -> List[str]:
+    """Lista ordenada canônica das séries exibidas nos gráficos I×t."""
+    nome_base = str(nome_canonico or "").strip() or "Curva I×t"
+    series: List[str] = [nome_base]
+    if exibir_drift_ref:
+        series.extend([_SERIE_IT_BRUTO, _SERIE_IT_DERIVA])
+    if marcar_pontos_cinetica:
+        series.extend([_SERIE_IT_T90, _SERIE_IT_TREC90])
+    return series
+
+
+def _podar_estado_it(
+    estado: Any,
+    *,
+    limpar_series: bool = False,
+    store: Optional[MutableMapping[str, Any]] = None,
+) -> int:
+    """Remove chaves legadas de legenda/cor I×t e limpa controle de séries quando vazio."""
+    del estado
+    st_state = st.session_state if store is None else store
+    removidas = 0
+    for chave_leg in ("it_leg", "it_cor_c"):
+        if chave_leg in st_state:
+            del st_state[chave_leg]
+            removidas += 1
+
+    if limpar_series:
+        removidas += limpar_estado_controle_series(_KEY_SERIES_IT, estado=st_state)
+        for chave_limpar in ("it_slider_corte", "it_cov_sel_todos", "it_cov_sel_sem_1o"):
+            if chave_limpar in st_state:
+                del st_state[chave_limpar]
+                removidas += 1
+    return removidas
+
+
 def _render_bloco_covs(
     *,
     sufixo_key: str,
@@ -852,31 +909,64 @@ def _montar_fig_bloco_it(
     rotulo_purga: str,
     marcar_pontos_cinetica: bool,
     cfg_plot: dict,
+    nome_canonico_it: Optional[str] = None,
+    series_cfg: Optional[Sequence[Mapping[str, str]]] = None,
 ) -> Figure:
     fig_it, ax_it = nova_figura_origin(cfg_plot, lbl_x_it, lbl_y_it, labelpad=7)
 
     y_todos_lim = [y_it_b]
+    y_orig_plot: Optional[np.ndarray] = None
+    y_base_plot: Optional[np.ndarray] = None
     if curva_base_b is not None and mostrar_base_no_grafico:
         y_orig_plot, _ = converter_si_fn(i_amp_orig_b)
         y_base_plot, _ = converter_si_fn(curva_base_b)
-        ax_it.plot(t_plot_b, y_orig_plot, color="#888888", alpha=0.55, lw=1.0, label="Sinal Bruto (Com Drift)", zorder=2)
-        ax_it.plot(t_plot_b, y_base_plot, "--", color="#C0392B", lw=1.2, label="Deriva de Base Estimada", zorder=2)
         y_todos_lim.extend([y_orig_plot, y_base_plot])
 
-    lbl_curva_prin = f"{legenda_it} (Drift Corrigido)" if curva_base_b is not None else legenda_it
-    ax_it.plot(t_plot_b, y_it_b, color=cor_curva_it, linewidth=1.4, label=lbl_curva_prin, zorder=3)
+    if series_cfg:
+        nome_ref = str(nome_canonico_it or "").strip() or legenda_it
+        pts90_filt = [(tx, ty) for (tx, ty) in pontos_t90_plot if t_ini_plot <= tx <= t_max_corte]
+        ptsrec_filt = [(tx, ty) for (tx, ty) in pontos_trec_plot if t_ini_plot <= tx <= t_max_corte]
+        plotou_principal = False
 
-    if marcar_pontos_cinetica:
-        if pontos_t90_plot:
-            pts90_filt = [(tx, ty) for (tx, ty) in pontos_t90_plot if t_ini_plot <= tx <= t_max_corte]
-            if pts90_filt:
+        for pos_s, s_cfg in enumerate(series_cfg):
+            orig_s = str(s_cfg.get("nome_original") or "")
+            rot_s = str(s_cfg.get("rotulo") or orig_s)
+            cor_s = str(s_cfg.get("cor") or cor_curva_it)
+            if orig_s == nome_ref:
+                ax_it.plot(t_plot_b, y_it_b, color=cor_s, linewidth=1.4, label=rot_s, zorder=3 + pos_s)
+                plotou_principal = True
+            elif orig_s == _SERIE_IT_BRUTO and y_orig_plot is not None:
+                ax_it.plot(t_plot_b, y_orig_plot, color=cor_s, alpha=0.55, lw=1.0, label=rot_s, zorder=2 + pos_s)
+            elif orig_s == _SERIE_IT_DERIVA and y_base_plot is not None:
+                ax_it.plot(t_plot_b, y_base_plot, "--", color=cor_s, lw=1.2, label=rot_s, zorder=2 + pos_s)
+            elif orig_s == _SERIE_IT_T90 and marcar_pontos_cinetica and pts90_filt:
                 tx90, ty90 = zip(*pts90_filt)
-                ax_it.plot(tx90, ty90, "o", color="#D35400", markersize=5.5, label="Ponto t$_{90}$", zorder=5)
-        if pontos_trec_plot:
-            ptsrec_filt = [(tx, ty) for (tx, ty) in pontos_trec_plot if t_ini_plot <= tx <= t_max_corte]
-            if ptsrec_filt:
+                ax_it.plot(tx90, ty90, "o", color=cor_s, markersize=5.5, label=rot_s, zorder=4 + pos_s)
+            elif orig_s == _SERIE_IT_TREC90 and marcar_pontos_cinetica and ptsrec_filt:
                 txr, tyr = zip(*ptsrec_filt)
-                ax_it.plot(txr, tyr, "s", color="#1E8449", markersize=5.2, label="Ponto t$_{rec90}$", zorder=5)
+                ax_it.plot(txr, tyr, "s", color=cor_s, markersize=5.2, label=rot_s, zorder=4 + pos_s)
+
+        if not plotou_principal:
+            ax_it.plot(t_plot_b, y_it_b, color=cor_curva_it, linewidth=1.4, label=legenda_it, zorder=3)
+    else:
+        if y_orig_plot is not None and y_base_plot is not None:
+            ax_it.plot(t_plot_b, y_orig_plot, color="#888888", alpha=0.55, lw=1.0, label=_SERIE_IT_BRUTO, zorder=2)
+            ax_it.plot(t_plot_b, y_base_plot, "--", color="#C0392B", lw=1.2, label=_SERIE_IT_DERIVA, zorder=2)
+
+        lbl_curva_prin = f"{legenda_it} (Drift Corrigido)" if curva_base_b is not None else legenda_it
+        ax_it.plot(t_plot_b, y_it_b, color=cor_curva_it, linewidth=1.4, label=lbl_curva_prin, zorder=3)
+
+        if marcar_pontos_cinetica:
+            if pontos_t90_plot:
+                pts90_filt = [(tx, ty) for (tx, ty) in pontos_t90_plot if t_ini_plot <= tx <= t_max_corte]
+                if pts90_filt:
+                    tx90, ty90 = zip(*pts90_filt)
+                    ax_it.plot(tx90, ty90, "o", color="#D35400", markersize=5.5, label="Ponto t$_{90}$", zorder=5)
+            if pontos_trec_plot:
+                ptsrec_filt = [(tx, ty) for (tx, ty) in pontos_trec_plot if t_ini_plot <= tx <= t_max_corte]
+                if ptsrec_filt:
+                    txr, tyr = zip(*ptsrec_filt)
+                    ax_it.plot(txr, tyr, "s", color="#1E8449", markersize=5.2, label="Ponto t$_{rec90}$", zorder=5)
 
     y_concat = np.concatenate(y_todos_lim)
     y_span_it = max(1e-12, float(np.max(y_concat) - np.min(y_concat)))
@@ -946,6 +1036,9 @@ def _render_bloco_grafico(
     marcar_pontos_cinetica: bool,
     usar_virgula: bool,
     cfg_plot: dict,
+    nome_canonico_it: Optional[str] = None,
+    nome_arquivo_it: str = "",
+    series_cfg: Optional[Sequence[Mapping[str, str]]] = None,
 ) -> Dict[str, Any]:
     """Renderiza um gráfico Origin + tabela/métricas/CoVs/exportação para um recorte de ciclos."""
     st.markdown(f"### {subtitulo}")
@@ -985,11 +1078,15 @@ def _render_bloco_grafico(
             rotulo_purga=rotulo_purga,
             marcar_pontos_cinetica=marcar_pontos_cinetica,
             cfg_plot=cfg_plot,
+            nome_canonico_it=nome_canonico_it,
+            series_cfg=series_cfg,
         )
 
     fig_it = _gerar_fig_bloco()
     df_serie_export = pd.DataFrame(
         {
+            "Amostra": legenda_it,
+            "Arquivo": nome_arquivo_it,
             f"Tempo ({sigla_t_plot})": t_plot_b,
             "Corrente_Original (uA)": i_amp_orig_b * 1e6,
             "Corrente_Processada (uA)": i_amp_si_b * 1e6,
@@ -1017,6 +1114,9 @@ def _render_bloco_grafico(
         if metricas_ciclos:
             st.markdown("#### Cinética por Ciclo (`t90` & `t_rec90`)")
             df_mc = pd.DataFrame(metricas_ciclos)
+            df_mc.insert(0, "Amostra", legenda_it)
+            if nome_arquivo_it:
+                df_mc.insert(1, "Arquivo", nome_arquivo_it)
             st.dataframe(df_mc, use_container_width=True, hide_index=True)
 
             mc1, mc2 = st.columns(2)
@@ -1068,6 +1168,7 @@ def _render_bloco_estabilidade_it(
     t_sec_raw: np.ndarray,
     i_si_raw: np.ndarray,
     v_raw: Optional[np.ndarray],
+    cor_curva_it: Optional[str] = None,
     usar_virgula: bool,
 ) -> Optional[Dict[str, Any]]:
     st.markdown("#### Estabilidade no Patamar Ativo ($I(t)/I(t_0)$ & Variação Acumulada)")
@@ -1120,6 +1221,8 @@ def _render_bloco_estabilidade_it(
             xlabel=lbl_x_it,
             fator_tempo_para_plot=fator_plot_para_seg,
             exibir_bruto_zero_v=True,
+            cor_patamar=cor_curva_it,
+            rotulo_patamar=f"{legenda_it} — I(t)/I(t₀)",
         )
 
     fig_est = _gerar_fig_estab()
@@ -1175,6 +1278,7 @@ def _render_bloco_dinamica_it(
     t_sec_raw: np.ndarray,
     i_si_raw: np.ndarray,
     mask_patamar: Optional[np.ndarray],
+    cor_curva_it: Optional[str] = None,
     usar_virgula: bool,
 ) -> Optional[Dict[str, Any]]:
     st.markdown("#### Dinâmica Temporal ($dI/dt$, Taxa de Deriva e Picos/Vales Locais)")
@@ -1221,6 +1325,8 @@ def _render_bloco_dinamica_it(
             xlabel=lbl_x_it,
             unidade_corrente=unid_din,
             mostrar_extremos=True,
+            cor_corrente=cor_curva_it,
+            rotulo_corrente=f"{legenda_it} — I(t)",
         )
 
     fig_din = _gerar_fig_din()
@@ -1284,10 +1390,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     if not entrada.vazia:
         lidos = ler_arquivos(entrada, extrair_keithley_it, contexto_erro="arquivo I×t")
         if not lidos:
+            _podar_estado_it(estado, limpar_series=True)
             return
         df_it, meta_it, info_escala = lidos[0].resultado
         nome_arquivo_it = lidos[0].nome
         v_raw_bruto, col_v_nome = extrair_coluna_tensao_it(meta_it, df_it, info_escala)
+    else:
+        _podar_estado_it(estado, limpar_series=True)
 
     with st.expander("🎛️ Escala Bruta, Drift de Linha de Base, Ciclos, Unidades e Estilo Visual", expanded=True):
         if info_escala is not None:
@@ -1299,13 +1408,12 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 f"(confirme explicitamente no seletor abaixo){info_v_txt}."
             )
 
-        t1, t2, t3, t4 = st.columns(4)
+        t1, t3, t4 = st.columns([1.4, 1.0, 1.0])
         titulo_it = t1.text_input(
             "Título Superior do Gráfico",
             value="S1 - P3HT (Drop-casting) – Exposição à Umidade",
             key="it_titulo",
         )
-        legenda_it = t2.text_input("Legenda da Curva", value="P3HT", key="it_leg")
         unid_i_bruta = t3.selectbox(
             "Unidade de Corrente Bruta no Arquivo",
             options=[
@@ -1380,14 +1488,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             key="it_crit_trec",
         )
 
-        t9, t10, t11, t12 = st.columns(4)
+        t9, t10, t12 = st.columns([1.0, 1.2, 0.9])
         zerar_t0 = t9.checkbox("Zerar tempo inicial (t₀ = 0)", value=True, key="it_z_t0")
         marcar_pontos_cinetica = t10.checkbox(
             "Destacar pontos t90 e t_rec90 no gráfico",
             value=False,
             key="it_mk_t90",
         )
-        cor_curva_it = t11.color_picker("Cor da Curva I×t", value="#000000", key="it_cor_c")
         cor_faixa_it = t12.color_picker("Cor das Faixas de Gás", value="#8CA2FF", key="it_cor_f")
 
         st.markdown("**Configuração das Janelas de Exposição ao Analito (Faixas Verticais):**")
@@ -1435,8 +1542,11 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     usar_virgula = bool(cfg_efetivo.get("usar_virgula", True))
 
     if df_it is None:
+        _podar_estado_it(estado, limpar_series=True)
         msg_sem_dados("Carregue um arquivo I × t da Keithley para iniciar a análise.")
         return
+
+    _podar_estado_it(estado, limpar_series=False)
 
     # 1. Conversão explícita de tempo para segundos mantendo uma cópia bruta intacta
     fator_t_in_sec = {"Segundos (s)": 1.0, "Minutos (min)": 60.0, "Horas (h)": 3600.0}[unid_tempo_entrada]
@@ -1482,14 +1592,32 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     t_min_abs = float(np.min(t_plot_full))
     t_max_abs = float(np.max(t_plot_full))
+    t_max_lim = min(t_max_abs, limite_padrao_x) if t_max_abs > limite_padrao_x else t_max_abs
     t_max_padrao = min(t_max_abs, limite_padrao_x) if t_max_abs > t_min_abs else t_max_abs
 
+    if "it_slider_corte" in st.session_state:
+        prev_t = st.session_state["it_slider_corte"]
+        if isinstance(prev_t, (tuple, list)) and len(prev_t) == 2:
+            try:
+                p0, p1 = float(prev_t[0]), float(prev_t[1])
+                c0 = float(min(max(p0, t_min_abs), t_max_lim))
+                c1 = float(min(max(p1, t_min_abs), t_max_lim))
+                st.session_state["it_slider_corte"] = (c0, c1) if c1 > c0 else (t_min_abs, t_max_padrao)
+            except (TypeError, ValueError):
+                st.session_state["it_slider_corte"] = (t_min_abs, t_max_padrao)
+        else:
+            st.session_state["it_slider_corte"] = (t_min_abs, t_max_padrao)
+
+    kwargs_sl_t: Dict[str, Any] = {
+        "min_value": t_min_abs,
+        "max_value": t_max_lim,
+        "key": "it_slider_corte",
+    }
+    if "it_slider_corte" not in st.session_state:
+        kwargs_sl_t["value"] = (t_min_abs, t_max_padrao)
     t_min_corte, t_max_corte = st.slider(
         f"Recortar janela temporal analisada ({lbl_x_it} — padrão até 17 min)",
-        min_value=t_min_abs,
-        max_value=min(t_max_abs, limite_padrao_x) if t_max_abs > limite_padrao_x else t_max_abs,
-        value=(t_min_abs, t_max_padrao),
-        key="it_slider_corte",
+        **kwargs_sl_t,
     )
     mask_t = (t_plot_full >= t_min_corte) & (t_plot_full <= t_max_corte)
     t_plot = t_plot_full[mask_t]
@@ -1524,6 +1652,22 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         i_amp_si = i_amp_orig - (curva_base_si - curva_base_si[0])
     else:
         i_amp_si = i_amp_orig.copy()
+
+    nome_canonico_it = _nome_canonico_arquivo_it(nome_arquivo_it)
+    nomes_series_it = listar_series_ativas_it(
+        nome_canonico_it,
+        exibir_drift_ref=bool(curva_base_si is not None and mostrar_base_no_grafico),
+        marcar_pontos_cinetica=bool(marcar_pontos_cinetica),
+    )
+    cfg_series_it = render_controle_series(
+        nomes_series_it,
+        cfg_efetivo,
+        _KEY_SERIES_IT,
+        titulo="🎨 Ordem, Legendas e Cores das Séries I×t",
+    )
+    item_prin_it = next((s for s in cfg_series_it if s["nome_original"] == nome_canonico_it), None)
+    rotulo_curva_it = item_prin_it["rotulo"] if item_prin_it else nome_canonico_it
+    cor_curva_it = item_prin_it["cor"] if item_prin_it else cor_da_paleta(0, cfg_efetivo)
 
     if janelas_validas and np.any(t_plot <= janelas_validas[0][0]):
         pts_pre0 = i_amp_si[t_plot <= janelas_validas[0][0]]
@@ -1589,11 +1733,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             payload_registro[chave_cov] = float(val_cov) if np.isfinite(val_cov) else float("nan")
 
         coletor.adicionar(
-            legenda_it,
+            nome_canonico_it,
             payload_registro,
             unidades=_UNIDADES_IT,
             meta={
                 "arquivo": nome_arquivo_it,
+                "rotulo_legenda": rotulo_curva_it,
+                "cor_serie": cor_curva_it,
                 "unidade_corrente_bruta": unid_i_bruta.split(" ")[0],
                 "correcao_drift": modo_drift,
                 "criterio_trec": criterio_trec,
@@ -1609,7 +1755,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         subtitulo="1. Todos os Ciclos (0 – 17 min)",
         sufixo_key="todos",
         titulo_base=titulo_it,
-        legenda_it=legenda_it,
+        legenda_it=rotulo_curva_it,
         lbl_x_it=lbl_x_it,
         lbl_y_it=lbl_y_it,
         sigla_t_plot=sigla_t_plot,
@@ -1633,6 +1779,9 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         marcar_pontos_cinetica=marcar_pontos_cinetica,
         usar_virgula=usar_virgula,
         cfg_plot=cfg_efetivo,
+        nome_canonico_it=nome_canonico_it,
+        nome_arquivo_it=nome_arquivo_it,
+        series_cfg=cfg_series_it,
     )
 
     st.divider()
@@ -1647,7 +1796,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         subtitulo="2. Sem o 1º Ciclo (0 – 17 min)",
         sufixo_key="sem_1o",
         titulo_base=f"{titulo_it} (Sem 1º ciclo)".strip(),
-        legenda_it=legenda_it,
+        legenda_it=rotulo_curva_it,
         lbl_x_it=lbl_x_it,
         lbl_y_it=lbl_y_it,
         sigla_t_plot=sigla_t_plot,
@@ -1672,6 +1821,9 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         marcar_pontos_cinetica=marcar_pontos_cinetica,
         usar_virgula=usar_virgula,
         cfg_plot=cfg_efetivo,
+        nome_canonico_it=nome_canonico_it,
+        nome_arquivo_it=nome_arquivo_it,
+        series_cfg=cfg_series_it,
     )
 
     # 7. Análises opcionais (opt-in): V(t), Estabilidade no Patamar (I/I₀) e Dinâmica Temporal (dI/dt)
@@ -1718,11 +1870,18 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 st.info("ℹ️ Este arquivo não possui uma coluna numérica de Tensão (`V`/`Source`).")
             else:
                 def _gerar_fig_vt() -> Figure:
-                    return plotar_tensao_it(t_plot_opt, v_opt, cfg_efetivo, xlabel=lbl_x_it)
+                    return plotar_tensao_it(
+                        t_plot_opt,
+                        v_opt,
+                        cfg_efetivo,
+                        xlabel=lbl_x_it,
+                        cor=cor_curva_it,
+                        rotulo=f"{rotulo_curva_it} — V(t)",
+                    )
 
                 fig_vt = _gerar_fig_vt()
                 st.pyplot(fig_vt)
-                botao_download_figura(fig_vt, f"Tensao_V_t_{legenda_it}", cfg_efetivo, estado.key("vt_fig"))
+                botao_download_figura(fig_vt, f"Tensao_V_t_{rotulo_curva_it}", cfg_efetivo, estado.key("vt_fig"))
                 plt.close(fig_vt)
                 res_vt_opt = {
                     "construtor_fig": _gerar_fig_vt,
@@ -1733,13 +1892,14 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             res_est_opt = _render_bloco_estabilidade_it(
                 estado=estado,
                 cfg_efetivo=cfg_efetivo,
-                legenda_it=legenda_it,
+                legenda_it=rotulo_curva_it,
                 lbl_x_it=lbl_x_it,
                 sigla_t_plot=sigla_t_plot,
                 fator_plot_para_seg=fator_plot_para_seg,
                 t_sec_raw=t_sec_opt,
                 i_si_raw=i_si_opt,
                 v_raw=v_opt,
+                cor_curva_it=cor_curva_it,
                 usar_virgula=usar_virgula,
             )
 
@@ -1752,13 +1912,14 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             res_din_opt = _render_bloco_dinamica_it(
                 estado=estado,
                 cfg_efetivo=cfg_efetivo,
-                legenda_it=legenda_it,
+                legenda_it=rotulo_curva_it,
                 lbl_x_it=lbl_x_it,
                 sigla_t_plot=sigla_t_plot,
                 fator_plot_para_seg=fator_plot_para_seg,
                 t_sec_raw=t_sec_opt,
                 i_si_raw=i_si_opt,
                 mask_patamar=mask_pat_din,
+                cor_curva_it=cor_curva_it,
                 usar_virgula=usar_virgula,
             )
 
@@ -1766,9 +1927,17 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     st.divider()
     assinatura_zip_it = hashlib.sha1(
         "|".join(
-            [
+            [f"{s['nome_original']}|{s['rotulo']}|{s['cor']}" for s in cfg_series_it]
+            + [
                 nome_arquivo_it,
-                legenda_it,
+                nome_canonico_it,
+                rotulo_curva_it,
+                cor_curva_it,
+                cor_faixa_it,
+                titulo_it,
+                rotulo_purga,
+                str(marcar_pontos_cinetica),
+                str(mostrar_base_no_grafico),
                 unid_i_bruta,
                 modo_y_it,
                 modo_drift,
@@ -1797,8 +1966,8 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             tabelas_zip["tabelas/metricas_sem_1o_ciclo.csv"] = res_bloco_sem_1o["df_ciclos"]
 
         figuras_zip: Dict[str, Figure] = {
-            f"figuras/ixt_{nome_seguro_arquivo(legenda_it)}_todos": res_bloco_todos["construtor_fig"](),
-            f"figuras/ixt_{nome_seguro_arquivo(legenda_it)}_sem_1o": res_bloco_sem_1o["construtor_fig"](),
+            f"figuras/ixt_{nome_seguro_arquivo(rotulo_curva_it)}_todos": res_bloco_todos["construtor_fig"](),
+            f"figuras/ixt_{nome_seguro_arquivo(rotulo_curva_it)}_sem_1o": res_bloco_sem_1o["construtor_fig"](),
         }
         if res_vt_opt is not None:
             tabelas_zip["dados/perfil_tensao_vt.csv"] = res_vt_opt["df_csv"]
@@ -1817,7 +1986,9 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             metadados={
                 "modulo": TITLE,
                 "arquivo": nome_arquivo_it,
-                "amostra": legenda_it,
+                "nome_canonico": nome_canonico_it,
+                "amostra": rotulo_curva_it,
+                "series_config": cfg_series_it,
                 "unidade_tempo": sigla_t_plot,
                 "correcao_drift": modo_drift,
             },
@@ -1829,7 +2000,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         cfg_efetivo,
         _construir_zip_it,
         assinatura=assinatura_zip_it,
-        nome_arquivo=f"Pacote_Ixt_{nome_seguro_arquivo(legenda_it)}.zip",
+        nome_arquivo=f"Pacote_Ixt_{nome_seguro_arquivo(rotulo_curva_it)}.zip",
         label_gerar="📦 Gerar Pacote Consolidado I×t (.ZIP)",
         label_baixar="📥 Baixar Pacote I×t (.ZIP)",
     )

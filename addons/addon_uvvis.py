@@ -14,7 +14,7 @@ from __future__ import annotations
 import hashlib
 import io
 import re
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, MutableMapping, Optional, Sequence, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -50,10 +50,12 @@ from core.ui import (
     cabecalho_secao,
     legenda_origin,
     ler_arquivos,
+    limpar_estado_controle_series,
     msg_aviso,
     msg_sem_dados,
     nova_figura_origin,
     painel_entrada,
+    render_controle_series,
     sessao_resultados,
 )
 from core.uvvis_core import (
@@ -71,8 +73,9 @@ ORDER = 50
 
 HC_EV_NM = 1239.841984  # Constante h·c em eV·nm
 
-# Registro central de resultados (core/resultados.py): a amostra é a legenda do espectro (nome editável na tela).
+# Registro central de resultados (core/resultados.py): a amostra usa o nome canônico imutável.
 _ORIGEM_REGISTRO = "addon_uvvis"
+_KEY_SERIES_UV = "uvvis"
 _UNIDADES_UVVIS = {"lambda_max": "nm", "E_max": "eV", "W_Spano": "meV", "Eg": "eV", "lambda_onset": "nm"}
 
 
@@ -1423,6 +1426,44 @@ def get_batch_spec() -> Any:
     )
 
 
+def aplicar_config_series_uv(
+    catalogo_espectros: Sequence[Mapping[str, Any]],
+    nomes_canonicos_cat: Sequence[str],
+    indices_sel: Sequence[int],
+    cfg_series: Sequence[Mapping[str, str]],
+) -> List[Dict[str, Any]]:
+    """
+    Aplica ordem, rótulos de legenda e cores sobre os espectros selecionados do catálogo
+    sem mutar os nomes canônicos nem os nomes dos arquivos originais (`origem`).
+    """
+    por_nome: Dict[str, Tuple[int, Mapping[str, Any]]] = {}
+    for idx_esp in indices_sel:
+        if 0 <= int(idx_esp) < len(catalogo_espectros) and int(idx_esp) < len(nomes_canonicos_cat):
+            idx_int = int(idx_esp)
+            nome_can = str(nomes_canonicos_cat[idx_int])
+            if nome_can and nome_can not in por_nome:
+                por_nome[nome_can] = (idx_int, catalogo_espectros[idx_int])
+
+    resultado: List[Dict[str, Any]] = []
+    for serie_cfg in cfg_series or ():
+        nome_can = str(serie_cfg.get("nome_original") or "")
+        if nome_can not in por_nome:
+            continue
+        idx_int, esp = por_nome[nome_can]
+        resultado.append(
+            {
+                "idx_catalogo": idx_int,
+                "nome_canonico": nome_can,
+                "nome_original": str(esp.get("nome", nome_can)),
+                "origem": str(esp.get("origem", "")),
+                "label": str(serie_cfg.get("rotulo") or nome_can),
+                "color": str(serie_cfg.get("cor") or "#000000"),
+                "esp": esp,
+            }
+        )
+    return resultado
+
+
 def _normalizar_cor_hex(cor: Any, fallback: str = "#1f77b4") -> str:
     txt = str(cor or "").strip()
     if re.fullmatch(r"#[0-9a-fA-F]{6}", txt):
@@ -1438,6 +1479,52 @@ def _id_espectro_uv(esp: Dict[str, Any], ocorr: int) -> str:
     wl1 = float(df_e["wl"].iloc[-1]) if not df_e.empty else 0.0
     raw = f"{esp.get('origem', '')}|{esp.get('nome', '')}|{len(df_e)}|{wl0:.4f}|{wl1:.4f}|{ocorr}"
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:10]
+
+
+def _podar_estado_uv(
+    estado: Any,
+    *,
+    sig_cat_ativa: Optional[str] = None,
+    sig_bl_ativa: Optional[str] = None,
+    podar_cat: bool = False,
+    podar_bl: bool = False,
+    limpar_series: bool = False,
+    store: Optional[MutableMapping[str, Any]] = None,
+) -> int:
+    """Remove chaves órfãs de seleção/editor/legado UV-Vis e limpa o controle de séries quando vazio."""
+    st_state = st.session_state if store is None else store
+    removidas = 0
+
+    chave_sel_atual = estado.key("sel_specs", sig_cat_ativa) if sig_cat_ativa else None
+    chave_bl_atual = estado.key("bl_editor", sig_bl_ativa) if sig_bl_ativa else None
+    pref_sel = estado.key("sel_specs") + "_"
+    pref_bl = estado.key("bl_editor") + "_"
+    pref_lbl = estado.key("lbl") + "_"
+    pref_cor = estado.key("cor") + "_"
+    chave_tauc_leg = estado.key("tauc_sample_lbl")
+    chave_tauc_can = estado.key("tauc_sample_can")
+
+    for k in list(st_state.keys()):
+        if not isinstance(k, str):
+            continue
+        if (podar_cat or limpar_series) and k.startswith(pref_sel):
+            if limpar_series or chave_sel_atual is None or k != chave_sel_atual:
+                del st_state[k]
+                removidas += 1
+        elif (podar_bl or limpar_series) and k.startswith(pref_bl):
+            if limpar_series or chave_bl_atual is None or k != chave_bl_atual:
+                del st_state[k]
+                removidas += 1
+        elif k.startswith(pref_lbl) or k.startswith(pref_cor) or k == chave_tauc_leg:
+            del st_state[k]
+            removidas += 1
+
+    if limpar_series:
+        removidas += limpar_estado_controle_series(_KEY_SERIES_UV, estado=st_state)
+        if chave_tauc_can in st_state:
+            del st_state[chave_tauc_can]
+            removidas += 1
+    return removidas
 
 
 def _slider_intervalo_seguro(
@@ -1709,7 +1796,11 @@ def _render_aba_beer_lambert_uv(
     )
     forcar_orig = bc4.checkbox("Forçar reta pela origem", value=False, key=estado.key("bl_orig"))
 
-    unidades_inf = [inferir_valor_serie_uvvis(sp["label"])[1] for sp in espectros_proc]
+    unidades_inf = [
+        inferir_valor_serie_uvvis(sp["label"])[1]
+        or inferir_valor_serie_uvvis(sp.get("nome_canonico") or sp.get("nome_original") or "")[1]
+        for sp in espectros_proc
+    ]
     unid_sug = next((u for u in unidades_inf if u), "u.a.")
     unid_conc = st.text_input(
         "Unidade do eixo X da série (ex.: µM, mg/mL, µL)",
@@ -1720,6 +1811,10 @@ def _render_aba_beer_lambert_uv(
     linhas_iniciais = []
     for sp in espectros_proc:
         val_inf, _ = inferir_valor_serie_uvvis(sp["label"])
+        if val_inf is None:
+            val_inf, _ = inferir_valor_serie_uvvis(
+                sp.get("nome_canonico") or sp.get("nome_original") or ""
+            )
         wl_sp = np.asarray(sp["wl"], dtype=float)
         ab_sp = np.asarray(sp["abs_real"], dtype=float)
         if modo_wl_bl.startswith("Pico máximo"):
@@ -1739,10 +1834,11 @@ def _render_aba_beer_lambert_uv(
 
     sig_bl = hashlib.sha1(
         "|".join(
-            [sp["label"] for sp in espectros_proc]
+            [f"{sp.get('nome_canonico', sp['label'])}:{sp['label']}" for sp in espectros_proc]
             + [modo_wl_bl, f"{wl_ref_bl:.3f}", f"{wl_min:.2f}", f"{wl_max:.2f}"]
         ).encode("utf-8")
     ).hexdigest()[:10]
+    _podar_estado_uv(estado, sig_bl_ativa=sig_bl, podar_bl=True)
 
     df_bl_edit = st.data_editor(
         pd.DataFrame(linhas_iniciais),
@@ -1852,6 +1948,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     )
 
     if entrada.vazia:
+        _podar_estado_uv(estado, limpar_series=True)
         msg_sem_dados("Carregue um ou mais espectros UV-Vis para iniciar a análise.")
         return
 
@@ -1861,7 +1958,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         catalogo_espectros.extend(lista_esp)
 
     if not catalogo_espectros:
+        _podar_estado_uv(estado, limpar_series=True)
         return
+
+    nomes_canonicos_cat = desambiguar_rotulos_uvvis(
+        [str(e["nome"]) for e in catalogo_espectros],
+        [str(e["origem"]) for e in catalogo_espectros],
+    )
 
     vistos_cat: Dict[Tuple[str, str], int] = {}
     ids_catalogo: List[str] = []
@@ -1976,55 +2079,36 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
 
         cfg_efetivo = seletor_preset_ui(cfg_plot, estado, mostrar_paleta=True)
-        pal_id = str(cfg_efetivo.get("palette_id", "default"))
 
-        cfg_curvas_uv: Dict[int, Dict[str, str]] = {}
-        if indices_sel:
-            st.markdown("**Rótulos na Legenda e Cores Individuais:**")
-            cols_pers = st.columns(min(len(indices_sel), 4))
-            rotulos_brutos: List[str] = []
-            origens_sel: List[str] = []
-            cores_sel: List[str] = []
-            for pos_i, idx_esp in enumerate(indices_sel):
-                col_c = cols_pers[pos_i % len(cols_pers)]
-                esp_item = catalogo_espectros[idx_esp]
-                uid = ids_catalogo[idx_esp]
-                cor_padrao = _normalizar_cor_hex(cor_da_paleta(pos_i, cfg_efetivo))
-                with col_c:
-                    lbl_edit = st.text_input(
-                        f"Legenda #{pos_i + 1}",
-                        value=esp_item["nome"],
-                        key=estado.key("lbl", uid),
-                    )
-                    cor_edit = st.color_picker(
-                        f"Cor #{pos_i + 1}",
-                        value=cor_padrao,
-                        key=estado.key("cor", uid, pal_id),
-                    )
-                rotulos_brutos.append(lbl_edit.strip() or esp_item["nome"])
-                origens_sel.append(str(esp_item["origem"]))
-                cores_sel.append(_normalizar_cor_hex(cor_edit, fallback=cor_padrao))
-
-            rotulos_unicos = desambiguar_rotulos_uvvis(rotulos_brutos, origens_sel)
-            for pos_i, idx_esp in enumerate(indices_sel):
-                cfg_curvas_uv[idx_esp] = {
-                    "label": rotulos_unicos[pos_i],
-                    "color": cores_sel[pos_i],
-                }
-
+    _podar_estado_uv(estado, sig_cat_ativa=sig_cat, podar_cat=True, limpar_series=False)
     usar_virgula = bool(cfg_efetivo.get("usar_virgula", True))
 
     if not indices_sel:
+        _podar_estado_uv(estado, sig_cat_ativa=sig_cat, podar_cat=True, limpar_series=True)
         msg_sem_dados("Selecione ao menos um espectro acima.")
         return
 
-    # Processar espectros selecionados
+    nomes_sel_uv = [nomes_canonicos_cat[i] for i in indices_sel]
+    cfg_series_uv = render_controle_series(
+        nomes_sel_uv,
+        cfg_efetivo,
+        _KEY_SERIES_UV,
+        titulo="🎨 Ordem, Legendas e Cores dos Espectros UV-Vis",
+    )
+    itens_uv_ord = aplicar_config_series_uv(
+        catalogo_espectros,
+        nomes_canonicos_cat,
+        indices_sel,
+        cfg_series_uv,
+    )
+
+    # Processar espectros selecionados na ordem configurada
     espectros_proc: List[Dict[str, Any]] = []
     resumo_uv = []
     ylabel_abs = "Absorbância (u.a.)"
 
-    for idx_esp in indices_sel:
-        esp_raw = catalogo_espectros[idx_esp]
+    for item_uv in itens_uv_ord:
+        esp_raw = item_uv["esp"]
         df_full = esp_raw["df"].copy()
 
         # Subtração opcional de offset de espalhamento na cauda transparente (780-880 nm ou últimos 5% de λ)
@@ -2071,17 +2155,19 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         w_spano_mev = float(met_vib["w_spano"])
         status_spano = str(met_vib["regime"])
 
-        lbl_curva = cfg_curvas_uv[idx_esp]["label"]
-        cor_curva = cfg_curvas_uv[idx_esp]["color"]
+        lbl_curva = item_uv["label"]
+        cor_curva = item_uv["color"]
 
         espectros_proc.append(
             {
+                "nome_canonico": item_uv["nome_canonico"],
+                "nome_original": item_uv["nome_original"],
                 "label": lbl_curva,
                 "color": cor_curva,
                 "wl": x_w,
                 "abs_real": y_abs_real,
                 "abs_plot": y_plot,
-                "origem": esp_raw["origem"],
+                "origem": item_uv["origem"],
                 "metricas_registro": {
                     "lambda_max": l_max,
                     "E_max": e_pico_ev,
@@ -2097,6 +2183,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         resumo_uv.append(
             {
                 "Amostra": lbl_curva,
+                "Arquivo": item_uv["origem"],
                 "λ_máx (nm)": round(l_max, 1),
                 "E_máx (eV)": round(e_pico_ev, 3) if np.isfinite(e_pico_ev) else np.nan,
                 f"A₀₋₀ ({wl_00:.0f} nm)": round(a_00, 4) if np.isfinite(a_00) else np.nan,
@@ -2179,8 +2266,11 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     # ==========================================================================
     # SUB-ABA 2: TAUC PLOT COMPLETO E AJUSTE DE RETA TANGENTE PARA Eg (eV)
     # ==========================================================================
-    rotulos_ativos = [sp["label"] for sp in espectros_proc]
-    idx_amostra_tauc = 0
+    opcoes_tauc_can = [sp["nome_canonico"] for sp in espectros_proc]
+    mapa_tauc_sp = {sp["nome_canonico"]: sp for sp in espectros_proc}
+    contagem_lbl_tauc: Dict[str, int] = {}
+    for sp_t in espectros_proc:
+        contagem_lbl_tauc[sp_t["label"]] = contagem_lbl_tauc.get(sp_t["label"], 0) + 1
     tipo_transicao = "Direta Permitida — (αhν)² [Padrão P3HT/P3DT]"
     modo_ajuste_eg = "Automático (Máxima Inflexão na Borda)"
     modo_base_tauc = "Interseção com eixo Y = 0 (Tauc Clássico)"
@@ -2201,14 +2291,21 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         st.markdown("#### Determinação do Bandgap Óptico ($E_g$) via Extrapolação de Tauc")
 
         tc1, tc2, tc3, tc4 = st.columns(4)
-        lbl_alvo_sel = tc1.selectbox(
+        chave_tauc_can = estado.key("tauc_sample_can")
+        if chave_tauc_can in st.session_state and st.session_state[chave_tauc_can] not in mapa_tauc_sp:
+            st.session_state.pop(chave_tauc_can, None)
+        can_alvo_sel = tc1.selectbox(
             "Amostra Principal (Ajuste da Tangente)",
-            options=rotulos_ativos,
+            options=opcoes_tauc_can,
             index=0,
-            key=estado.key("tauc_sample_lbl"),
+            format_func=lambda k: (
+                f"{mapa_tauc_sp[k]['label']} ({k})"
+                if contagem_lbl_tauc.get(mapa_tauc_sp[k]["label"], 0) > 1 and mapa_tauc_sp[k]["label"] != k
+                else mapa_tauc_sp[k]["label"]
+            ),
+            key=chave_tauc_can,
         )
-        idx_amostra_tauc = rotulos_ativos.index(lbl_alvo_sel)
-        sp_alvo = espectros_proc[idx_amostra_tauc]
+        sp_alvo = mapa_tauc_sp[can_alvo_sel]
 
         tipo_transicao = tc2.selectbox(
             "Natureza da Transição Eletrônica",
@@ -2477,6 +2574,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                     linhas_eg_lote.append(
                         {
                             "Amostra": sp_item["label"],
+                            "Arquivo": sp_item["origem"],
                             "Bandgap Eg (eV)": round(eg_i, 3) if eg_ok else np.nan,
                             "λ_onset (nm)": round(HC_EV_NM / eg_i, 1) if eg_ok else np.nan,
                             "Janela Ajustada (eV)": f"{r_it['ef1']:.2f} – {r_it['ef2']:.2f}",
@@ -2556,11 +2654,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         metricas_uv["lambda_onset"] = HC_EV_NM / eg_i if eg_valido else nan
         metricas_uv["R2_tauc"] = r2_i if np.isfinite(r2_i) else nan
         coletor.adicionar(
-            sp_item["label"],
+            sp_item["nome_canonico"],
             metricas_uv,
             unidades=_UNIDADES_UVVIS,
             meta={
                 "arquivo": sp_item["origem"],
+                "rotulo_legenda": sp_item["label"],
+                "cor_serie": sp_item["color"],
                 "janela_lambda_nm": [float(wl_min), float(wl_max)],
                 "posicao_A00_nm": float(wl_00),
                 "posicao_A01_nm": float(wl_01),
@@ -2581,7 +2681,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     st.divider()
     assinatura_zip = hashlib.sha1(
         "|".join(
-            [f"{sp['label']}={sp['color']}" for sp in espectros_proc]
+            [f"{sp['nome_canonico']}|{sp['label']}|{sp['color']}" for sp in espectros_proc]
             + [
                 str(wl_min),
                 str(wl_max),
@@ -2592,6 +2692,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 str(wl_00),
                 str(wl_01),
                 str(ep_spano_ev),
+                sp_alvo["nome_canonico"],
                 sp_alvo["label"],
                 tipo_transicao,
                 modo_ajuste_eg,
@@ -2623,6 +2724,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 pd.DataFrame(
                     {
                         "Amostra": sp["label"],
+                        "Arquivo": sp["origem"],
                         "Wavelength_nm": sp["wl"],
                         "Absorbancia_Real": sp["abs_real"],
                         "Absorbancia_Plot": sp["abs_plot"],
@@ -2665,6 +2767,9 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             metadados={
                 "modulo": TITLE,
                 "amostras": [sp["label"] for sp in espectros_proc],
+                "nomes_canonicos": [sp["nome_canonico"] for sp in espectros_proc],
+                "arquivos": [sp["origem"] for sp in espectros_proc],
+                "cores_series": {sp["nome_canonico"]: sp["color"] for sp in espectros_proc},
                 "modo_normalizacao": modo_norm_id,
                 "janela_nm": [float(wl_min), float(wl_max)],
                 "derivada_ativa": bool(ativar_derivada),
