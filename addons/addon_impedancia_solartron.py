@@ -395,6 +395,21 @@ def _extrair_metadados_cabecalho_solartron(
     return meta_hdr
 
 
+_COLUNAS_AREA_IMPSOL: Tuple[str, ...] = (
+    "C_esp_F_cm2",
+    "C_imag_esp_F_cm2",
+    "Z_real_Ohm_cm2",
+    "minus_Z_imag_Ohm_cm2",
+    "G_esp_S_cm2",
+    "B_esp_S_cm2",
+)
+_COLUNAS_DIELETRICAS_IMPSOL: Tuple[str, ...] = (
+    "eps_real",
+    "eps_imag",
+    "sigma_ac_S_m",
+)
+
+
 def calcular_grandezas_impedancia(
     df_base: pd.DataFrame,
     geometria: Optional[GeometriaDispositivo] = None,
@@ -408,26 +423,39 @@ def calcular_grandezas_impedancia(
     zr = out["Z_real"].to_numpy(dtype=float)
     zi = out["Z_imag"].to_numpy(dtype=float)
 
-    w = 2.0 * np.pi * f
-    minus_zi = -zi
-    z2 = zr * zr + zi * zi
-    ok_z = np.isfinite(z2) & (z2 > 1e-30)
-    ok_w = np.isfinite(w) & (w > 0.0) & ok_z
+    with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+        w = 2.0 * np.pi * f
+        minus_zi = -zi
+        z2 = zr * zr + zi * zi
+        ok_z = np.isfinite(z2) & (z2 > 1e-30)
+        ok_w = np.isfinite(w) & (w > 0.0) & ok_z
 
-    z_mod = np.sqrt(np.where(ok_z, z2, np.nan))
-    phase_deg = np.rad2deg(np.arctan2(zi, zr))
+        z_mod = np.sqrt(np.where(ok_z, z2, np.nan))
+        phase_deg = np.rad2deg(np.arctan2(zi, zr))
 
-    g_s = np.where(ok_z, zr / np.where(ok_z, z2, 1.0), np.nan)
-    b_s = np.where(ok_z, -zi / np.where(ok_z, z2, 1.0), np.nan)
-    y_mod_s = np.where(ok_z, 1.0 / np.where(ok_z, z_mod, 1.0), np.nan)
+        z2_seg = np.where(ok_z, z2, 1.0)
+        z_mod_seg = np.where(ok_z & np.isfinite(z_mod) & (z_mod > 0.0), z_mod, 1.0)
+        g_raw = np.where(ok_z, zr / z2_seg, np.nan)
+        b_raw = np.where(ok_z, -zi / z2_seg, np.nan)
+        y_raw = np.where(ok_z & np.isfinite(z_mod) & (z_mod > 0.0), 1.0 / z_mod_seg, np.nan)
+        g_s = np.where(np.isfinite(g_raw), g_raw, np.nan)
+        b_s = np.where(np.isfinite(b_raw), b_raw, np.nan)
+        y_mod_s = np.where(np.isfinite(y_raw), y_raw, np.nan)
 
-    denom_wc = np.where(ok_w, w * z2, 1.0)
-    c_real_f = np.where(ok_w, (-zi) / denom_wc, np.nan)
-    c_imag_f = np.where(ok_w, zr / denom_wc, np.nan)
-    c_mod_f = np.hypot(c_real_f, c_imag_f)
+        wz2 = np.where(ok_w, w * z2, np.nan)
+        ok_wc = ok_w & np.isfinite(wz2) & (wz2 > 0.0)
+        denom_wc = np.where(ok_wc, wz2, 1.0)
+        c_real_raw = np.where(ok_wc, (-zi) / denom_wc, np.nan)
+        c_imag_raw = np.where(ok_wc, zr / denom_wc, np.nan)
+        c_real_f = np.where(np.isfinite(c_real_raw), c_real_raw, np.nan)
+        c_imag_f = np.where(np.isfinite(c_imag_raw), c_imag_raw, np.nan)
+        c_mod_raw = np.hypot(c_real_f, c_imag_f)
+        c_mod_f = np.where(np.isfinite(c_mod_raw), c_mod_raw, np.nan)
 
-    ok_tan = np.isfinite(zr) & np.isfinite(minus_zi) & (np.abs(minus_zi) > 1e-30) & (minus_zi > 0.0)
-    tan_delta = np.where(ok_tan, zr / np.where(ok_tan, minus_zi, 1.0), np.nan)
+        piso_tan = np.where(np.isfinite(z_mod), np.maximum(1e-30, 1e-12 * z_mod), 1e-30)
+        ok_tan = np.isfinite(zr) & np.isfinite(minus_zi) & (minus_zi > piso_tan)
+        tan_raw = np.where(ok_tan, zr / np.where(ok_tan, minus_zi, 1.0), np.nan)
+        tan_delta = np.where(np.isfinite(tan_raw), tan_raw, np.nan)
 
     out["minus_Z_imag"] = minus_zi
     out["Z_mod"] = z_mod
@@ -440,22 +468,56 @@ def calcular_grandezas_impedancia(
     out["C_mod_F"] = c_mod_f
     out["tan_delta"] = tan_delta
 
-    if geometria is not None and geometria.tem_area:
-        area_cm2 = float(geometria.area_cm2)
-        out["C_esp_F_cm2"] = c_real_f / area_cm2
-        out["C_imag_esp_F_cm2"] = c_imag_f / area_cm2
-        out["Z_real_Ohm_cm2"] = zr * area_cm2
-        out["minus_Z_imag_Ohm_cm2"] = minus_zi * area_cm2
-        out["G_esp_S_cm2"] = g_s / area_cm2
-        out["B_esp_S_cm2"] = b_s / area_cm2
+    tem_area = bool(geometria is not None and geometria.tem_area)
+    permite_diel = bool(geometria is not None and geometria.permite_dieletrico)
 
-        if geometria.tem_espessura:
-            area_m2 = area_cm2 * 1e-4
-            d_m = float(geometria.espessura_nm) * 1e-9
-            c0_f = EPSILON_0_F_M * area_m2 / d_m
-            out["eps_real"] = c_real_f / c0_f
-            out["eps_imag"] = c_imag_f / c0_f
-            out["sigma_ac_S_m"] = g_s * (d_m / area_m2)
+    if tem_area and geometria is not None:
+        area_cm2 = float(geometria.area_cm2)
+        with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+            c_esp = c_real_f / area_cm2
+            ci_esp = c_imag_f / area_cm2
+            zr_esp = zr * area_cm2
+            zi_esp = minus_zi * area_cm2
+            g_esp = g_s / area_cm2
+            b_esp = b_s / area_cm2
+            out["C_esp_F_cm2"] = np.where(np.isfinite(c_esp), c_esp, np.nan)
+            out["C_imag_esp_F_cm2"] = np.where(np.isfinite(ci_esp), ci_esp, np.nan)
+            out["Z_real_Ohm_cm2"] = np.where(np.isfinite(zr_esp), zr_esp, np.nan)
+            out["minus_Z_imag_Ohm_cm2"] = np.where(np.isfinite(zi_esp), zi_esp, np.nan)
+            out["G_esp_S_cm2"] = np.where(np.isfinite(g_esp), g_esp, np.nan)
+            out["B_esp_S_cm2"] = np.where(np.isfinite(b_esp), b_esp, np.nan)
+
+        if permite_diel:
+            with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+                area_m2 = area_cm2 * 1e-4
+                d_m = float(geometria.espessura_nm) * 1e-9
+                c0_f = EPSILON_0_F_M * area_m2 / d_m
+                fator_geom = d_m / area_m2
+            if math.isfinite(c0_f) and c0_f > 0.0:
+                with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+                    eps_r = c_real_f / c0_f
+                    eps_i = c_imag_f / c0_f
+                out["eps_real"] = np.where(np.isfinite(eps_r), eps_r, np.nan)
+                out["eps_imag"] = np.where(np.isfinite(eps_i), eps_i, np.nan)
+            else:
+                out["eps_real"] = np.full(len(out), np.nan, dtype=float)
+                out["eps_imag"] = np.full(len(out), np.nan, dtype=float)
+
+            if math.isfinite(fator_geom) and fator_geom > 0.0 and math.isfinite(c0_f) and c0_f > 0.0:
+                with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+                    sig_ac = g_s * fator_geom
+                out["sigma_ac_S_m"] = np.where(np.isfinite(sig_ac), sig_ac, np.nan)
+            else:
+                out["sigma_ac_S_m"] = np.full(len(out), np.nan, dtype=float)
+    else:
+        cols_area_drop = [c for c in _COLUNAS_AREA_IMPSOL if c in out.columns]
+        if cols_area_drop:
+            out = out.drop(columns=cols_area_drop)
+
+    if not permite_diel:
+        cols_diel_drop = [c for c in _COLUNAS_DIELETRICAS_IMPSOL if c in out.columns]
+        if cols_diel_drop:
+            out = out.drop(columns=cols_diel_drop)
 
     return out
 
@@ -654,7 +716,8 @@ def ler_espectro_impedancia(
     elif col_mod is not None and col_ph is not None:
         mod_vals = df_num[col_mod].to_numpy(dtype=float) * _escala_impedancia_header(col_mod)
         ph_raw = df_num[col_ph].to_numpy(dtype=float)
-        rad_vals = ph_raw if "rad" in col_ph.lower() else np.deg2rad(ph_raw)
+        eh_rad = bool(re.search(r"\brad(?:ianos?|ians?)?\b", col_ph, re.IGNORECASE))
+        rad_vals = ph_raw if eh_rad else np.deg2rad(ph_raw)
         if col_ph.strip().startswith("-"):
             rad_vals = -rad_vals
         zr_vals = mod_vals * np.cos(rad_vals)
@@ -734,8 +797,13 @@ def _sugerir_frequencias_referencia(f_min: float, f_max: float) -> Tuple[float, 
 
 def _interpolar_em_log_freq(df_ord: pd.DataFrame, freq_alvo: float) -> Tuple[float, Dict[str, float]]:
     """Interpola em `log10(f)` crescente (clampando aos extremos se fora da banda medida)."""
+    if df_ord.empty or "Freq" not in df_ord.columns:
+        return float("nan"), {}
     f_arr = df_ord["Freq"].to_numpy(dtype=float)
-    ordem = np.argsort(f_arr)
+    idx_valid = np.flatnonzero(np.isfinite(f_arr) & (f_arr > 0.0))
+    if len(idx_valid) == 0:
+        return float("nan"), {}
+    ordem = idx_valid[np.argsort(f_arr[idx_valid], kind="mergesort")]
     f_cresc = f_arr[ordem]
     lf_cresc = np.log10(f_cresc)
     try:
@@ -765,8 +833,11 @@ def _encontrar_freq_pico_parabolico(f_desc: np.ndarray, y: np.ndarray) -> Tuple[
     if int(np.sum(ok)) < 3:
         return float("nan"), float("nan")
 
-    f_cresc = f_desc[ok][::-1]
-    y_cresc = y[ok][::-1]
+    f_ok = f_desc[ok]
+    y_ok = y[ok]
+    ordem = np.argsort(f_ok, kind="mergesort")
+    f_cresc = f_ok[ordem]
+    y_cresc = y_ok[ordem]
     y_max = float(np.max(y_cresc))
     y_min = float(np.min(y_cresc))
     if y_max <= 0.0 or y_max <= y_min:
@@ -786,7 +857,7 @@ def _encontrar_freq_pico_parabolico(f_desc: np.ndarray, y: np.ndarray) -> Tuple[
         a = (x2 * (y1 - y0) + x1 * (y0 - y2) + x0 * (y2 - y1)) / denom
         b = (x2 * x2 * (y0 - y1) + x1 * x1 * (y2 - y0) + x0 * x0 * (y1 - y2)) / denom
         if a < -1e-18:
-            x_v = float(np.clip(-b / (2.0 * a), x0, x2))
+            x_v = float(np.clip(-b / (2.0 * a), min(x0, x2), max(x0, x2)))
             c = y1 - a * x1 * x1 - b * x1
             y_v = float(a * x_v * x_v + b * x_v + c)
             return float(10.0 ** x_v), y_v
@@ -799,8 +870,11 @@ def _encontrar_freq_fase_45(f_desc: np.ndarray, phase_deg: np.ndarray) -> float:
     if int(np.sum(ok)) < 2:
         return float("nan")
 
-    f_c = f_desc[ok][::-1]
-    ph_c = phase_deg[ok][::-1] + 45.0
+    f_ok = f_desc[ok]
+    ph_ok = phase_deg[ok]
+    ordem = np.argsort(f_ok, kind="mergesort")
+    f_c = f_ok[ordem]
+    ph_c = ph_ok[ordem] + 45.0
     for idx in range(len(ph_c) - 1):
         y0, y1 = float(ph_c[idx]), float(ph_c[idx + 1])
         if y0 == 0.0:
@@ -809,6 +883,8 @@ def _encontrar_freq_fase_45(f_desc: np.ndarray, phase_deg: np.ndarray) -> float:
             lf0, lf1 = math.log10(float(f_c[idx])), math.log10(float(f_c[idx + 1]))
             frac = abs(y0) / (abs(y0) + abs(y1))
             return float(10.0 ** (lf0 + frac * (lf1 - lf0)))
+    if float(ph_c[-1]) == 0.0:
+        return float(f_c[-1])
     return float("nan")
 
 
@@ -827,7 +903,10 @@ def extrair_metricas_impedancia(
       - Frequência de transição `f_45deg_Hz` e `tau_45deg_s`
       - Contadores de qualidade (`n_pontos`, `n_duvidosos`, `n_indutivos`, `frac_duvidosos_pct`)
     """
-    df_calc = calcular_grandezas_impedancia(espectro.df, geometria=geometria)
+    if espectro.df.empty:
+        df_calc = espectro.df.copy()
+    else:
+        df_calc = calcular_grandezas_impedancia(espectro.df, geometria=geometria)
     if excluir_duvidosos and "flag_qualidade_duvidosa" in df_calc.columns:
         df_uso = df_calc[~df_calc["flag_qualidade_duvidosa"]].reset_index(drop=True)
         if len(df_uso) < 3:
@@ -835,31 +914,48 @@ def extrair_metricas_impedancia(
     else:
         df_uso = df_calc
 
-    f_arr = df_uso["Freq"].to_numpy(dtype=float)
-    f_min, f_max = float(np.min(f_arr)), float(np.max(f_arr))
-    f_bf_req, f_mf_req, f_af_req = freq_refs or _sugerir_frequencias_referencia(f_min, f_max)
+    f_arr = df_uso["Freq"].to_numpy(dtype=float) if (not df_uso.empty and "Freq" in df_uso.columns) else np.array([], dtype=float)
+    idx_valid = np.flatnonzero(np.isfinite(f_arr) & (f_arr > 0.0))
 
-    f_bf_ef, vals_bf = _interpolar_em_log_freq(df_uso, f_bf_req)
-    f_mf_ef, vals_mf = _interpolar_em_log_freq(df_uso, f_mf_req)
-    f_af_ef, vals_af = _interpolar_em_log_freq(df_uso, f_af_req)
+    if len(idx_valid) == 0:
+        f_min = f_max = r_hf = z_mod_lf = float("nan")
+        f_bf_ef = f_mf_ef = f_af_ef = float("nan")
+        vals_bf: Dict[str, float] = {}
+        vals_mf: Dict[str, float] = {}
+        vals_af: Dict[str, float] = {}
+        f_pk_zim = minus_zim_pk = tau_rc = zr_no_pico = float("nan")
+        f_pk_cim = c_imag_pk = tau_c = f_45 = tau_45 = float("nan")
+    else:
+        f_valid = f_arr[idx_valid]
+        f_min, f_max = float(np.min(f_valid)), float(np.max(f_valid))
+        idx_hf = int(idx_valid[int(np.argmax(f_valid))])
+        idx_lf = int(idx_valid[int(np.argmin(f_valid))])
+        r_hf = float(df_uso["Z_real"].iloc[idx_hf]) if "Z_real" in df_uso.columns else float("nan")
+        z_mod_lf = float(df_uso["Z_mod"].iloc[idx_lf]) if "Z_mod" in df_uso.columns else float("nan")
 
-    f_pk_zim, minus_zim_pk = _encontrar_freq_pico_parabolico(
-        f_arr, df_uso["minus_Z_imag"].to_numpy(dtype=float)
-    )
-    tau_rc = (1.0 / (2.0 * math.pi * f_pk_zim)) if (np.isfinite(f_pk_zim) and f_pk_zim > 0.0) else float("nan")
-    zr_no_pico = (
-        _interpolar_em_log_freq(df_uso, f_pk_zim)[1].get("Z_real", float("nan"))
-        if np.isfinite(f_pk_zim)
-        else float("nan")
-    )
+        f_bf_req, f_mf_req, f_af_req = freq_refs or _sugerir_frequencias_referencia(f_min, f_max)
 
-    f_pk_cim, c_imag_pk = _encontrar_freq_pico_parabolico(
-        f_arr, df_uso["C_imag_F"].to_numpy(dtype=float)
-    )
-    tau_c = (1.0 / (2.0 * math.pi * f_pk_cim)) if (np.isfinite(f_pk_cim) and f_pk_cim > 0.0) else float("nan")
+        f_bf_ef, vals_bf = _interpolar_em_log_freq(df_uso, f_bf_req)
+        f_mf_ef, vals_mf = _interpolar_em_log_freq(df_uso, f_mf_req)
+        f_af_ef, vals_af = _interpolar_em_log_freq(df_uso, f_af_req)
 
-    f_45 = _encontrar_freq_fase_45(f_arr, df_uso["Phase_deg"].to_numpy(dtype=float))
-    tau_45 = (1.0 / (2.0 * math.pi * f_45)) if (np.isfinite(f_45) and f_45 > 0.0) else float("nan")
+        f_pk_zim, minus_zim_pk = _encontrar_freq_pico_parabolico(
+            f_arr, df_uso["minus_Z_imag"].to_numpy(dtype=float)
+        )
+        tau_rc = (1.0 / (2.0 * math.pi * f_pk_zim)) if (np.isfinite(f_pk_zim) and f_pk_zim > 0.0) else float("nan")
+        zr_no_pico = (
+            _interpolar_em_log_freq(df_uso, f_pk_zim)[1].get("Z_real", float("nan"))
+            if np.isfinite(f_pk_zim)
+            else float("nan")
+        )
+
+        f_pk_cim, c_imag_pk = _encontrar_freq_pico_parabolico(
+            f_arr, df_uso["C_imag_F"].to_numpy(dtype=float)
+        )
+        tau_c = (1.0 / (2.0 * math.pi * f_pk_cim)) if (np.isfinite(f_pk_cim) and f_pk_cim > 0.0) else float("nan")
+
+        f_45 = _encontrar_freq_fase_45(f_arr, df_uso["Phase_deg"].to_numpy(dtype=float))
+        tau_45 = (1.0 / (2.0 * math.pi * f_45)) if (np.isfinite(f_45) and f_45 > 0.0) else float("nan")
 
     metricas: Dict[str, Any] = {
         "n_pontos": int(len(df_calc)),
@@ -869,8 +965,8 @@ def extrair_metricas_impedancia(
         "frac_duvidosos_pct": float(espectro.qualidade.frac_duvidosos_pct),
         "f_min_Hz": f_min,
         "f_max_Hz": f_max,
-        "R_HF_Ohm": float(df_uso["Z_real"].iloc[0]),
-        "Z_mod_LF_Ohm": float(df_uso["Z_mod"].iloc[-1]),
+        "R_HF_Ohm": r_hf,
+        "Z_mod_LF_Ohm": z_mod_lf,
         "f_ref_BF_Hz": f_bf_ef,
         "f_ref_MF_Hz": f_mf_ef,
         "f_ref_AF_Hz": f_af_ef,
@@ -981,8 +1077,8 @@ def metricas_para_registro_impedancia(metricas: Mapping[str, Any]) -> Tuple[Dict
         val = metricas[chave_m]
         if isinstance(val, (int, float, np.number)) and not isinstance(val, bool):
             fv = float(val)
-            if np.isfinite(fv) or chave_m in ("n_duvidosos",):
-                payload[chave_m] = int(val) if chave_m == "n_duvidosos" else fv
+            if np.isfinite(fv):
+                payload[chave_m] = int(round(fv)) if chave_m == "n_duvidosos" else fv
                 unidades[chave_m] = unid
     return payload, unidades
 
@@ -1140,6 +1236,18 @@ def resumo_admitancia_impedancia(
         df = item["df"]
         if df.empty:
             continue
+        if "Freq" in df.columns:
+            f_arr = df["Freq"].to_numpy(dtype=float)
+            idx_valid = np.flatnonzero(np.isfinite(f_arr) & (f_arr > 0.0))
+            if len(idx_valid) == 0:
+                continue
+            f_valid = f_arr[idx_valid]
+            idx_af = int(idx_valid[int(np.argmax(f_valid))])
+            idx_bf = int(idx_valid[int(np.argmin(f_valid))])
+        else:
+            idx_af = 0
+            idx_bf = len(df) - 1
+
         lbl = str(item.get("label") or f"Espectro {idx + 1}")
         g = df["G_S"].to_numpy(dtype=float)
         b_abs = np.abs(df["B_S"].to_numpy(dtype=float))
@@ -1148,19 +1256,19 @@ def resumo_admitancia_impedancia(
 
         row: Dict[str, Any] = {
             "Espectro": lbl,
-            "G_BF_S": float(g[-1]) if np.isfinite(g[-1]) else float("nan"),
-            "G_AF_S": float(g[0]) if np.isfinite(g[0]) else float("nan"),
+            "G_BF_S": float(g[idx_bf]) if np.isfinite(g[idx_bf]) else float("nan"),
+            "G_AF_S": float(g[idx_af]) if np.isfinite(g[idx_af]) else float("nan"),
             "G_max_S": float(np.max(g_fin)) if len(g_fin) else float("nan"),
-            "B_abs_BF_S": float(b_abs[-1]) if np.isfinite(b_abs[-1]) else float("nan"),
-            "B_abs_AF_S": float(b_abs[0]) if np.isfinite(b_abs[0]) else float("nan"),
-            "Y_mod_BF_S": float(y_mod[-1]) if np.isfinite(y_mod[-1]) else float("nan"),
-            "Y_mod_AF_S": float(y_mod[0]) if np.isfinite(y_mod[0]) else float("nan"),
+            "B_abs_BF_S": float(b_abs[idx_bf]) if np.isfinite(b_abs[idx_bf]) else float("nan"),
+            "B_abs_AF_S": float(b_abs[idx_af]) if np.isfinite(b_abs[idx_af]) else float("nan"),
+            "Y_mod_BF_S": float(y_mod[idx_bf]) if np.isfinite(y_mod[idx_bf]) else float("nan"),
+            "Y_mod_AF_S": float(y_mod[idx_af]) if np.isfinite(y_mod[idx_af]) else float("nan"),
         }
         if incluir_sigma and "sigma_ac_S_m" in df.columns:
             sig = df["sigma_ac_S_m"].to_numpy(dtype=float)
             sig_fin = sig[np.isfinite(sig)]
-            row["sigma_ac_BF_S_m"] = float(sig[-1]) if np.isfinite(sig[-1]) else float("nan")
-            row["sigma_ac_AF_S_m"] = float(sig[0]) if np.isfinite(sig[0]) else float("nan")
+            row["sigma_ac_BF_S_m"] = float(sig[idx_bf]) if np.isfinite(sig[idx_bf]) else float("nan")
+            row["sigma_ac_AF_S_m"] = float(sig[idx_af]) if np.isfinite(sig[idx_af]) else float("nan")
             row["sigma_ac_max_S_m"] = float(np.max(sig_fin)) if len(sig_fin) else float("nan")
         linhas.append(row)
     return pd.DataFrame(linhas)
@@ -2052,13 +2160,13 @@ def plotar_admitancia_impedancia(
             for item in series:
                 df = item["df"]
                 if modo_norm == "sigma_ac":
-                    arrs = [np.abs(df["sigma_ac_S_m"].to_numpy(dtype=float))]
+                    arrs = [df["sigma_ac_S_m"].to_numpy(dtype=float)]
                 elif modo_norm == "condutancia":
-                    arrs = [np.abs(df["G_S"].to_numpy(dtype=float))]
+                    arrs = [df["G_S"].to_numpy(dtype=float)]
                 elif modo_norm == "susceptancia":
                     arrs = [np.abs(df["B_S"].to_numpy(dtype=float))]
                 else:
-                    arrs = [np.abs(df["G_S"].to_numpy(dtype=float)), np.abs(df["B_S"].to_numpy(dtype=float))]
+                    arrs = [df["G_S"].to_numpy(dtype=float), np.abs(df["B_S"].to_numpy(dtype=float))]
                 for arr in arrs:
                     if np.any(np.isfinite(arr)):
                         tem_fin = True
@@ -2082,15 +2190,13 @@ def plotar_admitancia_impedancia(
             m_x = np.isfinite(f) & (f > 0.0) if log_x else np.isfinite(f)
 
             if modo_norm == "sigma_ac":
-                raw = df["sigma_ac_S_m"].to_numpy(dtype=float)
-                y = np.abs(raw) if log_y_ef else raw
+                y = df["sigma_ac_S_m"].to_numpy(dtype=float)
                 m = m_x & np.isfinite(y) & ((y > 0.0) if log_y_ef else True)
                 if np.any(m):
                     ax1.plot(f[m], y[m], "-", marker=mk, color=cor, linewidth=lw, markersize=max(3.6, ms * 0.9), label=lbl)
                     plotou_algo = True
             elif modo_norm == "condutancia":
-                raw = df["G_S"].to_numpy(dtype=float)
-                y = np.abs(raw) if log_y_ef else raw
+                y = df["G_S"].to_numpy(dtype=float)
                 m = m_x & np.isfinite(y) & ((y > 0.0) if log_y_ef else True)
                 if np.any(m):
                     ax1.plot(f[m], y[m], "-", marker=mk, color=cor, linewidth=lw, markersize=max(3.6, ms * 0.9), label=lbl)
@@ -2113,7 +2219,7 @@ def plotar_admitancia_impedancia(
                     )
                     plotou_algo = True
             else:
-                g_arr = np.abs(df["G_S"].to_numpy(dtype=float)) if log_y_ef else df["G_S"].to_numpy(dtype=float)
+                g_arr = df["G_S"].to_numpy(dtype=float)
                 b_arr = np.abs(df["B_S"].to_numpy(dtype=float))
                 mg = m_x & np.isfinite(g_arr) & ((g_arr > 0.0) if log_y_ef else True)
                 mb = m_x & np.isfinite(b_arr) & ((b_arr > 0.0) if log_y_ef else True)
@@ -2232,16 +2338,24 @@ IMPEDANCIA_LOTE_PARAMETROS: Dict[str, Any] = {
 }
 
 
+def _valor_positivo_finito(val: Any) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        fv = float(val)
+    except (TypeError, ValueError):
+        return None
+    return fv if math.isfinite(fv) and fv > 0.0 else None
+
+
 def _imp_resolver_geometria(params: Mapping[str, Any]) -> GeometriaDispositivo:
     if not bool(params.get("usar_area", False)):
         return GeometriaDispositivo(area_cm2=None, espessura_nm=None)
-    area = params.get("area_cm2")
-    area_val = float(area) if area is not None and float(area) > 0.0 else None
+    area_val = _valor_positivo_finito(params.get("area_cm2"))
     if area_val is None:
         return GeometriaDispositivo(area_cm2=None, espessura_nm=None)
     if bool(params.get("usar_espessura", False)):
-        esp = params.get("espessura_nm")
-        esp_val = float(esp) if esp is not None and float(esp) > 0.0 else None
+        esp_val = _valor_positivo_finito(params.get("espessura_nm"))
     else:
         esp_val = None
     return GeometriaDispositivo(area_cm2=area_val, espessura_nm=esp_val)
@@ -2598,6 +2712,98 @@ def _digest_df_impedancia(df: pd.DataFrame) -> str:
     except Exception:
         bruto = df.to_csv(index=False).encode("utf-8", errors="ignore")
     return hashlib.sha1(cols.encode("utf-8") + b"\x00" + bruto).hexdigest()[:16]
+
+
+def _assinatura_pacote_zip_impedancia(
+    espectros_proc: Sequence[Mapping[str, Any]],
+    *,
+    faixa_log_efetiva: Optional[Tuple[float, float]],
+    area_cm2: Optional[float],
+    espessura_nm: Optional[float],
+    excluir_duv: bool,
+    f_refs: Tuple[float, float, float],
+    flag_zim: Optional[bool],
+    opcoes_parser: Optional[OpcoesParser],
+    opts: Mapping[str, Any],
+    cfg_efetivo: Mapping[str, Any],
+) -> str:
+    """Calcula assinatura determinística completa para invalidar o cache `.zip` quando dados ou opções mudam."""
+    partes: List[str] = []
+    for p in espectros_proc:
+        esp = p.get("espectro")
+        meta = p.get("meta")
+        df_p = p.get("df")
+        digest_df = _digest_df_impedancia(df_p) if isinstance(df_p, pd.DataFrame) else ""
+        nome_arq = str(getattr(esp, "nome_arquivo", "") or "")
+        amostra = str(getattr(meta, "amostra", "") or "")
+        condicao = str(getattr(meta, "condicao", "") or "")
+        partes.append(
+            f"{p.get('label')}:{p.get('color')}:{p.get('marker')}:{digest_df}:{nome_arq}:{amostra}:{condicao}"
+        )
+
+    opts_parser_tup = (opcoes_parser or OpcoesParser()).to_cache_tuple()
+    partes.extend(
+        [
+            str(faixa_log_efetiva),
+            str(area_cm2),
+            str(espessura_nm),
+            str(excluir_duv),
+            str(f_refs[0]),
+            str(f_refs[1]),
+            str(f_refs[2]),
+            repr(flag_zim),
+            repr(opts_parser_tup),
+            str(opts.get("res_grupos")),
+            str(opts.get("res_ord")),
+            str(opts.get("res_asc")),
+            str(opts.get("ref_comp_lbl")),
+            str(opts.get("comp_ord")),
+            str(opts.get("comp_asc")),
+            str(opts.get("nyq_tit")),
+            str(opts.get("nyq_unid_lbl")),
+            str(opts.get("nyq_asp_lbl")),
+            str(opts.get("nyq_leg")),
+            str(opts.get("nyq_lin")),
+            str(opts.get("nyq_dec")),
+            str(opts.get("nyq_ind")),
+            str(opts.get("nyq_duv")),
+            str(opts.get("nyq_area")),
+            str(opts.get("nyq_esc_lbl")),
+            str(opts.get("nyq_min")),
+            str(opts.get("nyq_max")),
+            str(opts.get("nyq_anot")),
+            str(opts.get("bode_modo_lbl")),
+            str(opts.get("bode_fase_lbl")),
+            str(opts.get("bode_unid_lbl")),
+            str(opts.get("bode_leg")),
+            str(opts.get("bode_tit")),
+            str(opts.get("bode_logy_lbl")),
+            str(opts.get("bode_pot")),
+            str(opts.get("bode_ind")),
+            str(opts.get("bode_esc_lbl")),
+            str(opts.get("bode_min")),
+            str(opts.get("bode_max")),
+            str(opts.get("bode_duv")),
+            str(opts.get("cap_modo")),
+            str(opts.get("cap_tit")),
+            str(opts.get("cap_leg")),
+            str(opts.get("cap_logx")),
+            str(opts.get("cap_logy")),
+            str(opts.get("cap_pot")),
+            str(opts.get("adm_modo")),
+            str(opts.get("adm_tit")),
+            str(opts.get("adm_leg")),
+            str(opts.get("adm_logx")),
+            str(opts.get("adm_logy")),
+            str(opts.get("adm_pot")),
+            str(cfg_efetivo.get("preset_id")),
+            str(cfg_efetivo.get("palette_id")),
+            str(cfg_efetivo.get("export_fmt")),
+            str(cfg_efetivo.get("export_dpi")),
+            str(cfg_efetivo.get("csv_br")),
+        ]
+    )
+    return hashlib.sha1("|".join(partes).encode("utf-8")).hexdigest()[:12]
 
 
 @st.cache_data(show_spinner=False, max_entries=64)
@@ -3821,68 +4027,18 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     # Exportação consolidada `.zip` em memória
     st.divider()
-    assinatura = hashlib.sha1(
-        "|".join(
-            [f"{p['label']}:{p['color']}:{p['marker']}" for p in espectros_proc]
-            + [
-                str(faixa_log_efetiva),
-                str(area_cm2),
-                str(espessura_nm),
-                str(excluir_duv),
-                str(f_ref_bf),
-                str(f_ref_mf),
-                str(f_ref_af),
-                str(opts["res_grupos"]),
-                str(opts["res_ord"]),
-                str(opts["res_asc"]),
-                str(opts["ref_comp_lbl"]),
-                str(opts["comp_ord"]),
-                str(opts["comp_asc"]),
-                str(opts["nyq_tit"]),
-                str(opts["nyq_unid_lbl"]),
-                str(opts["nyq_asp_lbl"]),
-                str(opts["nyq_leg"]),
-                str(opts["nyq_lin"]),
-                str(opts["nyq_dec"]),
-                str(opts["nyq_ind"]),
-                str(opts["nyq_duv"]),
-                str(opts["nyq_area"]),
-                str(opts["nyq_esc_lbl"]),
-                str(opts["nyq_min"]),
-                str(opts["nyq_max"]),
-                str(opts["nyq_anot"]),
-                str(opts["bode_modo_lbl"]),
-                str(opts["bode_fase_lbl"]),
-                str(opts["bode_unid_lbl"]),
-                str(opts["bode_leg"]),
-                str(opts["bode_tit"]),
-                str(opts["bode_logy_lbl"]),
-                str(opts["bode_pot"]),
-                str(opts["bode_ind"]),
-                str(opts["bode_esc_lbl"]),
-                str(opts["bode_min"]),
-                str(opts["bode_max"]),
-                str(opts["bode_duv"]),
-                str(opts["cap_modo"]),
-                str(opts["cap_tit"]),
-                str(opts["cap_leg"]),
-                str(opts["cap_logx"]),
-                str(opts["cap_logy"]),
-                str(opts["cap_pot"]),
-                str(opts["adm_modo"]),
-                str(opts["adm_tit"]),
-                str(opts["adm_leg"]),
-                str(opts["adm_logx"]),
-                str(opts["adm_logy"]),
-                str(opts["adm_pot"]),
-                str(cfg_efetivo.get("preset_id")),
-                str(cfg_efetivo.get("palette_id")),
-                str(cfg_efetivo.get("export_fmt")),
-                str(cfg_efetivo.get("export_dpi")),
-                str(cfg_efetivo.get("csv_br")),
-            ]
-        ).encode("utf-8")
-    ).hexdigest()[:12]
+    assinatura = _assinatura_pacote_zip_impedancia(
+        espectros_proc,
+        faixa_log_efetiva=faixa_log_efetiva,
+        area_cm2=area_cm2,
+        espessura_nm=espessura_nm,
+        excluir_duv=excluir_duv,
+        f_refs=(f_ref_bf, f_ref_mf, f_ref_af),
+        flag_zim=flag_zim,
+        opcoes_parser=entrada.opcoes,
+        opts=opts,
+        cfg_efetivo=cfg_efetivo,
+    )
 
     def _construir_zip() -> bytes:
         modo_cap_zip = str(opts["cap_modo"]) if cap_disponivel else "absoluta"
