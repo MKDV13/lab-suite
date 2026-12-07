@@ -11,7 +11,7 @@ Módulo 3: Espectroscopia de Impedância Eletroquímica (EIS — Solartron Bode 
 import hashlib
 import re
 from collections import Counter
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, MutableMapping, Optional, Tuple
 
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
@@ -19,8 +19,10 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+from core.addon_utils import dict_para_meta_leitura, meta_leitura_para_dict
 from core.parsers import (
     OpcoesParser,
+    ResultadoLeituraTabela,
     exibir_diagnostico_leitura,
     extrair_solartron_eis,
     render_painel_override_parser,
@@ -34,7 +36,12 @@ from core.plotting import (
 )
 from core import resultados as registro_central
 from core.presets_export import cor_da_paleta, estilo_serie_cfg
-from core.ui import legenda_origin, nova_figura_origin, render_controle_series
+from core.ui import (
+    legenda_origin,
+    limpar_estado_controle_series,
+    nova_figura_origin,
+    render_controle_series,
+)
 
 TITLE = "Gráficos EIS (Bode & Nyquist)"
 ICON = "📈"
@@ -307,6 +314,71 @@ def get_batch_spec() -> Any:
     )
 
 
+@st.cache_data(show_spinner=False, max_entries=64)
+def _extrair_solartron_eis_cached(
+    sha1_bytes: str,
+    nome_arquivo: str,
+    opcoes_tup: Tuple[str, str, str, int],
+    inverter_sinal_zim: Optional[bool],
+    _conteudo_bytes: bytes,
+) -> Tuple[pd.DataFrame, Dict[str, Any]]:
+    """Extrai dados Solartron EIS com cache apenas em `DataFrame` e dict primitivo (Camada 2)."""
+    del sha1_bytes, nome_arquivo
+    df_s, meta_s = extrair_solartron_eis(
+        _conteudo_bytes,
+        inverter_sinal_zim=inverter_sinal_zim,
+        opcoes=OpcoesParser(*opcoes_tup),
+    )
+    return df_s, meta_leitura_para_dict(meta_s)
+
+
+def _ler_solartron_eis_ui(
+    conteudo_bytes: bytes,
+    nome_arquivo: str,
+    inverter_sinal_zim: Optional[bool],
+    opcoes: OpcoesParser,
+) -> Tuple[pd.DataFrame, ResultadoLeituraTabela]:
+    sha1 = hashlib.sha1(conteudo_bytes).hexdigest()
+    df_s, meta_d = _extrair_solartron_eis_cached(
+        sha1,
+        nome_arquivo,
+        opcoes.to_cache_tuple(),
+        inverter_sinal_zim,
+        conteudo_bytes,
+    )
+    return df_s.copy(), dict_para_meta_leitura(meta_d)
+
+
+def _podar_estado_curvas_eis(
+    tags_ativas: set[str],
+    *,
+    chave_slider_ativa: Optional[str] = None,
+    limpar_series: bool = False,
+    store: Optional[MutableMapping[str, Any]] = None,
+) -> int:
+    """Remove chaves órfãs da Aba 3 ao ocultar/remover arquivos ou alterar a faixa de frequência."""
+    alvo = st.session_state if store is None else store
+    removidas = 0
+    for k in list(alvo.keys()):
+        if not isinstance(k, str):
+            continue
+        if k.startswith("eis_on_"):
+            if k[len("eis_on_"):] not in tags_ativas:
+                del alvo[k]
+                removidas += 1
+        elif k.startswith("eis_mk_"):
+            if k[len("eis_mk_"):] not in tags_ativas:
+                del alvo[k]
+                removidas += 1
+        elif k == "eis_freq_slider" or k.startswith("eis_freq_slider_"):
+            if chave_slider_ativa is None or k != chave_slider_ativa:
+                del alvo[k]
+                removidas += 1
+    if limpar_series:
+        removidas += limpar_estado_controle_series("eis_sol", estado=alvo)
+    return removidas
+
+
 def render(cfg_plot: dict) -> None:
     usar_virgula = bool(cfg_plot.get("usar_virgula", True))
 
@@ -413,6 +485,7 @@ def render(cfg_plot: dict) -> None:
         )
 
     if not files_eis_plot:
+        _podar_estado_curvas_eis(set(), chave_slider_ativa=None, limpar_series=True)
         _registrar_resultados_eis({})
         _publicar_para_aba4({})
         return
@@ -431,10 +504,11 @@ def render(cfg_plot: dict) -> None:
 
     for idx_f, f_obj in enumerate(files_eis_plot):
         try:
-            df_s, meta_s = extrair_solartron_eis(
+            df_s, meta_s = _ler_solartron_eis_ui(
                 f_obj.getvalue(),
-                inverter_sinal_zim=inv_flag,
-                opcoes=opcoes_parser,
+                str(f_obj.name),
+                inv_flag,
+                opcoes_parser,
             )
             if idx_f == 0:
                 meta_primeiro = meta_s
@@ -456,6 +530,7 @@ def render(cfg_plot: dict) -> None:
         exibir_diagnostico_leitura(slot_diag, meta_primeiro, nome_primeiro)
 
     if not curvas_lidas:
+        _podar_estado_curvas_eis(set(), chave_slider_ativa=None, limpar_series=True)
         _registrar_resultados_eis({})
         _publicar_para_aba4({})
         return
@@ -465,18 +540,7 @@ def render(cfg_plot: dict) -> None:
     f_max_all = float(max(c["df"]["Freq"].max() for c in curvas_lidas))
     log_min = float(np.floor(np.log10(max(1e-6, f_min_all)) * 10.0) / 10.0)
     log_max = float(np.ceil(np.log10(max(1e-5, f_max_all)) * 10.0) / 10.0)
-
-    if log_max > log_min:
-        faixa_log = st.slider(
-            "Recortar Janela de Frequência Exibida — log₁₀(f / Hz)",
-            min_value=log_min,
-            max_value=log_max,
-            value=(log_min, log_max),
-            step=0.1,
-            key="eis_freq_slider",
-        )
-    else:
-        faixa_log = (log_min, log_max)
+    chave_slider = f"eis_freq_slider_{log_min:.2f}_{log_max:.2f}" if log_max > log_min else None
 
     por_nome_eis = {c["nome_canonico"]: c for c in curvas_lidas}
     cfg_series_eis = render_controle_series(
@@ -485,6 +549,23 @@ def render(cfg_plot: dict) -> None:
         "eis_sol",
         paleta_padrao=cores_padrao_eis,
     )
+    tags_ativas_eis = {
+        hashlib.md5(serie_cfg["nome_original"].encode("utf-8")).hexdigest()[:8]
+        for serie_cfg in cfg_series_eis
+    }
+    _podar_estado_curvas_eis(tags_ativas_eis, chave_slider_ativa=chave_slider)
+
+    if chave_slider is not None:
+        faixa_log = st.slider(
+            "Recortar Janela de Frequência Exibida — log₁₀(f / Hz)",
+            min_value=log_min,
+            max_value=log_max,
+            value=(log_min, log_max),
+            step=0.1,
+            key=chave_slider,
+        )
+    else:
+        faixa_log = (log_min, log_max)
 
     curvas_eis: List[Dict] = []
     with st.expander("👁️ Visibilidade e Marcadores por Curva", expanded=False):
@@ -522,9 +603,10 @@ def render(cfg_plot: dict) -> None:
                     }
                 )
 
-    # Salvar todos os espectros carregados em st.session_state para integração imediata com o Add-on 04 (Preditor ZView)
+    # Salvar apenas espectros ativos em st.session_state para integração imediata com o Add-on 04 (Preditor ZView)
+    curvas_ativas = [c for c in curvas_eis if c["ativa"]]
     mapa_compartilhado = {}
-    for c in curvas_eis:
+    for c in curvas_ativas:
         chave_unica = (
             f"{c['nome_canonico']} [{c['filename']}]"
             if c["nome_canonico"] != c["filename"]
@@ -533,7 +615,6 @@ def render(cfg_plot: dict) -> None:
         mapa_compartilhado[chave_unica] = c["df_full"]
     _publicar_para_aba4(mapa_compartilhado)
 
-    curvas_ativas = [c for c in curvas_eis if c["ativa"]]
     if not curvas_ativas:
         _registrar_resultados_eis({})
         st.info("Marque pelo menos uma curva como ativa para visualizar os diagramas.")

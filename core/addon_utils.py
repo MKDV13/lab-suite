@@ -721,6 +721,69 @@ def extrair_metadados_nome(
     )
 
 
+def meta_leitura_para_dict(meta: ResultadoLeituraTabela) -> Dict[str, Any]:
+    """Serializa `ResultadoLeituraTabela` em dict de tipos primitivos/`DataFrame` para `@st.cache_data`."""
+    return {
+        "df": meta.df,
+        "encoding_usado": str(meta.encoding_usado),
+        "sep_usado": str(meta.sep_usado),
+        "decimal_usado": str(meta.decimal_usado),
+        "linha_inicio_dados": int(meta.linha_inicio_dados),
+        "tem_cabecalho": bool(meta.tem_cabecalho),
+        "linhas_brutas_topo": list(meta.linhas_brutas_topo),
+    }
+
+
+def dict_para_meta_leitura(dados: Mapping[str, Any]) -> ResultadoLeituraTabela:
+    """Reconstrói `ResultadoLeituraTabela` fora de `@st.cache_data` (cópia defensiva de `df`)."""
+    df_bruto = dados.get("df")
+    return ResultadoLeituraTabela(
+        df=df_bruto.copy() if isinstance(df_bruto, pd.DataFrame) else pd.DataFrame(),
+        encoding_usado=str(dados.get("encoding_usado", "utf-8")),
+        sep_usado=str(dados.get("sep_usado", ",")),
+        decimal_usado=str(dados.get("decimal_usado", ".")),
+        linha_inicio_dados=int(dados.get("linha_inicio_dados", 0)),
+        tem_cabecalho=bool(dados.get("tem_cabecalho", True)),
+        linhas_brutas_topo=list(dados.get("linhas_brutas_topo") or []),
+    )
+
+
+def calcular_assinatura_metadados_ui(
+    metadados_lista: Sequence[MetadadosArquivo],
+    *,
+    extra_colunas_leitura: Optional[Sequence[Mapping[str, Any]]] = None,
+    assinaturas_arquivos: Optional[Sequence[Any]] = None,
+) -> str:
+    """
+    Calcula assinatura estável incluindo nome do arquivo, tamanho/hash opcional de
+    conteúdo (`assinaturas_arquivos`) e colunas extras de leitura, evitando reutilizar
+    edições ou `Ativo=False` quando um arquivo diferente substitui outro de mesmo nome.
+    """
+    itens: List[str] = []
+    for idx, meta in enumerate(metadados_lista):
+        partes = [str(meta.arquivo)]
+        if assinaturas_arquivos is not None and idx < len(assinaturas_arquivos):
+            sig_val = assinaturas_arquivos[idx]
+            if sig_val is not None:
+                if isinstance(sig_val, (bytes, bytearray)):
+                    raw = bytes(sig_val)
+                    partes.append(f"b:{len(raw)}:{hashlib.sha1(raw).hexdigest()[:16]}")
+                else:
+                    partes.append(f"s:{sig_val}")
+        if isinstance(meta.extras, Mapping):
+            for k_ex in ("sha1", "hash", "tamanho_bytes", "size", "n_pontos"):
+                if k_ex in meta.extras and meta.extras[k_ex] is not None:
+                    partes.append(f"m:{k_ex}={meta.extras[k_ex]}")
+        if extra_colunas_leitura is not None and idx < len(extra_colunas_leitura):
+            extra = extra_colunas_leitura[idx]
+            if isinstance(extra, Mapping):
+                pares_ext = ",".join(f"{k}={extra[k]}" for k in sorted(extra.keys(), key=str))
+                if pares_ext:
+                    partes.append(f"e:{pares_ext}")
+        itens.append(";".join(partes))
+    return hashlib.sha1("|".join(itens).encode("utf-8")).hexdigest()[:12]
+
+
 def editar_metadados_ui(
     metadados_lista: Sequence[MetadadosArquivo],
     estado: EstadoAddon,
@@ -728,12 +791,17 @@ def editar_metadados_ui(
     titulo: str = "🏷️ Metadados Inferidos (editáveis por arquivo)",
     extra_colunas_leitura: Optional[Sequence[Dict[str, Any]]] = None,
     expanded: bool = False,
+    assinaturas_arquivos: Optional[Sequence[Any]] = None,
 ) -> Tuple[List[MetadadosArquivo], List[bool]]:
     """
     Exibe grade editável (`st.data_editor`) para ajustar amostra, condição e
     parâmetros de cada arquivo. Retorna `(metadados_editados, ativos)`.
     """
+    pref_ed = f"{estado.key('meta_editor')}_"
     if not metadados_lista:
+        for k in list(estado._store.keys()):
+            if isinstance(k, str) and k.startswith(pref_ed):
+                del estado._store[k]
         return [], []
 
     linhas_df: List[Dict[str, Any]] = []
@@ -751,12 +819,20 @@ def editar_metadados_ui(
 
     df_in = pd.DataFrame(linhas_df)
     desabilitadas = ["Arquivo"] + (list(extra_colunas_leitura[0].keys()) if extra_colunas_leitura else [])
-    assin = hashlib.sha1("|".join(m.arquivo for m in metadados_lista).encode("utf-8")).hexdigest()[:10]
+    assin = calcular_assinatura_metadados_ui(
+        metadados_lista,
+        extra_colunas_leitura=extra_colunas_leitura,
+        assinaturas_arquivos=assinaturas_arquivos,
+    )
+    chave_ed = estado.key("meta_editor", assin)
+    for k in list(estado._store.keys()):
+        if isinstance(k, str) and k.startswith(pref_ed) and k != chave_ed:
+            del estado._store[k]
 
     with st.expander(titulo, expanded=expanded):
         df_ed = st.data_editor(
             df_in,
-            key=estado.key("meta_editor", assin),
+            key=chave_ed,
             hide_index=True,
             use_container_width=True,
             num_rows="fixed",

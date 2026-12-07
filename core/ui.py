@@ -72,6 +72,7 @@ __all__ = [
     "colunas_numericas",
     "ler_arquivos",
     "legenda_origin",
+    "limpar_estado_controle_series",
     "linha_metricas",
     "mover_serie",
     "msg_aviso",
@@ -83,6 +84,7 @@ __all__ = [
     "resolver_config_series",
     "selecionar_coluna_numerica",
     "selecionar_colunas_xy",
+    "seletor_abas_lazy",
     "seletor_amostra",
     "seletor_amostras",
     "sessao_resultados",
@@ -950,6 +952,81 @@ def _tag_serie(nome: str) -> str:
     return f"{zlib.crc32(nome.encode('utf-8')) & 0xFFFFFFFF:08x}"
 
 
+def limpar_estado_controle_series(
+    key_prefix: str,
+    estado: Optional[MutableMapping[str, Any]] = None,
+) -> int:
+    """Remove todo o estado de controle de séries associado a `key_prefix`."""
+    st_state = st.session_state if estado is None else estado
+    pref = str(key_prefix).strip() or "series"
+    removidas = 0
+    for chave_fixa in (
+        f"{pref}_series_ordem",
+        f"{pref}_series_rotulos",
+        f"{pref}_series_cores",
+        f"{pref}_series_rev",
+    ):
+        if chave_fixa in st_state:
+            del st_state[chave_fixa]
+            removidas += 1
+
+    pref_ser = f"{pref}_ser_"
+    for k in list(st_state.keys()):
+        if isinstance(k, str) and k.startswith(pref_ser):
+            del st_state[k]
+            removidas += 1
+    return removidas
+
+
+def _podar_chaves_revisao_series(
+    st_state: MutableMapping[str, Any],
+    pref: str,
+    rev_antiga: int,
+) -> int:
+    """Remove chaves de widgets da revisão anterior após reordenação ou reset."""
+    pref_ser = f"{pref}_ser_"
+    sufixo_rev = f"_{int(rev_antiga)}"
+    removidas = 0
+    for k in list(st_state.keys()):
+        if isinstance(k, str) and k.startswith(pref_ser) and k.endswith(sufixo_rev):
+            del st_state[k]
+            removidas += 1
+    return removidas
+
+
+def _podar_chaves_orfas_series(
+    st_state: MutableMapping[str, Any],
+    pref: str,
+    rev_atual: int,
+    tags_ativas: set[str],
+) -> int:
+    """Remove chaves de revisões anteriores ou de séries removidas do conjunto atual."""
+    pref_ser = f"{pref}_ser_"
+    sufixo_rev = f"_{int(rev_atual)}"
+    prefixos_tag = (
+        f"{pref}_ser_lbl_",
+        f"{pref}_ser_cor_",
+        f"{pref}_ser_up_",
+        f"{pref}_ser_dn_",
+    )
+    removidas = 0
+    for k in list(st_state.keys()):
+        if not isinstance(k, str) or not k.startswith(pref_ser):
+            continue
+        if not k.endswith(sufixo_rev):
+            del st_state[k]
+            removidas += 1
+            continue
+        for p_tag in prefixos_tag:
+            if k.startswith(p_tag):
+                tag = k[len(p_tag):].split("_", 1)[0]
+                if tag not in tags_ativas:
+                    del st_state[k]
+                    removidas += 1
+                break
+    return removidas
+
+
 def render_controle_series(
     nomes_originais: Sequence[str],
     cfg_plot: Mapping[str, Any],
@@ -963,12 +1040,14 @@ def render_controle_series(
     Renderiza um expander compacto para reordenar séries (`⬆️`/`⬇️`), editar rótulos
     de legenda e escolher cores individuais, armazenando apenas primitivos em `session_state`.
     """
-    nomes_unicos = sincronizar_ordem_series((), nomes_originais)
-    if not nomes_unicos:
-        return []
-
     st_state = st.session_state if estado is None else estado
     pref = str(key_prefix).strip() or "series"
+
+    nomes_unicos = sincronizar_ordem_series((), nomes_originais)
+    if not nomes_unicos:
+        limpar_estado_controle_series(pref, estado=st_state)
+        return []
+
     k_ordem = f"{pref}_series_ordem"
     k_rotulos = f"{pref}_series_rotulos"
     k_cores = f"{pref}_series_cores"
@@ -998,6 +1077,7 @@ def render_controle_series(
 
     rev = int(st_state.get(k_rev, 0) or 0)
     st_state[k_rev] = rev
+    _podar_chaves_orfas_series(st_state, pref, rev, {_tag_serie(n) for n in ordem})
 
     paleta = _resolver_paleta_series(cfg_plot, paleta_padrao)
     pal_sig = f"{zlib.crc32('|'.join(paleta).encode('utf-8')) & 0xFFFFFFFF:08x}"
@@ -1007,7 +1087,9 @@ def render_controle_series(
         nova_ord = mover_serie(ord_cur, idx_alvo, direcao)
         if nova_ord != ord_cur:
             st_state[k_ordem] = nova_ord
-            st_state[k_rev] = int(st_state.get(k_rev, 0) or 0) + 1
+            rev_ant = int(st_state.get(k_rev, 0) or 0)
+            st_state[k_rev] = rev_ant + 1
+            _podar_chaves_revisao_series(st_state, pref, rev_ant)
 
     def _ao_editar_rotulo(nome_item: str, key_widget: str) -> None:
         txt = str(st_state.get(key_widget, "") or "").strip()
@@ -1031,7 +1113,9 @@ def render_controle_series(
         st_state[k_ordem] = list(nomes_unicos)
         st_state[k_rotulos] = {}
         st_state[k_cores] = {}
-        st_state[k_rev] = int(st_state.get(k_rev, 0) or 0) + 1
+        rev_ant = int(st_state.get(k_rev, 0) or 0)
+        st_state[k_rev] = rev_ant + 1
+        _podar_chaves_revisao_series(st_state, pref, rev_ant)
 
     with st.expander(titulo, expanded=False):
         st.caption(

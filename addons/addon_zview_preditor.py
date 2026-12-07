@@ -10,9 +10,10 @@ Módulo 4: Preditor e Pré-Ajuste de Circuito Equivalente para o ZView 2.9c (Sol
   - Diagrama elétrico modular em estágios + exportação limpa de parâmetros e arquivo .z para o ZView
 """
 
+import hashlib
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, MutableMapping, Optional, Tuple
 
 import matplotlib.pyplot as plt
 from matplotlib.patches import Circle, FancyBboxPatch
@@ -28,8 +29,10 @@ except ImportError:
     SCIPY_AVAILABLE = False
 
 from core import resultados as registro_central
+from core.addon_utils import dict_para_meta_leitura, meta_leitura_para_dict
 from core.parsers import (
     OpcoesParser,
+    ResultadoLeituraTabela,
     extrair_solartron_eis,
     render_painel_override_parser,
 )
@@ -1277,6 +1280,56 @@ def get_batch_spec() -> Any:
     )
 
 
+@st.cache_data(show_spinner=False, max_entries=64)
+def _extrair_solartron_zview_cached(
+    sha1_bytes: str,
+    nome_arquivo: str,
+    opcoes_tup: Tuple[str, str, str, int],
+    _conteudo_bytes: bytes,
+) -> Tuple[pd.DataFrame, Dict[str, Any]]:
+    """Extrai espectro Solartron com cache apenas em `DataFrame` e dict primitivo (Camada 2)."""
+    del sha1_bytes, nome_arquivo
+    df_s, meta_s = extrair_solartron_eis(
+        _conteudo_bytes,
+        opcoes=OpcoesParser(*opcoes_tup),
+    )
+    return df_s, meta_leitura_para_dict(meta_s)
+
+
+def _extrair_solartron_zview_ui(
+    conteudo_bytes: bytes,
+    *,
+    nome_arquivo: str = "",
+    opcoes: Optional[OpcoesParser] = None,
+) -> Tuple[pd.DataFrame, ResultadoLeituraTabela]:
+    op = opcoes if opcoes is not None else OpcoesParser()
+    sha1 = hashlib.sha1(conteudo_bytes).hexdigest()
+    df_s, meta_d = _extrair_solartron_zview_cached(
+        sha1,
+        str(nome_arquivo),
+        op.to_cache_tuple(),
+        conteudo_bytes,
+    )
+    return df_s.copy(), dict_para_meta_leitura(meta_d)
+
+
+def _podar_sliders_zview(
+    chave_ativa: Optional[str] = None,
+    store: Optional[MutableMapping[str, Any]] = None,
+) -> int:
+    """Remove chaves antigas `zv_f_slider` / `zv_f_slider_*` quando a faixa muda ou não há espectro."""
+    alvo = st.session_state if store is None else store
+    removidas = 0
+    for k in list(alvo.keys()):
+        if not isinstance(k, str):
+            continue
+        if k == "zv_f_slider" or k.startswith("zv_f_slider_"):
+            if chave_ativa is None or k != chave_ativa:
+                del alvo[k]
+                removidas += 1
+    return removidas
+
+
 def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     usar_virgula = bool(cfg_plot.get("usar_virgula", True))
 
@@ -1310,6 +1363,9 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         for k_a in reversed(arqs_aba3):
             opcoes_demo.insert(1, f"📂 Reutilizar da Aba 3: {k_a}")
 
+        if st.session_state.get("zv_src_sel") not in opcoes_demo:
+            st.session_state.pop("zv_src_sel", None)
+
         fonte_aux = st.selectbox(
             "Ou reutilize um espectro da Aba 3 / exemplo de calibração:",
             options=opcoes_demo,
@@ -1338,8 +1394,14 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     amostra_registro: Optional[str] = None  # None = não registrar (exemplos sintéticos não são medições)
 
     if not entrada.vazia:
-        lidos = ler_arquivos(entrada, extrair_solartron_eis, contexto_erro="arquivo Solartron")
+        lidos = ler_arquivos(
+            entrada,
+            _extrair_solartron_zview_ui,
+            nome_kwarg="nome_arquivo",
+            contexto_erro="arquivo Solartron",
+        )
         if not lidos:
+            _podar_sliders_zview(None)
             return
         df_alvo_zv, _meta_zv = lidos[0].resultado
         nome_alvo_zv = lidos[0].nome
@@ -1352,36 +1414,54 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             nome_alvo_zv = chave
             amostra_registro = _amostra_da_chave_aba3(chave)
     elif "Exemplo 1" in fonte_aux:
-        df_alvo_zv, _ = extrair_solartron_eis(gerar_espectro_sintetico_solartron("1_arco_po"))
         nome_alvo_zv = "Simulacao_P3HT_Po_1Arco.z"
+        df_alvo_zv, _ = _extrair_solartron_zview_ui(
+            gerar_espectro_sintetico_solartron("1_arco_po"),
+            nome_arquivo=nome_alvo_zv,
+        )
     elif "Exemplo 2" in fonte_aux:
-        df_alvo_zv, _ = extrair_solartron_eis(gerar_espectro_sintetico_solartron("2_arcos_palha"))
         nome_alvo_zv = "Simulacao_P3HT_Palha_2Arcos.z"
+        df_alvo_zv, _ = _extrair_solartron_zview_ui(
+            gerar_espectro_sintetico_solartron("2_arcos_palha"),
+            nome_arquivo=nome_alvo_zv,
+        )
     elif "Exemplo 3" in fonte_aux:
-        df_alvo_zv, _ = extrair_solartron_eis(gerar_espectro_sintetico_solartron("warburg"))
         nome_alvo_zv = "Simulacao_Randles_Warburg.z"
+        df_alvo_zv, _ = _extrair_solartron_zview_ui(
+            gerar_espectro_sintetico_solartron("warburg"),
+            nome_arquivo=nome_alvo_zv,
+        )
     elif "Exemplo 4" in fonte_aux:
-        df_alvo_zv, _ = extrair_solartron_eis(gerar_espectro_sintetico_solartron("2_arcos_indutor"))
         nome_alvo_zv = "Simulacao_Indutor_L1_AltaFreq.z"
+        df_alvo_zv, _ = _extrair_solartron_zview_ui(
+            gerar_espectro_sintetico_solartron("2_arcos_indutor"),
+            nome_arquivo=nome_alvo_zv,
+        )
 
     if df_alvo_zv is None or df_alvo_zv.empty:
+        _podar_sliders_zview(None)
         msg_sem_dados(
             "Envie um espectro individual da Solartron ou selecione um espectro da Aba 3 / exemplo de calibração."
         )
         return
 
     zc1, zc2, zc3, zc4 = st.columns([1.6, 1.2, 1.3, 0.9])
-    log_f_min = float(np.floor(np.log10(df_alvo_zv["Freq"].min()) * 10.0) / 10.0)
-    log_f_max = float(np.ceil(np.log10(df_alvo_zv["Freq"].max()) * 10.0) / 10.0)
-    faixa_log_f = zc1.slider(
-        "Janela de Frequência — log₁₀(f / Hz)",
-        min_value=log_f_min,
-        max_value=log_f_max,
-        value=(log_f_min, log_f_max),
-        step=0.1,
-        help="Permite cortar ruído extremo de alta frequência ou deriva em mHz antes do ajuste.",
-        key="zv_f_slider",
-    )
+    log_f_min = float(np.floor(np.log10(max(1e-9, df_alvo_zv["Freq"].min())) * 10.0) / 10.0)
+    log_f_max = float(np.ceil(np.log10(max(1e-8, df_alvo_zv["Freq"].max())) * 10.0) / 10.0)
+    chave_slider_zv = f"zv_f_slider_{log_f_min:.2f}_{log_f_max:.2f}" if log_f_max > log_f_min else None
+    _podar_sliders_zview(chave_slider_zv)
+    if chave_slider_zv is not None:
+        faixa_log_f = zc1.slider(
+            "Janela de Frequência — log₁₀(f / Hz)",
+            min_value=log_f_min,
+            max_value=log_f_max,
+            value=(log_f_min, log_f_max),
+            step=0.1,
+            help="Permite cortar ruído extremo de alta frequência ou deriva em mHz antes do ajuste.",
+            key=chave_slider_zv,
+        )
+    else:
+        faixa_log_f = (log_f_min, log_f_max)
     modo_peso_zv = zc2.selectbox(
         "Ponderação CNLS",
         ["Modulus (Padrão ZView)", "Proporcional à Escala Máxima"],

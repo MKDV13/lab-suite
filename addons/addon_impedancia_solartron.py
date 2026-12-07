@@ -19,8 +19,8 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from dataclasses import asdict, dataclass, field
+from typing import Any, Dict, List, Mapping, MutableMapping, Optional, Sequence, Tuple
 
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
@@ -34,11 +34,13 @@ from core.addon_utils import (
     _extrair_stem_e_extensao,
     _tentar_leitura_mista,
     aplicar_estilo_figura,
+    dict_para_meta_leitura,
     editar_metadados_ui,
     executar_com_aviso_ui,
     exportar_resultados_zip,
     extrair_metadados_nome,
     ler_tabela_flexivel,
+    meta_leitura_para_dict,
     namespace_estado,
     render_botao_exportacao_zip,
     seletor_preset_ui,
@@ -79,6 +81,7 @@ from core.ui import (
     msg_sem_dados,
     painel_entrada,
     render_controle_series,
+    limpar_estado_controle_series,
     seletor_abas_lazy,
     sessao_resultados,
 )
@@ -2579,6 +2582,233 @@ def get_batch_spec() -> Any:
 # ==============================================================================
 # CAMADA 2: INTERFACE STREAMLIT (compatível com @st.fragment, sem st.sidebar)
 # ==============================================================================
+def _digest_df_impedancia(df: pd.DataFrame) -> str:
+    """Hash rápido do DataFrame de espectro para indexar caches da Camada 2."""
+    cols = "|".join(str(c) for c in df.columns)
+    try:
+        bruto = pd.util.hash_pandas_object(df, index=False).to_numpy().tobytes()
+    except Exception:
+        bruto = df.to_csv(index=False).encode("utf-8", errors="ignore")
+    return hashlib.sha1(cols.encode("utf-8") + b"\x00" + bruto).hexdigest()[:16]
+
+
+@st.cache_data(show_spinner=False, max_entries=64)
+def _ler_espectro_impedancia_cached(
+    sha1_bytes: str,
+    nome_arquivo: str,
+    opcoes_tup: Tuple[str, str, str, int],
+    inverter_sinal_zim: Optional[bool],
+    area_cm2: Optional[float],
+    espessura_nm: Optional[float],
+    _conteudo_bytes: bytes,
+) -> Dict[str, Any]:
+    """Lê espectro de impedância retornando apenas `DataFrame` e primitivos (Camada 2)."""
+    del sha1_bytes
+    esp = ler_espectro_impedancia(
+        _conteudo_bytes,
+        nome_arquivo=nome_arquivo,
+        opcoes=OpcoesParser(*opcoes_tup),
+        inverter_sinal_zim=inverter_sinal_zim,
+        geometria=GeometriaDispositivo(area_cm2=area_cm2, espessura_nm=espessura_nm),
+    )
+    qual_d = asdict(esp.qualidade)
+    qual_d["avisos"] = list(qual_d.get("avisos") or ())
+    return {
+        "nome_arquivo": str(esp.nome_arquivo),
+        "df": esp.df,
+        "metadados": asdict(esp.metadados),
+        "metadados_cabecalho": dict(esp.metadados_cabecalho),
+        "leitura_meta": meta_leitura_para_dict(esp.leitura_meta),
+        "colunas_mapeadas": dict(esp.colunas_mapeadas),
+        "sinal_zim_invertido": bool(esp.sinal_zim_invertido),
+        "qualidade": qual_d,
+        "avisos": list(esp.avisos),
+    }
+
+
+def _ler_espectro_impedancia_ui(
+    conteudo_bytes: bytes,
+    *,
+    nome_arquivo: str,
+    opcoes: OpcoesParser,
+    inverter_sinal_zim: Optional[bool],
+    geometria: Optional[GeometriaDispositivo],
+) -> Tuple[EspectroImpedanciaCarregado, str]:
+    sha1 = hashlib.sha1(conteudo_bytes).hexdigest()
+    area = geometria.area_cm2 if geometria is not None else None
+    esp_nm = geometria.espessura_nm if geometria is not None else None
+    dados = _ler_espectro_impedancia_cached(
+        sha1,
+        str(nome_arquivo),
+        opcoes.to_cache_tuple(),
+        inverter_sinal_zim,
+        area,
+        esp_nm,
+        conteudo_bytes,
+    )
+    qual_d = dict(dados["qualidade"])
+    qual_d["avisos"] = tuple(qual_d.get("avisos") or ())
+    esp = EspectroImpedanciaCarregado(
+        nome_arquivo=str(dados["nome_arquivo"]),
+        df=dados["df"].copy(),
+        metadados=MetadadosArquivo(**dados["metadados"]),
+        metadados_cabecalho=dict(dados["metadados_cabecalho"]),
+        leitura_meta=dict_para_meta_leitura(dados["leitura_meta"]),
+        colunas_mapeadas=dict(dados["colunas_mapeadas"]),
+        sinal_zim_invertido=bool(dados["sinal_zim_invertido"]),
+        qualidade=DiagnosticoQualidadeEIS(**qual_d),
+        avisos=list(dados["avisos"]),
+    )
+    return esp, f"{len(conteudo_bytes)}:{sha1[:16]}"
+
+
+@st.cache_data(show_spinner=False, max_entries=128)
+def _calcular_grandezas_impedancia_cached(
+    assinatura_df: str,
+    area_cm2: Optional[float],
+    espessura_nm: Optional[float],
+    _df_in: pd.DataFrame,
+) -> pd.DataFrame:
+    del assinatura_df
+    return calcular_grandezas_impedancia(
+        _df_in,
+        geometria=GeometriaDispositivo(area_cm2=area_cm2, espessura_nm=espessura_nm),
+    )
+
+
+def _calcular_grandezas_impedancia_ui(
+    df_in: pd.DataFrame,
+    *,
+    geometria: Optional[GeometriaDispositivo] = None,
+) -> pd.DataFrame:
+    area = geometria.area_cm2 if geometria is not None else None
+    esp_nm = geometria.espessura_nm if geometria is not None else None
+    sig = _digest_df_impedancia(df_in)
+    return _calcular_grandezas_impedancia_cached(sig, area, esp_nm, df_in).copy()
+
+
+@st.cache_data(show_spinner=False, max_entries=128)
+def _extrair_metricas_impedancia_cached(
+    assinatura_df: str,
+    nome_arquivo: str,
+    freq_refs: Tuple[float, float, float],
+    area_cm2: Optional[float],
+    espessura_nm: Optional[float],
+    excluir_duvidosos: bool,
+    qual_tup: Tuple[int, int, int, int, int, float],
+    _df_in: pd.DataFrame,
+) -> Dict[str, Any]:
+    del assinatura_df
+    esp_stub = EspectroImpedanciaCarregado(
+        nome_arquivo=nome_arquivo,
+        df=_df_in,
+        metadados=MetadadosArquivo(arquivo=nome_arquivo, amostra="tmp"),
+        metadados_cabecalho={},
+        leitura_meta=ResultadoLeituraTabela(df=pd.DataFrame()),
+        colunas_mapeadas={},
+        sinal_zim_invertido=False,
+        qualidade=DiagnosticoQualidadeEIS(*qual_tup),
+        avisos=[],
+    )
+    return extrair_metricas_impedancia(
+        esp_stub,
+        freq_refs=freq_refs,
+        geometria=GeometriaDispositivo(area_cm2=area_cm2, espessura_nm=espessura_nm),
+        excluir_duvidosos=excluir_duvidosos,
+    )
+
+
+def _extrair_metricas_impedancia_ui(
+    espectro: EspectroImpedanciaCarregado,
+    *,
+    freq_refs: Tuple[float, float, float],
+    geometria: Optional[GeometriaDispositivo],
+    excluir_duvidosos: bool,
+) -> Dict[str, Any]:
+    area = geometria.area_cm2 if geometria is not None else None
+    esp_nm = geometria.espessura_nm if geometria is not None else None
+    q = espectro.qualidade
+    qual_tup = (
+        int(q.n_total),
+        int(q.n_indutivos),
+        int(q.n_zre_negativos),
+        int(q.n_ruido_extremo),
+        int(q.n_duvidosos),
+        float(q.frac_duvidosos_pct),
+    )
+    sig = _digest_df_impedancia(espectro.df)
+    return dict(
+        _extrair_metricas_impedancia_cached(
+            sig,
+            espectro.nome_arquivo,
+            tuple(float(x) for x in freq_refs),
+            area,
+            esp_nm,
+            bool(excluir_duvidosos),
+            qual_tup,
+            espectro.df,
+        )
+    )
+
+
+def _podar_estado_impsol(
+    estado: Any,
+    *,
+    tags_ativas: Optional[set[str]] = None,
+    chave_slider_ativa: Optional[str] = None,
+    rotulos_ativos: Optional[Sequence[str]] = None,
+    limpar_tudo: bool = False,
+    store: Optional[MutableMapping[str, Any]] = None,
+) -> int:
+    """Remove chaves órfãs de curvas, sliders, referências e cache .zip no add-on de impedância."""
+    alvo = st.session_state if store is None else store
+    removidas = 0
+    pref_on = f"{estado.key('curva_on')}_"
+    pref_mk = f"{estado.key('curva_mk')}_"
+    pref_ed = f"{estado.key('meta_editor')}_"
+    pref_sl = f"{estado.key('freq_slider')}_"
+    key_ref = estado.key("ref_comp_lbl")
+
+    if limpar_tudo:
+        removidas += limpar_estado_controle_series(estado.key("series"), estado=alvo)
+        for k_fixa in (estado.key("cache_zip"), estado.key("zip_cache"), key_ref):
+            if k_fixa in alvo:
+                del alvo[k_fixa]
+                removidas += 1
+        for k in list(alvo.keys()):
+            if not isinstance(k, str):
+                continue
+            if (
+                k.startswith(pref_on)
+                or k.startswith(pref_mk)
+                or k.startswith(pref_ed)
+                or k.startswith(pref_sl)
+            ):
+                del alvo[k]
+                removidas += 1
+        return removidas
+
+    for k in list(alvo.keys()):
+        if not isinstance(k, str):
+            continue
+        if tags_ativas is not None and k.startswith(pref_on):
+            if k[len(pref_on):] not in tags_ativas:
+                del alvo[k]
+                removidas += 1
+        elif tags_ativas is not None and k.startswith(pref_mk):
+            if k[len(pref_mk):] not in tags_ativas:
+                del alvo[k]
+                removidas += 1
+        elif chave_slider_ativa is not None and k.startswith(pref_sl) and k != chave_slider_ativa:
+            del alvo[k]
+            removidas += 1
+
+    if rotulos_ativos is not None and key_ref in alvo and alvo.get(key_ref) not in rotulos_ativos:
+        del alvo[key_ref]
+        removidas += 1
+    return removidas
+
+
 def _fmt_metrica_unid(val: Any, unid: str, usar_virgula: bool) -> str:
     """Formata métrica científica com unidade sem exibir unidade órfã quando `NaN`."""
     try:
@@ -2609,6 +2839,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         key_uploader=estado.key("uploader"),
     )
     if entrada.vazia:
+        _podar_estado_impsol(estado, limpar_tudo=True)
         msg_sem_dados("Carregue um ou mais arquivos de impedância para iniciar a análise.")
         return
 
@@ -2658,10 +2889,11 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     usar_virgula = bool(cfg_efetivo.get("usar_virgula", True))
 
     espectros: List[EspectroImpedanciaCarregado] = []
+    assinaturas_arqs: List[str] = []
     diag_mostrado = False
     for arq in entrada.arquivos:
-        esp = executar_com_aviso_ui(
-            ler_espectro_impedancia,
+        res_esp = executar_com_aviso_ui(
+            _ler_espectro_impedancia_ui,
             arq.getvalue(),
             nome_arquivo=str(arq.name),
             opcoes=entrada.opcoes,
@@ -2670,13 +2902,16 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             contexto=f"leitura de '{arq.name}'",
             fallback=None,
         )
-        if esp is not None:
+        if res_esp is not None:
+            esp, sig_arq = res_esp
             espectros.append(esp)
+            assinaturas_arqs.append(sig_arq)
             if not diag_mostrado and entrada.slot_diag is not None:
                 exibir_diagnostico_leitura(entrada.slot_diag, esp.leitura_meta, str(arq.name))
                 diag_mostrado = True
 
     if not espectros:
+        _podar_estado_impsol(estado, limpar_tudo=True)
         return
 
     extra_cols = [
@@ -2692,6 +2927,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         estado,
         extra_colunas_leitura=extra_cols,
         expanded=False,
+        assinaturas_arquivos=assinaturas_arqs,
     )
 
     pares_ativos = [
@@ -2700,6 +2936,8 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         if ok
     ]
     if not pares_ativos:
+        estado.pop("cache_zip", None)
+        limpar_estado_controle_series(estado.key("series"))
         msg_sem_dados("Ative ao menos um espectro na tabela de metadados acima.")
         return
 
@@ -2734,19 +2972,29 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         cfg_efetivo,
         estado.key("series"),
     )
+    chave_slider_imp = estado.key("freq_slider", f"{log_min:.2f}_{log_max:.2f}") if log_max > log_min else None
+    tags_ativas_imp = {
+        mapa_itens_imp[serie_cfg["nome_original"]][2]
+        for serie_cfg in cfg_series_imp
+    }
+    _podar_estado_impsol(
+        estado,
+        tags_ativas=tags_ativas_imp,
+        chave_slider_ativa=chave_slider_imp,
+    )
 
     pares_ordenados: List[Tuple[EspectroImpedanciaCarregado, MetadadosArquivo]] = []
     configs_curvas: List[Dict[str, Any]] = []
 
     with st.expander("✂️ Janela de Frequência, Visibilidade e Marcadores por Curva", expanded=True):
-        if log_max > log_min:
+        if chave_slider_imp is not None:
             faixa_log = st.slider(
                 "Recortar Janela de Frequência Exibida — log₁₀(f / Hz)",
                 min_value=log_min,
                 max_value=log_max,
                 value=(log_min, log_max),
                 step=0.1,
-                key=estado.key("freq_slider", f"{log_min:.2f}_{log_max:.2f}"),
+                key=chave_slider_imp,
             )
             if abs(float(faixa_log[0]) - log_min) > 1e-9 or abs(float(faixa_log[1]) - log_max) > 1e-9:
                 faixa_log_efetiva = (float(faixa_log[0]), float(faixa_log[1]))
@@ -2827,13 +3075,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         meta_ed = item["meta"]
         rotulo = str(item["label"])
 
-        met = extrair_metricas_impedancia(
+        met = _extrair_metricas_impedancia_ui(
             esp,
             freq_refs=(f_ref_bf, f_ref_mf, f_ref_af),
             geometria=geometria,
             excluir_duvidosos=excluir_duv,
         )
-        df_proc = calcular_grandezas_impedancia(esp.df, geometria=geometria)
+        df_proc = _calcular_grandezas_impedancia_ui(esp.df, geometria=geometria)
         for col_f in ("flag_indutivo", "flag_zre_negativo", "flag_ruido_extremo", "flag_qualidade_duvidosa"):
             if col_f in esp.df.columns:
                 df_proc[col_f] = esp.df[col_f]
@@ -2951,6 +3199,11 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             if k_opt in opts_salvas:
                 opts[k_opt] = opts_salvas[k_opt]
     estado.set("opts_subabas", opts)
+
+    rotulos_ativos_imp = [p["label"] for p in espectros_proc]
+    _podar_estado_impsol(estado, rotulos_ativos=rotulos_ativos_imp)
+    if opts.get("ref_comp_lbl") not in rotulos_ativos_imp:
+        opts["ref_comp_lbl"] = ""
 
     subaba_ativa = seletor_abas_lazy(
         _SUBABAS_IMPSOL,

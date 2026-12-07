@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import asdict
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, MutableMapping, Optional, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -23,6 +23,7 @@ import pandas as pd
 import streamlit as st
 
 from core import resultados as registro_central
+from core.addon_utils import dict_para_meta_leitura, meta_leitura_para_dict
 from core.eis_core import (
     MODELOS_EEC,
     MODOS_PESO_EEC,
@@ -60,6 +61,7 @@ from core.ui import (
     cabecalho_secao,
     chave,
     linha_metricas,
+    limpar_estado_controle_series,
     msg_aviso,
     msg_erro_leitura,
     msg_sem_dados,
@@ -75,6 +77,96 @@ ORDER = 60
 
 _KEY = "eisq"
 _ORIGEM_REGISTRO = "addon_eis_quantitativo"
+
+
+@st.cache_data(show_spinner=False, max_entries=64)
+def _ler_csv_eis_cached(
+    sha1_bytes: str,
+    nome_arquivo: str,
+    opcoes_tup: Tuple[str, str, str, int],
+    inverter_sinal_zim: Optional[bool],
+    _conteudo_bytes: bytes,
+) -> Dict[str, Any]:
+    """Lê espectro EIS (Camada 2) retornando apenas `DataFrame` e tipos primitivos."""
+    del sha1_bytes
+    esp = ler_csv_eis(
+        _conteudo_bytes,
+        nome_arquivo=nome_arquivo,
+        opcoes=OpcoesParser(*opcoes_tup),
+        inverter_sinal_zim=inverter_sinal_zim,
+    )
+    return {
+        "df": esp.df,
+        "metadados": asdict(esp.metadados),
+        "leitura_meta": meta_leitura_para_dict(esp.leitura_meta),
+        "colunas_mapeadas": dict(esp.colunas_mapeadas),
+        "sinal_zim_invertido": bool(esp.sinal_zim_invertido),
+        "avisos": list(esp.avisos),
+    }
+
+
+def _ler_csv_eis_ui(
+    conteudo_bytes: bytes,
+    *,
+    nome_arquivo: str,
+    opcoes: OpcoesParser,
+    inverter_sinal_zim: Optional[bool],
+) -> Tuple[EspectroEIS, str]:
+    sha1 = hashlib.sha1(conteudo_bytes).hexdigest()
+    dados = _ler_csv_eis_cached(
+        sha1,
+        nome_arquivo,
+        opcoes.to_cache_tuple(),
+        inverter_sinal_zim,
+        conteudo_bytes,
+    )
+    esp = EspectroEIS(
+        df=dados["df"].copy(),
+        metadados=MetadadosEIS(**dados["metadados"]),
+        leitura_meta=dict_para_meta_leitura(dados["leitura_meta"]),
+        colunas_mapeadas=dict(dados["colunas_mapeadas"]),
+        sinal_zim_invertido=bool(dados["sinal_zim_invertido"]),
+        avisos=list(dados["avisos"]),
+    )
+    return esp, f"{len(conteudo_bytes)}:{sha1[:16]}"
+
+
+def _podar_estado_eisq(
+    *,
+    manter_editor: Optional[str] = None,
+    manter_bode: Optional[str] = None,
+    limpar_tudo: bool = False,
+    store: Optional[MutableMapping[str, Any]] = None,
+) -> int:
+    """Remove caches e chaves órfãs do módulo EIS Quantitativo ao remover/trocar arquivos."""
+    alvo = st.session_state if store is None else store
+    pref_ed = f"{chave(_KEY, 'editor_meta')}_"
+    pref_bode = chave(_KEY, "bode_sel_ch")
+    key_res = chave(_KEY, "res_sel")
+    removidas = 0
+
+    if limpar_tudo:
+        if alvo.pop("eisq_zip_cache", None) is not None:
+            removidas += 1
+        removidas += limpar_estado_controle_series(chave(_KEY, "series"), estado=alvo)
+        for k in list(alvo.keys()):
+            if not isinstance(k, str):
+                continue
+            if k.startswith(pref_ed) or k == pref_bode or k.startswith(f"{pref_bode}_") or k == key_res:
+                del alvo[k]
+                removidas += 1
+        return removidas
+
+    for k in list(alvo.keys()):
+        if not isinstance(k, str):
+            continue
+        if manter_editor is not None and k.startswith(pref_ed) and k != manter_editor:
+            del alvo[k]
+            removidas += 1
+        elif manter_bode is not None and (k == pref_bode or (k.startswith(f"{pref_bode}_") and k != manter_bode)):
+            del alvo[k]
+            removidas += 1
+    return removidas
 
 
 @st.cache_data(show_spinner=False, max_entries=128)
@@ -622,6 +714,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         key_uploader=chave(_KEY, "uploader"),
     )
     if entrada.vazia:
+        _podar_estado_eisq(limpar_tudo=True)
         msg_sem_dados("Carregue um ou mais espectros EIS (.csv) acima para iniciar a análise quantitativa.")
         return
 
@@ -722,18 +815,20 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         cfg_efetivo = aplicar_preset_cfg(cfg_plot, preset_id, palette_override=pal_override)
         usar_virgula = bool(cfg_efetivo.get("usar_virgula", True))
 
-    # Leitura isolada por arquivo
+    # Leitura isolada por arquivo (com cache por SHA-1 na Camada 2)
     espectros: List[EspectroEIS] = []
+    digests_arqs: List[str] = []
     diag_mostrado = False
     for arq in entrada.arquivos:
         try:
-            esp = ler_csv_eis(
+            esp, dig_arq = _ler_csv_eis_ui(
                 arq.getvalue(),
                 nome_arquivo=arq.name,
                 opcoes=entrada.opcoes,
                 inverter_sinal_zim=flag_zim,
             )
             espectros.append(esp)
+            digests_arqs.append(dig_arq)
             if not diag_mostrado and entrada.slot_diag is not None:
                 exibir_diagnostico_leitura(entrada.slot_diag, esp.leitura_meta, arq.name)
                 diag_mostrado = True
@@ -741,6 +836,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             msg_erro_leitura(arq.name, exc, contexto="espectro EIS")
 
     if not espectros:
+        _podar_estado_eisq(limpar_tudo=True)
         return
 
     # Edição de metadados inferidos (amostra, condição/gás, tensão/amplitude)
@@ -767,11 +863,15 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 for e in espectros
             ]
         )
-        assin_arqs = "|".join(f"{e.metadados.arquivo}:{len(e.df)}" for e in espectros)
+        assin_arqs = "|".join(
+            f"{e.metadados.arquivo}:{len(e.df)}:{dig}" for e, dig in zip(espectros, digests_arqs)
+        )
         chave_ed = hashlib.sha1(assin_arqs.encode("utf-8")).hexdigest()[:10]
+        chave_ed_atual = chave(_KEY, "editor_meta", chave_ed)
+        _podar_estado_eisq(manter_editor=chave_ed_atual)
         df_meta_edit = st.data_editor(
             df_meta_in,
-            key=chave(_KEY, "editor_meta", chave_ed),
+            key=chave_ed_atual,
             hide_index=True,
             use_container_width=True,
             num_rows="fixed",
@@ -806,6 +906,8 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         espectros_ativos.append(esp)
 
     if not espectros_ativos:
+        st.session_state.pop("eisq_zip_cache", None)
+        limpar_estado_controle_series(chave(_KEY, "series"))
         msg_aviso("Nenhum espectro marcado como ativo na tabela de metadados.")
         return
 
@@ -997,12 +1099,15 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             plt.close(fig_nyq)
 
     elif subaba_eisq == _SUBABAS_EISQ[1]:
+        sig_bode = hashlib.sha1("|".join(chaves_ord).encode("utf-8")).hexdigest()[:10]
+        chave_bode = chave(_KEY, "bode_sel_ch", sig_bode)
+        _podar_estado_eisq(manter_bode=chave_bode)
         sel_bode = st.multiselect(
             "Selecionar amostras/condições para comparar no Bode",
             options=chaves_ord,
             default=chaves_ord,
             format_func=lambda ch: f"{rotulos_mapa_bode.get(ch, ch)} [{por_chave_eisq[ch].espectro.metadados.arquivo}]",
-            key=chave(_KEY, "bode_sel_ch"),
+            key=chave_bode,
         )
         if not sel_bode:
             msg_aviso("Selecione ao menos um espectro para gerar o diagrama de Bode.")
@@ -1020,17 +1125,20 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             plt.close(fig_bode)
 
     else:
-        idx_res = st.selectbox(
+        key_res = chave(_KEY, "res_sel")
+        if key_res in st.session_state and st.session_state[key_res] not in chaves_ord:
+            st.session_state.pop(key_res, None)
+        ch_sel_ui = st.selectbox(
             "Selecionar espectro para diagnóstico de resíduos",
-            options=list(range(len(analises_ord))),
-            format_func=lambda idx: (
-                f"{rotulos_mapa_bode.get(chaves_ord[idx], chaves_ord[idx])} "
-                f"[{analises_ord[idx].espectro.metadados.arquivo}]"
+            options=chaves_ord,
+            format_func=lambda ch: (
+                f"{rotulos_mapa_bode.get(ch, ch)} "
+                f"[{por_chave_eisq[ch].espectro.metadados.arquivo}]"
             ),
-            key=chave(_KEY, "res_sel"),
+            key=key_res,
         )
-        an_sel = analises_ord[idx_res]
-        ch_sel = chaves_ord[idx_res]
+        ch_sel = str(ch_sel_ui) if ch_sel_ui in por_chave_eisq else chaves_ord[0]
+        an_sel = por_chave_eisq[ch_sel]
         rot_sel_custom = rotulos_mapa_nyq.get(ch_sel)
         opcoes_modo = ["ambos", "kk", "ajuste"] if an_sel.ajuste is not None else ["kk"]
         rot_modo = {"ambos": "KK + Ajuste EEC", "kk": "Somente Kramers-Kronig", "ajuste": "Somente Ajuste EEC"}
@@ -1049,11 +1157,12 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             titulo=f"Diagnóstico de Resíduos — {rot_sel_custom}" if rot_sel_custom else None,
         )
         st.pyplot(fig_res)
+        tag_res = hashlib.md5(ch_sel.encode("utf-8")).hexdigest()[:8]
         botao_download_figura(
             fig_res,
             f"Residuos_{an_sel.espectro.metadados.amostra}_{an_sel.espectro.metadados.condicao}",
             cfg_efetivo,
-            chave(_KEY, "res_fig", idx_res),
+            chave(_KEY, "res_fig", tag_res),
         )
         plt.close(fig_res)
 

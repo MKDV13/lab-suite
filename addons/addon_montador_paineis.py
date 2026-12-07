@@ -14,7 +14,7 @@ import hashlib
 import io
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Mapping, MutableMapping, Optional, Sequence, Tuple, Union
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -384,6 +384,23 @@ def _decodificar_galeria_cacheada(itens: Sequence[Mapping[str, Any]]) -> List[np
     return arrays
 
 
+def _podar_chaves_titulos_painel(
+    estado: Any,
+    ids_ativos: set[str],
+    store: Optional[MutableMapping[str, Any]] = None,
+) -> int:
+    """Remove chaves `painel_tit_<id>` órfãs de itens removidos ou descartados da galeria."""
+    alvo = st.session_state if store is None else store
+    pref_tit = f"{estado.key('tit')}_"
+    validas = {estado.key("tit", iid) for iid in ids_ativos}
+    removidas = 0
+    for k in list(alvo.keys()):
+        if isinstance(k, str) and k.startswith(pref_tit) and k not in validas:
+            del alvo[k]
+            removidas += 1
+    return removidas
+
+
 def _ao_renomear_item(item_id: str, key_widget: str) -> None:
     novo = str(st.session_state.get(key_widget, "") or "").strip()
     if novo:
@@ -396,10 +413,12 @@ def _ao_mover_item(item_id: str, delta: int) -> None:
 
 def _ao_remover_item(item_id: str) -> None:
     remover_figura_painel(item_id)
+    st.session_state.pop(namespace_estado("painel").key("tit", item_id), None)
 
 
 def _ao_limpar_galeria() -> None:
     limpar_galeria_painel()
+    _podar_chaves_titulos_painel(namespace_estado("painel"), set())
 
 
 def _render_corpo(cfg_plot: dict) -> None:
@@ -445,6 +464,7 @@ def _render_corpo(cfg_plot: dict) -> None:
                     st.success(f"{adicionadas} imagem(ns) adicionada(s) à galeria do painel.")
 
     galeria = listar_figuras_painel()
+    _podar_chaves_titulos_painel(estado, {str(item["id"]) for item in galeria})
     ct1, ct2 = st.columns([3.0, 1.0])
     ct1.markdown(f"**Figuras na Galeria da Sessão:** `{len(galeria)}/{MAX_FIGURAS_PAINEL}`")
     ct2.button(
@@ -509,7 +529,7 @@ def _render_corpo(cfg_plot: dict) -> None:
                 "Tamanho do rótulo",
                 min_value=6,
                 max_value=28,
-                value=int(cfg_plot.get("font_labels", 12)),
+                value=max(6, min(28, int(cfg_plot.get("font_labels", 12)))),
                 step=1,
                 disabled=(estilo_sel == "nenhum"),
                 key=estado.key("tam_rotulo"),
@@ -616,7 +636,7 @@ def _render_corpo(cfg_plot: dict) -> None:
                     "Altura manual do painel (pol)",
                     min_value=2.0,
                     max_value=18.0,
-                    value=h_base,
+                    value=max(2.0, min(18.0, float(h_base))),
                     step=0.1,
                     key=estado.key("h_manual"),
                 )
