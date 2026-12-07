@@ -33,9 +33,13 @@ from core.addon_utils import (
     seletor_preset_ui,
 )
 from core.it_core import (
+    UNIDADES_FOTORESPOSTA_REGISTRO,
     analisar_dinamica_temporal_it,
     analisar_estabilidade_it,
+    analisar_fotoresposta_it,
     extrair_coluna_tensao_it,
+    montar_tabela_comparativa_fotoresposta,
+    plotar_comparacao_fotoresposta_it,
     plotar_dinamica_it,
     plotar_estabilidade_it,
     plotar_tensao_it,
@@ -54,6 +58,7 @@ from core.ui import (
     legenda_origin,
     ler_arquivos,
     limpar_estado_controle_series,
+    linha_metricas,
     msg_aviso,
     msg_sem_dados,
     nova_figura_origin,
@@ -68,6 +73,14 @@ ORDER = 20
 
 _ORIGEM_REGISTRO = "addon_it_transiente"
 _KEY_SERIES_IT = "ittrans"
+_KEY_SERIES_IT_FOTO = "itfoto"
+_MODO_SENSORES_IT = "sensores"
+_MODO_FOTORESPOSTA_IT = "fotoresposta"
+_MODOS_TRABALHO_IT: Tuple[str, str] = (_MODO_SENSORES_IT, _MODO_FOTORESPOSTA_IT)
+_ROTULOS_MODO_IT: Dict[str, str] = {
+    _MODO_SENSORES_IT: "Modo 1 — Sensores (COVs, Gases & Umidade)",
+    _MODO_FOTORESPOSTA_IT: "Modo 2 — Fotoresposta / Luz (AM 1,5G)",
+}
 _SERIE_IT_BRUTO = "Sinal Bruto (Com Drift)"
 _SERIE_IT_DERIVA = "Deriva de Base Estimada"
 _SERIE_IT_T90 = "Ponto t90"
@@ -798,6 +811,104 @@ def _nome_canonico_arquivo_it(nome_arquivo: str) -> str:
     return base or orig
 
 
+def _extrair_nomes_canonicos_it(nomes_arquivos: Sequence[str]) -> List[str]:
+    """Extrai nomes canônicos únicos sem extensão preservando os nomes originais dos arquivos."""
+    bases: List[str] = []
+    origs: List[str] = []
+    for raw in nomes_arquivos:
+        orig = str(raw or "").strip() or "Curva_Ixt"
+        origs.append(orig)
+        bases.append(_nome_canonico_arquivo_it(orig))
+
+    contagem_base: Dict[str, int] = {}
+    for b in bases:
+        contagem_base[b] = contagem_base.get(b, 0) + 1
+
+    candidatos: List[str] = []
+    for b, orig in zip(bases, origs):
+        if contagem_base[b] > 1 and orig != b:
+            candidatos.append(f"{b} [{orig}]")
+        else:
+            candidatos.append(b)
+
+    contagem_cand: Dict[str, int] = {}
+    for c in candidatos:
+        contagem_cand[c] = contagem_cand.get(c, 0) + 1
+
+    vistos: Dict[str, int] = {}
+    unicos: List[str] = []
+    for c in candidatos:
+        if contagem_cand[c] == 1:
+            unicos.append(c)
+        else:
+            k = vistos.get(c, 0) + 1
+            vistos[c] = k
+            unicos.append(f"{c} (#{k})")
+    return unicos
+
+
+def aplicar_config_series_it(
+    ativas: Sequence[Mapping[str, Any]],
+    cfg_series: Sequence[Mapping[str, str]],
+) -> List[Dict[str, Any]]:
+    """
+    Aplica ordem, rótulos de legenda e cores sobre curvas I×t ativas sem mutar
+    `nome` (arquivo original) nem `nome_canonico`.
+    """
+    por_nome: Dict[str, Mapping[str, Any]] = {}
+    for item in ativas or ():
+        nome_can = str(item.get("nome_canonico") or item.get("nome") or "")
+        if nome_can and nome_can not in por_nome:
+            por_nome[nome_can] = item
+
+    saida: List[Dict[str, Any]] = []
+    for serie_cfg in cfg_series or ():
+        nome_can = str(serie_cfg.get("nome_original") or "")
+        if nome_can not in por_nome:
+            continue
+        copia = dict(por_nome[nome_can])
+        copia["nome_canonico"] = nome_can
+        copia["label"] = str(serie_cfg.get("rotulo") or nome_can)
+        copia["color"] = str(serie_cfg.get("cor") or "#000000")
+        saida.append(copia)
+    return saida
+
+
+def _parsear_janelas_it(texto: str) -> List[Tuple[float, float]]:
+    """Converte string '1-2, 3-4, ...' em lista de intervalos válidos `(ini, fim)`."""
+    janelas: List[Tuple[float, float]] = []
+    for bloco in str(texto or "").split(","):
+        if "-" not in bloco:
+            continue
+        partes = bloco.strip().split("-")
+        if len(partes) != 2:
+            continue
+        try:
+            ini, fim = float(partes[0]), float(partes[1])
+            if np.isfinite(ini) and np.isfinite(fim) and fim > ini:
+                janelas.append((ini, fim))
+        except ValueError:
+            continue
+    return janelas
+
+
+def _gerar_janelas_periodicas_it(
+    t_ini: float,
+    dur_on: float,
+    dur_off: float,
+    n_ciclos: int,
+) -> List[Tuple[float, float]]:
+    """Gera janelas periódicas `(ini, ini + dur_on)` puras para ciclos ON/OFF."""
+    janelas: List[Tuple[float, float]] = []
+    passo = float(dur_on) + float(dur_off)
+    if float(dur_on) <= 0.0 or passo <= 0.0 or int(n_ciclos) <= 0:
+        return janelas
+    for k_c in range(int(n_ciclos)):
+        ini = float(t_ini) + k_c * passo
+        janelas.append((ini, ini + float(dur_on)))
+    return janelas
+
+
 def listar_series_ativas_it(
     nome_canonico: str,
     *,
@@ -817,11 +928,13 @@ def listar_series_ativas_it(
 def _podar_estado_it(
     estado: Any,
     *,
+    modo_ativo: Optional[str] = None,
+    assin_arqs_foto_ativa: Optional[str] = None,
     limpar_series: bool = False,
     store: Optional[MutableMapping[str, Any]] = None,
 ) -> int:
-    """Remove chaves legadas de legenda/cor I×t e limpa controle de séries quando vazio."""
-    del estado
+    """Remove chaves órfãs por modo em I×t e limpa somente o prefixo de séries do modo vazio."""
+    pref_estado = str(getattr(estado, "prefixo", "it") or "it").strip()
     st_state = st.session_state if store is None else store
     removidas = 0
     for chave_leg in ("it_leg", "it_cor_c"):
@@ -829,12 +942,78 @@ def _podar_estado_it(
             del st_state[chave_leg]
             removidas += 1
 
-    if limpar_series:
-        removidas += limpar_estado_controle_series(_KEY_SERIES_IT, estado=st_state)
-        for chave_limpar in ("it_slider_corte", "it_cov_sel_todos", "it_cov_sel_sem_1o"):
-            if chave_limpar in st_state:
-                del st_state[chave_limpar]
+    pref_foto_sel = f"{pref_estado}_foto_sel_files_"
+    chave_foto_sel_at = f"{pref_foto_sel}{assin_arqs_foto_ativa}" if assin_arqs_foto_ativa else None
+    pref_foto_lim = f"{pref_estado}_foto_lim_"
+    chave_slider_foto = f"{pref_estado}_slider_corte_{_MODO_FOTORESPOSTA_IT}"
+
+    for k in list(st_state.keys()):
+        if not isinstance(k, str):
+            continue
+        if k.startswith(pref_foto_sel):
+            if (
+                modo_ativo == _MODO_SENSORES_IT
+                or (limpar_series and modo_ativo == _MODO_FOTORESPOSTA_IT)
+                or (chave_foto_sel_at is not None and k != chave_foto_sel_at)
+            ):
+                del st_state[k]
                 removidas += 1
+        elif k.startswith(pref_foto_lim):
+            if modo_ativo == _MODO_SENSORES_IT or (limpar_series and modo_ativo == _MODO_FOTORESPOSTA_IT):
+                del st_state[k]
+                removidas += 1
+
+    if modo_ativo == _MODO_FOTORESPOSTA_IT:
+        for k_sens in ("it_slider_corte", "it_cov_sel_todos", "it_cov_sel_sem_1o"):
+            if k_sens in st_state:
+                del st_state[k_sens]
+                removidas += 1
+    elif modo_ativo == _MODO_SENSORES_IT:
+        if chave_slider_foto in st_state:
+            del st_state[chave_slider_foto]
+            removidas += 1
+
+    if limpar_series:
+        if modo_ativo == _MODO_FOTORESPOSTA_IT:
+            removidas += limpar_estado_controle_series(_KEY_SERIES_IT_FOTO, estado=st_state)
+            if chave_slider_foto in st_state:
+                del st_state[chave_slider_foto]
+                removidas += 1
+        else:
+            removidas += limpar_estado_controle_series(_KEY_SERIES_IT, estado=st_state)
+            for chave_limpar in ("it_slider_corte", "it_cov_sel_todos", "it_cov_sel_sem_1o"):
+                if chave_limpar in st_state:
+                    del st_state[chave_limpar]
+                    removidas += 1
+        for suf_zip in ("cache_zip", "zip_bytes", "zip_sig"):
+            k_zip = f"{pref_estado}_{suf_zip}"
+            if k_zip in st_state:
+                del st_state[k_zip]
+                removidas += 1
+    return removidas
+
+
+def _ao_trocar_modo_it(
+    estado: Any,
+    store: Optional[MutableMapping[str, Any]] = None,
+) -> int:
+    """Callback `on_change` ao alternar entre Sensores e Fotoresposta sem `st.rerun()` global."""
+    st_state = st.session_state if store is None else store
+    pref_estado = str(getattr(estado, "prefixo", "it") or "it").strip()
+    chave_modo = f"{pref_estado}_modo_trabalho"
+    modo_bruto = st_state.get(chave_modo, _MODO_SENSORES_IT)
+    modo_atual = str(modo_bruto) if modo_bruto in _MODOS_TRABALHO_IT else _MODO_SENSORES_IT
+    removidas = _podar_estado_it(
+        estado,
+        modo_ativo=modo_atual,
+        limpar_series=False,
+        store=st_state,
+    )
+    for suf_zip in ("cache_zip", "zip_bytes", "zip_sig"):
+        k_zip = f"{pref_estado}_{suf_zip}"
+        if k_zip in st_state:
+            del st_state[k_zip]
+            removidas += 1
     return removidas
 
 
@@ -1097,59 +1276,60 @@ def _render_bloco_grafico(
         df_serie_export["Linha_Base_Estimada (uA)"] = curva_base_b * 1e6
 
     df_mc: Optional[pd.DataFrame] = None
-    cg_it, cm_it = st.columns([2.15, 1.15])
-    with cg_it:
-        st.pyplot(fig_it)
-    with cm_it:
-        botao_download_figura(fig_it, f"Ixt_{legenda_it}_{sufixo_key}", cfg_plot, f"it_fig_{sufixo_key}")
-
-        botao_download_csv(
-            df_serie_export,
-            f"Serie_Temporal_Ixt_{legenda_it}_{sufixo_key}",
-            cfg_plot,
-            f"it_serie_{sufixo_key}",
-            label="📈 Baixar Série Temporal Processada (.CSV)",
-        )
-
-        if metricas_ciclos:
-            st.markdown("#### Cinética por Ciclo (`t90` & `t_rec90`)")
-            df_mc = pd.DataFrame(metricas_ciclos)
-            df_mc.insert(0, "Amostra", legenda_it)
-            if nome_arquivo_it:
-                df_mc.insert(1, "Arquivo", nome_arquivo_it)
-            st.dataframe(df_mc, use_container_width=True, hide_index=True)
-
-            mc1, mc2 = st.columns(2)
-            if df_mc["Sensib. ΔI/I₀ (%)"].notna().any():
-                mc1.metric("Sensib. Média", f"{fmt_num(float(df_mc['Sensib. ΔI/I₀ (%)'].mean()), 2, usar_virgula)} %")
-            if df_mc["Recuperação (%)"].notna().any():
-                mc2.metric("Recuperação Média", f"{fmt_num(float(df_mc['Recuperação (%)'].mean()), 1, usar_virgula)} %")
-
-            mc3, mc4 = st.columns(2)
-            if df_mc["t90 (s)"].notna().any():
-                mc3.metric("t90 Médio", f"{fmt_num(float(df_mc['t90 (s)'].mean()), 1, usar_virgula)} s")
-            if df_mc["t_rec90 (s)"].notna().any():
-                mc4.metric("t_rec90 Médio", f"{fmt_num(float(df_mc['t_rec90 (s)'].mean()), 1, usar_virgula)} s")
-            else:
-                mc4.metric("t_rec90 Médio", "< 90%")
+    try:
+        cg_it, cm_it = st.columns([2.15, 1.15])
+        with cg_it:
+            st.pyplot(fig_it)
+        with cm_it:
+            botao_download_figura(fig_it, f"Ixt_{legenda_it}_{sufixo_key}", cfg_plot, f"it_fig_{sufixo_key}")
 
             botao_download_csv(
-                df_mc,
-                f"Metricas_Ciclos_Ixt_{legenda_it}_{sufixo_key}",
+                df_serie_export,
+                f"Serie_Temporal_Ixt_{legenda_it}_{sufixo_key}",
                 cfg_plot,
-                f"it_ciclos_{sufixo_key}",
-                label="📊 Baixar Métricas dos Ciclos (.CSV)",
+                f"it_serie_{sufixo_key}",
+                label="📈 Baixar Série Temporal Processada (.CSV)",
             )
 
-        _render_bloco_covs(
-            sufixo_key=sufixo_key,
-            legenda_it=legenda_it,
-            covs_rotulo=covs_rotulo,
-            usar_virgula=usar_virgula,
-            cfg_plot=cfg_plot,
-        )
+            if metricas_ciclos:
+                st.markdown("#### Cinética por Ciclo (`t90` & `t_rec90`)")
+                df_mc = pd.DataFrame(metricas_ciclos)
+                df_mc.insert(0, "Amostra", legenda_it)
+                if nome_arquivo_it:
+                    df_mc.insert(1, "Arquivo", nome_arquivo_it)
+                st.dataframe(df_mc, use_container_width=True, hide_index=True)
 
-    plt.close(fig_it)
+                mc1, mc2 = st.columns(2)
+                if df_mc["Sensib. ΔI/I₀ (%)"].notna().any():
+                    mc1.metric("Sensib. Média", f"{fmt_num(float(df_mc['Sensib. ΔI/I₀ (%)'].mean()), 2, usar_virgula)} %")
+                if df_mc["Recuperação (%)"].notna().any():
+                    mc2.metric("Recuperação Média", f"{fmt_num(float(df_mc['Recuperação (%)'].mean()), 1, usar_virgula)} %")
+
+                mc3, mc4 = st.columns(2)
+                if df_mc["t90 (s)"].notna().any():
+                    mc3.metric("t90 Médio", f"{fmt_num(float(df_mc['t90 (s)'].mean()), 1, usar_virgula)} s")
+                if df_mc["t_rec90 (s)"].notna().any():
+                    mc4.metric("t_rec90 Médio", f"{fmt_num(float(df_mc['t_rec90 (s)'].mean()), 1, usar_virgula)} s")
+                else:
+                    mc4.metric("t_rec90 Médio", "< 90%")
+
+                botao_download_csv(
+                    df_mc,
+                    f"Metricas_Ciclos_Ixt_{legenda_it}_{sufixo_key}",
+                    cfg_plot,
+                    f"it_ciclos_{sufixo_key}",
+                    label="📊 Baixar Métricas dos Ciclos (.CSV)",
+                )
+
+            _render_bloco_covs(
+                sufixo_key=sufixo_key,
+                legenda_it=legenda_it,
+                covs_rotulo=covs_rotulo,
+                usar_virgula=usar_virgula,
+                cfg_plot=cfg_plot,
+            )
+    finally:
+        plt.close(fig_it)
     return {
         "construtor_fig": _gerar_fig_bloco,
         "df_serie": df_serie_export,
@@ -1237,28 +1417,30 @@ def _render_bloco_estabilidade_it(
         }
     )
 
-    cg, cm = st.columns([2.0, 1.2])
-    with cg:
-        st.pyplot(fig_est)
-    with cm:
-        st.metric("I(t₀) de Referência", f"{fmt_cientifico(res_est['i_t0_a'], 3, None, usar_virgula)} A")
-        st.metric("Razão Final I / I(t₀)", fmt_num(res_est["razao_final_i_i0"], 4, usar_virgula))
-        st.metric("Variação Acumulada Final", f"{fmt_num(res_est['variacao_acumulada_final_pct'], 2, usar_virgula)} %")
-        st.metric("Variação Máx. |ΔI/I(t₀)|", f"{fmt_num(res_est['variacao_max_abs_pct'], 2, usar_virgula)} %")
-        if np.isfinite(res_est["cov_patamar_pct"]):
-            st.metric("CoV no Patamar Ativo", f"{fmt_num(res_est['cov_patamar_pct'], 2, usar_virgula)} %")
-        st.caption(
-            f"Pontos analisados no patamar: `{res_est['n_pontos_patamar']}` / `{res_est['n_pontos_brutos']}` brutos."
-        )
-        botao_download_figura(fig_est, f"Estabilidade_Ixt_{legenda_it}", cfg_efetivo, estado.key("est_fig"))
-        botao_download_csv(
-            df_est_csv,
-            f"Estabilidade_Ixt_{legenda_it}",
-            cfg_efetivo,
-            estado.key("est_csv"),
-            label="📊 Baixar Estabilidade I/I₀ (.CSV)",
-        )
-    plt.close(fig_est)
+    try:
+        cg, cm = st.columns([2.0, 1.2])
+        with cg:
+            st.pyplot(fig_est)
+        with cm:
+            st.metric("I(t₀) de Referência", f"{fmt_cientifico(res_est['i_t0_a'], 3, None, usar_virgula)} A")
+            st.metric("Razão Final I / I(t₀)", fmt_num(res_est["razao_final_i_i0"], 4, usar_virgula))
+            st.metric("Variação Acumulada Final", f"{fmt_num(res_est['variacao_acumulada_final_pct'], 2, usar_virgula)} %")
+            st.metric("Variação Máx. |ΔI/I(t₀)|", f"{fmt_num(res_est['variacao_max_abs_pct'], 2, usar_virgula)} %")
+            if np.isfinite(res_est["cov_patamar_pct"]):
+                st.metric("CoV no Patamar Ativo", f"{fmt_num(res_est['cov_patamar_pct'], 2, usar_virgula)} %")
+            st.caption(
+                f"Pontos analisados no patamar: `{res_est['n_pontos_patamar']}` / `{res_est['n_pontos_brutos']}` brutos."
+            )
+            botao_download_figura(fig_est, f"Estabilidade_Ixt_{legenda_it}", cfg_efetivo, estado.key("est_fig"))
+            botao_download_csv(
+                df_est_csv,
+                f"Estabilidade_Ixt_{legenda_it}",
+                cfg_efetivo,
+                estado.key("est_csv"),
+                label="📊 Baixar Estabilidade I/I₀ (.CSV)",
+            )
+    finally:
+        plt.close(fig_est)
 
     return {
         "construtor_fig": _gerar_fig_estab,
@@ -1339,27 +1521,29 @@ def _render_bloco_dinamica_it(
         }
     )
 
-    cg, cm = st.columns([2.0, 1.2])
-    with cg:
-        st.pyplot(fig_din)
-    with cm:
-        st.metric("Taxa de Deriva", f"{fmt_num(res_din['taxa_deriva_pct_min'], 3, usar_virgula)} %/min")
-        st.metric("dI/dt Médio", f"{fmt_cientifico(res_din['di_dt_media_a_s'], 2, None, usar_virgula)} A/s")
-        st.metric("Picos / Vales Detectados", f"{res_din['n_picos']} / {res_din['n_vales']}")
-        if res_din["n_picos"] > 0 and res_din["n_vales"] > 0:
-            st.metric("Modulação Pico–Vale", f"{fmt_num(res_din['modulacao_pct'], 2, usar_virgula)} %")
-        if np.isfinite(res_din["periodo_medio_s"]):
-            st.metric("Período Médio", f"{fmt_num(res_din['periodo_medio_s'], 1, usar_virgula)} s")
+    try:
+        cg, cm = st.columns([2.0, 1.2])
+        with cg:
+            st.pyplot(fig_din)
+        with cm:
+            st.metric("Taxa de Deriva", f"{fmt_num(res_din['taxa_deriva_pct_min'], 3, usar_virgula)} %/min")
+            st.metric("dI/dt Médio", f"{fmt_cientifico(res_din['di_dt_media_a_s'], 2, None, usar_virgula)} A/s")
+            st.metric("Picos / Vales Detectados", f"{res_din['n_picos']} / {res_din['n_vales']}")
+            if res_din["n_picos"] > 0 and res_din["n_vales"] > 0:
+                st.metric("Modulação Pico–Vale", f"{fmt_num(res_din['modulacao_pct'], 2, usar_virgula)} %")
+            if np.isfinite(res_din["periodo_medio_s"]):
+                st.metric("Período Médio", f"{fmt_num(res_din['periodo_medio_s'], 1, usar_virgula)} s")
 
-        botao_download_figura(fig_din, f"Dinamica_Ixt_{legenda_it}", cfg_efetivo, estado.key("din_fig"))
-        botao_download_csv(
-            df_din_csv,
-            f"Dinamica_dIdt_Ixt_{legenda_it}",
-            cfg_efetivo,
-            estado.key("din_csv"),
-            label="📊 Baixar dI/dt e Deriva (.CSV)",
-        )
-    plt.close(fig_din)
+            botao_download_figura(fig_din, f"Dinamica_Ixt_{legenda_it}", cfg_efetivo, estado.key("din_fig"))
+            botao_download_csv(
+                df_din_csv,
+                f"Dinamica_dIdt_Ixt_{legenda_it}",
+                cfg_efetivo,
+                estado.key("din_csv"),
+                label="📊 Baixar dI/dt e Deriva (.CSV)",
+            )
+    finally:
+        plt.close(fig_din)
 
     return {
         "construtor_fig": _gerar_fig_din,
@@ -1368,18 +1552,546 @@ def _render_bloco_dinamica_it(
     }
 
 
+def _render_modo_fotoresposta_it(
+    *,
+    estado: Any,
+    entrada: Any,
+    cfg_plot: dict,
+    coletor: ColetorResultados,
+) -> None:
+    """Renderiza o Modo 2 dedicado a fotoresposta sob iluminação AM 1,5G e comparação multi-amostra."""
+    if entrada.vazia:
+        _podar_estado_it(estado, modo_ativo=_MODO_FOTORESPOSTA_IT, limpar_series=True)
+        with st.expander("☀️ Pré-visualização — Fotoresposta / Luz (AM 1,5G)", expanded=False):
+            st.caption(
+                "Carregue uma ou mais curvas I × t para comparar amostras/condições com ciclos ON/OFF, "
+                "ganho ΔI/I_OFF (%), razão I_ON/I_OFF, retenção ciclo a ciclo e deriva."
+            )
+        msg_sem_dados("Carregue um ou mais arquivos I × t de fotoresposta para iniciar a comparação.")
+        return
+
+    lidos = ler_arquivos(entrada, extrair_keithley_it, contexto_erro="arquivo I×t (Fotoresposta)")
+    if not lidos:
+        _podar_estado_it(estado, modo_ativo=_MODO_FOTORESPOSTA_IT, limpar_series=True)
+        return
+
+    df_0, meta_0, info_escala_0 = lidos[0].resultado
+    _, col_v_0 = extrair_coluna_tensao_it(meta_0, df_0, info_escala_0)
+
+    with st.expander("☀️ Parâmetros de Fotoresposta (AM 1,5G), Ciclos ON/OFF e Estilo Visual", expanded=True):
+        info_v_txt = f" | Coluna de tensão detectada: `{col_v_0}`" if col_v_0 else ""
+        st.caption(
+            f"🔎 **Inspeção do 1º arquivo (`{lidos[0].nome}` · `{info_escala_0['col_i']}`):** "
+            f"mediana bruta = `{info_escala_0['mediana_abs_bruta']:.4g}` | "
+            f"Unidade sugerida: **`{info_escala_0['unidade_sugerida']}`**{info_v_txt}."
+        )
+
+        p1, p2, p3 = st.columns([1.35, 1.0, 1.0])
+        titulo_foto = p1.text_input(
+            "Título Superior do Gráfico (opcional)",
+            value="",
+            key=estado.key("foto_titulo"),
+        )
+        unid_i_bruta = p2.selectbox(
+            "Unidade de Corrente Bruta no Arquivo",
+            options=[
+                "A (Ampere — Padrão Keithley)",
+                "µA (Microampere)",
+                "mA (Miliampere)",
+                "nA (Nanoampere)",
+            ],
+            index=0,
+            key=estado.key("foto_unid_bruta"),
+        )
+        modo_y_foto = p3.selectbox(
+            "Grandeza Exibida no Eixo Y",
+            options=[
+                "Corrente Absoluta (µA)",
+                "Corrente Absoluta (nA)",
+                "Corrente Absoluta (mA)",
+                "Corrente Absoluta (A)",
+                "Resposta Relativa ΔI/I₀ (%)",
+                "Corrente Normalizada (I/I₀)",
+            ],
+            index=0,
+            key=estado.key("foto_modo_y"),
+        )
+
+        p4, p5, p6, p7 = st.columns(4)
+        unid_tempo_entrada = p4.selectbox(
+            "Unidade de Tempo no Arquivo",
+            ["Segundos (s)", "Minutos (min)", "Horas (h)"],
+            index=0,
+            key=estado.key("foto_t_in"),
+        )
+        unid_tempo_plot = p5.selectbox(
+            "Unidade de Tempo no Eixo X",
+            ["Minutos (min)", "Segundos (s)", "Horas (h)"],
+            index=0,
+            key=estado.key("foto_t_out"),
+        )
+        zerar_t0 = p6.checkbox("Zerar tempo inicial (t₀ = 0)", value=True, key=estado.key("foto_z_t0"))
+        descartar_ultimo = p7.checkbox(
+            "Descartar último ponto (queda final)",
+            value=True,
+            key=estado.key("foto_drop_last"),
+        )
+
+        st.markdown("**Janelas de Iluminação ON/OFF (AM 1,5G):**")
+        j1, j2, j3, j4, j5 = st.columns([1.2, 1.75, 0.7, 0.65, 0.65])
+        modo_ciclos_foto = j1.radio(
+            "Definição ON/OFF",
+            ["Lista Manual de Intervalos", "Periódico Automático", "Sem Faixas (Estabilidade Contínua)"],
+            index=0,
+            key=estado.key("foto_modo_ciclos"),
+        )
+
+        if unid_tempo_plot.startswith("Minutos"):
+            sigla_t_plot = "min"
+            fator_plot_para_seg = 60.0
+            lbl_x_foto = "Tempo em minutos"
+        elif unid_tempo_plot.startswith("Horas"):
+            sigla_t_plot = "h"
+            fator_plot_para_seg = 3600.0
+            lbl_x_foto = "Tempo (h)"
+        else:
+            sigla_t_plot = "s"
+            fator_plot_para_seg = 1.0
+            lbl_x_foto = "Tempo (s)"
+
+        janelas_luz: List[Tuple[float, float]] = []
+        if modo_ciclos_foto == "Lista Manual de Intervalos":
+            str_jan_foto = j2.text_input(
+                f"Pulsos de luz ({sigla_t_plot}) separados por vírgula:",
+                value="1-2, 3-4, 5-6",
+                key=estado.key("foto_str_jan"),
+            )
+            janelas_luz = _parsear_janelas_it(str_jan_foto)
+        elif modo_ciclos_foto == "Periódico Automático":
+            jc1, jc2, jc3, jc4 = j2.columns(4)
+            t_ini_1 = float(jc1.number_input("1º pulso ON", 0.0, 1e5, 1.0, step=0.5, key=estado.key("foto_p_ini")))
+            dur_on = float(jc2.number_input("Dur. ON", 0.01, 1e4, 1.0, step=0.5, key=estado.key("foto_p_on")))
+            dur_off = float(jc3.number_input("Dur. OFF", 0.01, 1e4, 1.0, step=0.5, key=estado.key("foto_p_off")))
+            n_ciclos_p = int(jc4.number_input("Nº Ciclos", 1, 100, 3, key=estado.key("foto_p_n")))
+            janelas_luz = _gerar_janelas_periodicas_it(t_ini_1, dur_on, dur_off, n_ciclos_p)
+
+        rotulo_luz = j3.text_input("Rótulo ON", value="AM 1,5G", key=estado.key("foto_rot_luz"))
+        rotulo_escuro = j4.text_input("Rótulo OFF", value="Escuro", key=estado.key("foto_rot_esc"))
+        cor_faixa_foto = j5.color_picker("Cor Faixa", value="#FFE082", key=estado.key("foto_cor_faixa"))
+
+        cfg_efetivo = seletor_preset_ui(cfg_plot, estado, mostrar_paleta=True)
+
+    usar_virgula = bool(cfg_efetivo.get("usar_virgula", True))
+    fator_t_in_sec = {"Segundos (s)": 1.0, "Minutos (min)": 60.0, "Horas (h)": 3600.0}[unid_tempo_entrada]
+    fator_i_bruta_si = {
+        "A (Ampere — Padrão Keithley)": 1.0,
+        "µA (Microampere)": 1e-6,
+        "mA (Miliampere)": 1e-3,
+        "nA (Nanoampere)": 1e-9,
+    }[unid_i_bruta]
+
+    nomes_can = _extrair_nomes_canonicos_it([arq_l.nome for arq_l in lidos])
+    curvas_foto: List[Dict[str, Any]] = []
+    for arq_l, nome_can in zip(lidos, nomes_can):
+        df_c, meta_c, info_c = arq_l.resultado
+        v_raw_c, _ = extrair_coluna_tensao_it(meta_c, df_c, info_c)
+        t_sec_c = df_c["Time_raw"].to_numpy(dtype=float) * fator_t_in_sec
+        i_si_c = df_c["Current_raw"].to_numpy(dtype=float) * fator_i_bruta_si
+        v_arr_c = v_raw_c.copy() if v_raw_c is not None else None
+        if zerar_t0 and len(t_sec_c) > 0:
+            t_sec_c = t_sec_c - t_sec_c[0]
+        if descartar_ultimo and len(t_sec_c) > 3:
+            t_sec_c = t_sec_c[:-1]
+            i_si_c = i_si_c[:-1]
+            if v_arr_c is not None:
+                v_arr_c = v_arr_c[:-1]
+        t_plot_c = t_sec_c / fator_plot_para_seg
+        if len(t_plot_c) < 2 or float(np.max(t_plot_c)) <= float(np.min(t_plot_c)):
+            continue
+        curvas_foto.append(
+            {
+                "nome": arq_l.nome,
+                "nome_canonico": nome_can,
+                "t_plot": t_plot_c,
+                "i_si": i_si_c,
+                "v_raw": v_arr_c,
+            }
+        )
+
+    if not curvas_foto:
+        _podar_estado_it(estado, modo_ativo=_MODO_FOTORESPOSTA_IT, limpar_series=True)
+        msg_aviso("Nenhuma curva I × t possui vetor de tempo válido para análise de fotoresposta.")
+        return
+
+    assin_arqs_foto = hashlib.sha1(
+        "|".join(f"{c['nome_canonico']}:{len(c['t_plot'])}" for c in curvas_foto).encode("utf-8")
+    ).hexdigest()[:10]
+    _podar_estado_it(
+        estado,
+        modo_ativo=_MODO_FOTORESPOSTA_IT,
+        assin_arqs_foto_ativa=assin_arqs_foto,
+    )
+
+    with st.expander("🔍 Seleção de Curvas / Condições Carregadas", expanded=len(curvas_foto) > 1):
+        nomes_disp_foto = [c["nome"] for c in curvas_foto]
+        selecionados_foto = st.multiselect(
+            "Arquivos incluídos na comparação:",
+            options=nomes_disp_foto,
+            default=nomes_disp_foto,
+            key=estado.key("foto_sel_files", assin_arqs_foto),
+        )
+
+    ativas_foto = [c for c in curvas_foto if c["nome"] in selecionados_foto]
+    if not ativas_foto:
+        _podar_estado_it(
+            estado,
+            modo_ativo=_MODO_FOTORESPOSTA_IT,
+            assin_arqs_foto_ativa=assin_arqs_foto,
+            limpar_series=True,
+        )
+        msg_sem_dados("Selecione pelo menos uma curva acima para gerar os resultados.")
+        return
+
+    cfg_series_foto = render_controle_series(
+        [c["nome_canonico"] for c in ativas_foto],
+        cfg_efetivo,
+        _KEY_SERIES_IT_FOTO,
+        titulo="🎨 Ordem, Legendas e Cores das Curvas de Fotoresposta",
+    )
+    ativas_ord = aplicar_config_series_it(ativas_foto, cfg_series_foto)
+    if not ativas_ord:
+        _podar_estado_it(
+            estado,
+            modo_ativo=_MODO_FOTORESPOSTA_IT,
+            assin_arqs_foto_ativa=assin_arqs_foto,
+            limpar_series=True,
+        )
+        return
+
+    t_min_abs = float(min(np.min(c["t_plot"]) for c in ativas_ord))
+    t_max_abs = float(max(np.max(c["t_plot"]) for c in ativas_ord))
+    if t_max_abs <= t_min_abs:
+        msg_aviso("O intervalo temporal das curvas selecionadas é constante.")
+        return
+
+    chave_sl_foto = estado.key("slider_corte", _MODO_FOTORESPOSTA_IT)
+    if chave_sl_foto in st.session_state:
+        prev_tf = st.session_state[chave_sl_foto]
+        if isinstance(prev_tf, (tuple, list)) and len(prev_tf) == 2:
+            try:
+                p0, p1 = float(prev_tf[0]), float(prev_tf[1])
+                c0 = float(min(max(p0, t_min_abs), t_max_abs))
+                c1 = float(min(max(p1, t_min_abs), t_max_abs))
+                st.session_state[chave_sl_foto] = (c0, c1) if c1 > c0 else (t_min_abs, t_max_abs)
+            except (TypeError, ValueError):
+                st.session_state[chave_sl_foto] = (t_min_abs, t_max_abs)
+        else:
+            st.session_state[chave_sl_foto] = (t_min_abs, t_max_abs)
+
+    kwargs_sl_f: Dict[str, Any] = {
+        "min_value": t_min_abs,
+        "max_value": t_max_abs,
+        "key": chave_sl_foto,
+    }
+    if chave_sl_foto not in st.session_state:
+        kwargs_sl_f["value"] = (t_min_abs, t_max_abs)
+    t_min_corte, t_max_corte = st.slider(
+        f"Janela temporal analisada ({lbl_x_foto})",
+        **kwargs_sl_f,
+    )
+    if t_max_corte <= t_min_corte:
+        msg_aviso("Selecione uma janela onde t_máx > t_mín.")
+        return
+
+    janelas_validas = sorted(
+        [(a, b) for (a, b) in janelas_luz if b > t_min_corte and a < t_max_corte],
+        key=lambda par: par[0],
+    )
+
+    prep_foto = executar_com_aviso_ui(
+        montar_tabela_comparativa_fotoresposta,
+        ativas_ord,
+        janelas_validas,
+        fator_plot_para_seg=fator_plot_para_seg,
+        t_min=t_min_corte,
+        t_max=t_max_corte,
+        contexto="análise de fotoresposta I×t",
+        fallback=None,
+    )
+    if prep_foto is None:
+        return
+    series_foto, df_resumo_foto, df_ciclos_foto = prep_foto
+    if not series_foto:
+        msg_aviso("Nenhuma curva possui pontos suficientes dentro da janela temporal selecionada.")
+        return
+
+    for item_f in series_foto:
+        foto = item_f["foto"]
+        payload_foto: Dict[str, Any] = {"foto_n_ciclos": int(foto["n_ciclos"])}
+        for chave_reg, chave_f in (
+            ("foto_i_escuro", "i_escuro_medio_a"),
+            ("foto_i_luz", "i_luz_medio_a"),
+            ("foto_delta_i", "delta_i_medio_a"),
+            ("foto_ganho_pct", "ganho_medio_pct"),
+            ("foto_razao_on_off", "razao_on_off_media"),
+            ("foto_retencao_pct", "retencao_final_pct"),
+            ("foto_decaimento_pct", "decaimento_total_pct"),
+            ("foto_cov_delta_i_pct", "cov_delta_i_pct"),
+            ("foto_deriva_pct_min", "taxa_deriva_pct_min"),
+            ("foto_var_acumulada_pct", "variacao_acumulada_final_pct"),
+        ):
+            val_f = foto.get(chave_f)
+            if val_f is not None and np.isfinite(float(val_f)):
+                payload_foto[chave_reg] = float(val_f)
+        coletor.adicionar(
+            item_f["nome_canonico"],
+            payload_foto,
+            unidades=UNIDADES_FOTORESPOSTA_REGISTRO,
+            meta={
+                "modo": _MODO_FOTORESPOSTA_IT,
+                "arquivo": item_f["nome"],
+                "rotulo_legenda": item_f["label"],
+                "cor_serie": item_f["color"],
+                "unidade_corrente_bruta": unid_i_bruta.split(" ")[0],
+                "unidade_tempo": sigla_t_plot,
+                "n_ciclos_on_off": int(foto["n_ciclos"]),
+                "janela_tempo": [float(t_min_corte), float(t_max_corte)],
+            },
+        )
+
+    n_ciclos_max = max((int(s["foto"]["n_ciclos"]) for s in series_foto), default=0)
+    razoes_f = [float(s["foto"]["razao_on_off_media"]) for s in series_foto if np.isfinite(s["foto"]["razao_on_off_media"])]
+    retencoes_f = [float(s["foto"]["retencao_final_pct"]) for s in series_foto if np.isfinite(s["foto"]["retencao_final_pct"])]
+    melhor_razao = max(razoes_f) if razoes_f else float("nan")
+    melhor_ret = max(retencoes_f) if retencoes_f else float("nan")
+
+    linha_metricas(
+        [
+            ("Curvas ativas", len(series_foto)),
+            ("Ciclos ON/OFF", n_ciclos_max),
+            ("Melhor I_ON / I_OFF", fmt_num(melhor_razao, 2, usar_virgula) if np.isfinite(melhor_razao) else "—"),
+            ("Melhor Retenção N/1", f"{fmt_num(melhor_ret, 1, usar_virgula)} %" if np.isfinite(melhor_ret) else "—"),
+        ],
+        usar_virgula=usar_virgula,
+        casas=2,
+    )
+
+    def _gerar_fig_foto() -> Figure:
+        return plotar_comparacao_fotoresposta_it(
+            series_foto,
+            cfg_efetivo,
+            modo_y=modo_y_foto,
+            xlabel=lbl_x_foto,
+            titulo=titulo_foto.strip() or None,
+            janelas_luz=janelas_validas,
+            cor_faixa=cor_faixa_foto,
+            rotulo_luz=rotulo_luz,
+            rotulo_escuro=rotulo_escuro,
+            limites_x=(t_min_corte, t_max_corte),
+        )
+
+    fig_foto = executar_com_aviso_ui(_gerar_fig_foto, contexto="plotagem de fotoresposta I×t", fallback=None)
+    rotulo_base_foto = series_foto[0]["label"]
+
+    from core.it_core import _converter_corrente_foto_para_eixo_y  # noqa: PLC0415
+
+    frames_curvas_foto: List[pd.DataFrame] = []
+    for item_f in series_foto:
+        y_conv_f, lbl_y_f = _converter_corrente_foto_para_eixo_y(
+            item_f["i_si"],
+            modo_y=modo_y_foto,
+            i_escuro_ref_a=item_f["foto"]["i_escuro_ref_a"],
+        )
+        frames_curvas_foto.append(
+            pd.DataFrame(
+                {
+                    "Serie": item_f["label"],
+                    "Arquivo": item_f["nome"],
+                    f"Tempo ({sigla_t_plot})": item_f["t_plot"],
+                    "Corrente (uA)": item_f["i_si"] * 1e6,
+                    lbl_y_f: y_conv_f,
+                }
+            )
+        )
+    df_curvas_foto = pd.concat(frames_curvas_foto, ignore_index=True)
+
+    st.markdown("#### Curvas Comparativas de Fotoresposta ($I \\times t$ · Escuro / AM 1,5G)")
+    tem_fig_foto = fig_foto is not None
+    try:
+        cg_f, cm_f = st.columns([2.15, 1.15])
+        with cg_f:
+            if fig_foto is not None:
+                st.pyplot(fig_foto)
+        with cm_f:
+            if fig_foto is not None:
+                botao_download_figura(fig_foto, f"Fotoresposta_Ixt_{rotulo_base_foto}", cfg_efetivo, estado.key("foto_fig"))
+            botao_download_csv(
+                df_curvas_foto,
+                f"Curvas_Fotoresposta_Ixt_{rotulo_base_foto}",
+                cfg_efetivo,
+                estado.key("foto_csv_curvas"),
+                label="📈 Baixar Séries Temporais (.CSV)",
+            )
+            validas_foto = [s for s in series_foto if s["foto"]["tem_fotoresposta"]]
+            if validas_foto:
+                dest = max(
+                    validas_foto,
+                    key=lambda it: abs(float(it["foto"]["delta_i_abs_medio_a"])),
+                )
+                fd = dest["foto"]
+                st.caption(f"**Maior fotoresposta:** {dest['label']}")
+                st.metric("ΔI Médio", f"{fmt_num(fd['delta_i_medio_a'] * 1e6, 3, usar_virgula)} µA")
+                if np.isfinite(fd["ganho_medio_pct"]):
+                    st.metric("Ganho ΔI/I_OFF", f"{fmt_num(fd['ganho_medio_pct'], 1, usar_virgula)} %")
+                if np.isfinite(fd["razao_on_off_media"]):
+                    st.metric("Razão I_ON/I_OFF", fmt_num(fd["razao_on_off_media"], 2, usar_virgula))
+                if np.isfinite(fd["retencao_final_pct"]):
+                    st.metric("Retenção (Último/1º)", f"{fmt_num(fd['retencao_final_pct'], 1, usar_virgula)} %")
+            else:
+                st.info("ℹ️ Nenhuma curva apresentou variação ON/OFF mensurável nas janelas configuradas.")
+    finally:
+        if fig_foto is not None:
+            plt.close(fig_foto)
+
+    st.markdown("#### Resumo Comparativo de Ganho, Retenção e Estabilidade")
+    st.dataframe(df_resumo_foto, use_container_width=True, hide_index=True)
+    botao_download_csv(
+        df_resumo_foto,
+        f"Resumo_Fotoresposta_Ixt_{rotulo_base_foto}",
+        cfg_efetivo,
+        estado.key("foto_csv_resumo"),
+        label="📊 Baixar Resumo Fotoresposta (.CSV)",
+    )
+
+    if not df_ciclos_foto.empty:
+        with st.expander("📋 Métricas Detalhadas por Ciclo ON/OFF", expanded=False):
+            st.dataframe(df_ciclos_foto, use_container_width=True, hide_index=True)
+            botao_download_csv(
+                df_ciclos_foto,
+                f"Ciclos_Fotoresposta_Ixt_{rotulo_base_foto}",
+                cfg_efetivo,
+                estado.key("foto_csv_ciclos"),
+                label="📊 Baixar Ciclos ON/OFF (.CSV)",
+            )
+
+    st.divider()
+    assinatura_zip_foto = hashlib.sha1(
+        "|".join(
+            [f"{s['nome_original']}|{s['rotulo']}|{s['cor']}" for s in cfg_series_foto]
+            + [
+                _MODO_FOTORESPOSTA_IT,
+                titulo_foto,
+                unid_i_bruta,
+                modo_y_foto,
+                unid_tempo_entrada,
+                unid_tempo_plot,
+                str(zerar_t0),
+                str(descartar_ultimo),
+                str(janelas_validas),
+                cor_faixa_foto,
+                rotulo_luz,
+                rotulo_escuro,
+                str(t_min_corte),
+                str(t_max_corte),
+                str(cfg_efetivo.get("preset_id")),
+                str(cfg_efetivo.get("palette_id")),
+                str(cfg_efetivo.get("export_fmt")),
+                str(cfg_efetivo.get("export_dpi")),
+                str(cfg_efetivo.get("csv_br")),
+            ]
+        ).encode("utf-8")
+    ).hexdigest()[:12]
+
+    def _construir_zip_foto() -> bytes:
+        tabelas_zip: Dict[str, pd.DataFrame] = {
+            "tabelas/resumo_fotoresposta.csv": df_resumo_foto,
+            "dados/curvas_fotoresposta.csv": df_curvas_foto,
+        }
+        if not df_ciclos_foto.empty:
+            tabelas_zip["tabelas/ciclos_on_off_fotoresposta.csv"] = df_ciclos_foto
+
+        figuras_zip: Dict[str, Figure] = {}
+        if tem_fig_foto:
+            figuras_zip[f"figuras/fotoresposta_{nome_seguro_arquivo(rotulo_base_foto)}"] = _gerar_fig_foto()
+
+        return exportar_resultados_zip(
+            cfg_efetivo,
+            tabelas=tabelas_zip,
+            figuras=figuras_zip,
+            metadados={
+                "modulo": TITLE,
+                "modo_trabalho": _MODO_FOTORESPOSTA_IT,
+                "arquivos": [s["nome"] for s in series_foto],
+                "nomes_canonicos": [s["nome_canonico"] for s in series_foto],
+                "series_config": cfg_series_foto,
+                "unidade_tempo": sigla_t_plot,
+                "modo_y": modo_y_foto,
+                "janelas_luz": janelas_validas,
+            },
+            fechar_figuras=True,
+        )
+
+    render_botao_exportacao_zip(
+        estado,
+        cfg_efetivo,
+        _construir_zip_foto,
+        assinatura=assinatura_zip_foto,
+        nome_arquivo=f"Pacote_Fotoresposta_Ixt_{nome_seguro_arquivo(rotulo_base_foto)}.zip",
+        label_gerar="📦 Gerar Pacote Consolidado Fotoresposta (.ZIP)",
+        label_baixar="📥 Baixar Pacote Fotoresposta (.ZIP)",
+    )
+
+
 def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     estado = namespace_estado("it")
 
-    cabecalho_secao("Resposta Dinâmica de Sensoriamento (I × t) — Ciclos, Drift, t90 e Recuperação")
+    cabecalho_secao(
+        "Resposta Dinâmica I × t — Sensores (Ciclos) & Fotoresposta (AM 1,5G)",
+        "Alterne entre o Modo 1 para sensores (gases, umidade e COVs com t90/t_rec90/CoVs) e o Modo 2 "
+        "para fotoresposta sob iluminação AM 1,5G (ciclos ON/OFF e comparação multi-amostra).",
+        icone=ICON,
+    )
 
+    chave_modo_it = estado.key("modo_trabalho")
+    if chave_modo_it in st.session_state and st.session_state[chave_modo_it] not in _MODOS_TRABALHO_IT:
+        st.session_state[chave_modo_it] = _MODO_SENSORES_IT
+
+    modo_sel = st.radio(
+        "Modo de Trabalho",
+        options=list(_MODOS_TRABALHO_IT),
+        format_func=lambda m: _ROTULOS_MODO_IT.get(str(m), str(m)),
+        horizontal=True,
+        key=chave_modo_it,
+        on_change=_ao_trocar_modo_it,
+        args=(estado,),
+    )
+    modo_trabalho = str(modo_sel) if modo_sel in _MODOS_TRABALHO_IT else _MODO_SENSORES_IT
+
+    rotulo_uploader_it = (
+        "Carregar arquivo de corrente versus tempo da Keithley (com ou sem extensão)"
+        if modo_trabalho == _MODO_SENSORES_IT
+        else "Carregar arquivo(s) I × t de fotoresposta / luz AM 1,5G (com ou sem extensão)"
+    )
     entrada = painel_entrada(
         "it",
-        "Carregar arquivo de corrente versus tempo da Keithley (com ou sem extensão)",
+        rotulo_uploader_it,
         tipos=None,
-        multiplos=False,
-        key_uploader="it_uploader",
+        multiplos=(modo_trabalho == _MODO_FOTORESPOSTA_IT),
+        key_uploader=(
+            estado.key("uploader", _MODO_FOTORESPOSTA_IT)
+            if modo_trabalho == _MODO_FOTORESPOSTA_IT
+            else "it_uploader"
+        ),
     )
+
+    if modo_trabalho == _MODO_FOTORESPOSTA_IT:
+        _render_modo_fotoresposta_it(
+            estado=estado,
+            entrada=entrada,
+            cfg_plot=cfg_plot,
+            coletor=coletor,
+        )
+        return
 
     df_it = None
     meta_it = None
@@ -1390,13 +2102,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     if not entrada.vazia:
         lidos = ler_arquivos(entrada, extrair_keithley_it, contexto_erro="arquivo I×t")
         if not lidos:
-            _podar_estado_it(estado, limpar_series=True)
+            _podar_estado_it(estado, modo_ativo=_MODO_SENSORES_IT, limpar_series=True)
             return
         df_it, meta_it, info_escala = lidos[0].resultado
         nome_arquivo_it = lidos[0].nome
         v_raw_bruto, col_v_nome = extrair_coluna_tensao_it(meta_it, df_it, info_escala)
     else:
-        _podar_estado_it(estado, limpar_series=True)
+        _podar_estado_it(estado, modo_ativo=_MODO_SENSORES_IT, limpar_series=True)
 
     with st.expander("🎛️ Escala Bruta, Drift de Linha de Base, Ciclos, Unidades e Estilo Visual", expanded=True):
         if info_escala is not None:
@@ -1542,11 +2254,11 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     usar_virgula = bool(cfg_efetivo.get("usar_virgula", True))
 
     if df_it is None:
-        _podar_estado_it(estado, limpar_series=True)
+        _podar_estado_it(estado, modo_ativo=_MODO_SENSORES_IT, limpar_series=True)
         msg_sem_dados("Carregue um arquivo I × t da Keithley para iniciar a análise.")
         return
 
-    _podar_estado_it(estado, limpar_series=False)
+    _podar_estado_it(estado, modo_ativo=_MODO_SENSORES_IT, limpar_series=False)
 
     # 1. Conversão explícita de tempo para segundos mantendo uma cópia bruta intacta
     fator_t_in_sec = {"Segundos (s)": 1.0, "Minutos (min)": 60.0, "Horas (h)": 3600.0}[unid_tempo_entrada]
@@ -1880,9 +2592,11 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                     )
 
                 fig_vt = _gerar_fig_vt()
-                st.pyplot(fig_vt)
-                botao_download_figura(fig_vt, f"Tensao_V_t_{rotulo_curva_it}", cfg_efetivo, estado.key("vt_fig"))
-                plt.close(fig_vt)
+                try:
+                    st.pyplot(fig_vt)
+                    botao_download_figura(fig_vt, f"Tensao_V_t_{rotulo_curva_it}", cfg_efetivo, estado.key("vt_fig"))
+                finally:
+                    plt.close(fig_vt)
                 res_vt_opt = {
                     "construtor_fig": _gerar_fig_vt,
                     "df_csv": pd.DataFrame({f"Tempo ({sigla_t_plot})": t_plot_opt, "Tensao (V)": v_opt}),
@@ -1929,6 +2643,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         "|".join(
             [f"{s['nome_original']}|{s['rotulo']}|{s['cor']}" for s in cfg_series_it]
             + [
+                _MODO_SENSORES_IT,
                 nome_arquivo_it,
                 nome_canonico_it,
                 rotulo_curva_it,
@@ -1985,6 +2700,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             figuras=figuras_zip,
             metadados={
                 "modulo": TITLE,
+                "modo_trabalho": _MODO_SENSORES_IT,
                 "arquivo": nome_arquivo_it,
                 "nome_canonico": nome_canonico_it,
                 "amostra": rotulo_curva_it,
