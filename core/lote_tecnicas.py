@@ -134,7 +134,10 @@ def construir_tecnicas() -> Dict[str, TecnicaLote]:
     for caminho in sorted(pasta_addons.glob("*.py")):
         if caminho.name.startswith("_") or caminho.stem == "addon_lote_amostras":
             continue
-        modulos.append(_modulo_addon(caminho.stem))
+        try:
+            modulos.append(_modulo_addon(caminho.stem))
+        except Exception:  # noqa: BLE001 - falha em um add-on não pode abortar a descoberta dinâmica
+            continue
     catalogo, _ = descobrir_tecnicas_lote(modulos)
     return catalogo
 

@@ -20,6 +20,7 @@ Não usa st.sidebar nem st.rerun(); roda dentro do @st.fragment criado pelo app.
 """
 
 import hashlib
+import json
 from dataclasses import asdict
 from datetime import date
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -575,8 +576,13 @@ def _calcular_subs_item(
         raise ValueError(f"A técnica '{item.tecnica}' está inativa. Reative o add-on correspondente na barra lateral.")
     linhas_item = [
         l for l in linhas
-        if l.arquivo in item.arquivos and nucleo.nome_amostra_limpo(l.amostra) == item.amostra and l.tecnica == item.tecnica
+        if l.arquivo in item.arquivos
+        and l.status != nucleo.ERRO
+        and nucleo.nome_amostra_limpo(l.amostra) == item.amostra
+        and l.tecnica == item.tecnica
     ]
+    if not linhas_item:
+        raise ValueError(f"Nenhum arquivo legível disponível para '{item.amostra}' ({tec.rotulo}).")
     return nucleo.calcular_grupo(
         linhas_item,
         tec,
@@ -815,20 +821,17 @@ def _secao_resultados(
         limite = int(opcoes["max_itens_zip"])
         com_saida = [i for i in candidatos_ativos if _saidas_do_item(i, linhas, tecnicas, saidas)]
         itens_zip_extra = [i for i in candidatos_ativos if tecnicas[i.tecnica].exportar_zip_extra is not None]
-        assin_zip = hashlib.sha1(
-            "|".join(
-                [
-                    str(preset_id),
-                    str(pal_sel),
-                    str(cfg_efetivo.get("export_fmt")),
-                    str(cfg_efetivo.get("export_dpi")),
-                    str(cfg_efetivo.get("csv_br")),
-                    str(cfg_efetivo.get("usar_virgula")),
-                    str(resultado.concluido_em),
-                    nucleo.assinatura_tecnicas(tecnicas),
-                ]
-            ).encode("utf-8")
-        ).hexdigest()[:10]
+        assin_zip = _calcular_assinatura_zip(
+            preset_id,
+            pal_sel,
+            cfg_efetivo,
+            resultado.concluido_em,
+            tecnicas,
+            saidas,
+            parametros,
+            limite,
+            st.session_state.get("lote_graficos_cfg", {}),
+        )
         if st.session_state.get("lote_zip_assin") != assin_zip:
             st.session_state.pop("lote_zip", None)
             st.session_state["lote_zip_assin"] = assin_zip
@@ -867,6 +870,44 @@ def _saidas_do_item(item: nucleo.ItemProcessado, linhas: List[nucleo.LinhaPlano]
     return []
 
 
+def _calcular_assinatura_zip(
+    preset_id: Any,
+    pal_sel: Any,
+    cfg_efetivo: Dict[str, Any],
+    concluido_em: Any,
+    tecnicas: Dict[str, nucleo.TecnicaLote],
+    saidas: Dict[str, List[str]],
+    parametros: Dict[str, Dict[str, Any]],
+    max_itens_zip: int,
+    graficos_cfg: Dict[str, Any],
+) -> str:
+    """Gera hash determinístico cobrindo visual, saídas, parâmetros e limites do pacote .zip."""
+    payload = {
+        "preset_id": str(preset_id),
+        "pal_sel": str(pal_sel),
+        "cfg_efetivo": {str(k): cfg_efetivo[k] for k in sorted(cfg_efetivo)},
+        "concluido_em": str(concluido_em),
+        "tecnicas": nucleo.assinatura_tecnicas(tecnicas),
+        "saidas": {str(k): list(v) for k, v in sorted(saidas.items())},
+        "parametros": {str(k): v for k, v in sorted(parametros.items())},
+        "max_itens_zip": int(max_itens_zip),
+        "graficos_cfg": {str(k): v for k, v in sorted((graficos_cfg or {}).items())},
+    }
+    bruto = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha1(bruto.encode("utf-8")).hexdigest()[:12]
+
+
+def _caminho_unico_zip(base: str, usados: set) -> str:
+    """Garante caminho único (case-insensitive) para evitar colisões silenciosas no .zip e no MANIFEST.json."""
+    candidato = base
+    sufixo = 2
+    while candidato.casefold() in usados:
+        candidato = f"{base}__{sufixo}"
+        sufixo += 1
+    usados.add(candidato.casefold())
+    return candidato
+
+
 def _gerar_zip(
     itens: List[nucleo.ItemProcessado],
     conjuntos: Dict[int, List[nucleo.ItemProcessado]],
@@ -894,106 +935,134 @@ def _gerar_zip(
 
     passos = len(itens_fig_padrao) + len(conjuntos) + len(extra_por_tec)
     barra = st.progress(0.0, text="Gerando pacote consolidado…")
+    caminhos_usados: set = set()
+    avisos_zip: List[str] = []
 
-    pacote = PacoteExportacaoZip(
-        cfg_plot,
-        metadados={
-            "origem": nucleo.ORIGEM_LOTE,
-            "n_itens_individuais": len(itens_fig_padrao),
-            "n_grupos_conjuntos": len(conjuntos),
-            "n_itens_exportacao_extra": sum(len(v) for v in extra_por_tec.values()),
-        },
-    )
-    if df_relatorio is not None and not df_relatorio.empty:
-        pacote.adicionar_csv("tabelas/relatorio_processamento_lote.csv", df_relatorio)
+    try:
+        with PacoteExportacaoZip(
+            cfg_plot,
+            metadados={
+                "origem": nucleo.ORIGEM_LOTE,
+                "n_itens_individuais": len(itens_fig_padrao),
+                "n_grupos_conjuntos": len(conjuntos),
+                "n_itens_exportacao_extra": sum(len(v) for v in extra_por_tec.values()),
+            },
+        ) as pacote:
+            if df_relatorio is not None and not df_relatorio.empty:
+                pacote.adicionar_csv("tabelas/relatorio_processamento_lote.csv", df_relatorio)
 
-    df_cons = registro_central.para_dataframe("consolidado", origem=nucleo.ORIGEM_LOTE)
-    if df_cons is not None and not df_cons.empty:
-        pacote.adicionar_csv("tabelas/metricas_consolidadas_lote.csv", df_cons)
+            df_cons = registro_central.para_dataframe("consolidado", origem=nucleo.ORIGEM_LOTE)
+            if df_cons is not None and not df_cons.empty:
+                pacote.adicionar_csv("tabelas/metricas_consolidadas_lote.csv", df_cons)
 
-    atual = 0
-    for item in itens_fig_padrao:
-        atual += 1
-        tec = tecnicas[item.tecnica]
-        barra.progress(min(1.0, (atual - 1) / max(1, passos)), text=f"{item.amostra} · {tec.rotulo}")
-        if tec.gerar_saida is None:
-            continue
-        linhas_item = [l for l in linhas if l.arquivo in item.arquivos and nucleo.nome_amostra_limpo(l.amostra) == item.amostra and l.tecnica == item.tecnica]
-        sids_item = nucleo.saidas_efetivas(linhas_item[0], tec, saidas) if linhas_item else list(tec.saidas_padrao)
-        try:
-            subs = _calcular_subs_item(item, linhas, tecnicas, arquivos_por_chave, parametros, opcoes_parser)
-            pares_zip = (
-                tec.preparar_subs_exibicao(item.amostra, subs, sids_item)
-                if tec.preparar_subs_exibicao is not None
-                else [(s, list(sids_item)) for s in subs]
-            )
-            for sub, sids_sub in pares_zip:
-                for sid in sids_sub:
-                    try:
-                        fig = tec.gerar_saida(sub, sid, cfg_plot)
-                        nome = nucleo.nome_registro(item.amostra, sub.sufixo)
-                        pacote.adicionar_figura(f"figuras/{_nome_seguro(nome)}__{item.tecnica}__{sid}", fig, fechar=True)
-                    except Exception as exc:  # noqa: BLE001
-                        pacote.registrar_aviso(f"{item.amostra} · {tec.rotulo} ({sid}): {type(exc).__name__}: {exc}")
-        except Exception as exc:  # noqa: BLE001
-            pacote.registrar_aviso(f"{item.amostra} · {tec.rotulo}: {type(exc).__name__}: {exc}")
-
-    for tid_ex, lista_ex in extra_por_tec.items():
-        atual += 1
-        tec_ex = tecnicas[tid_ex]
-        barra.progress(min(1.0, (atual - 1) / max(1, passos)), text=f"{tec_ex.rotulo} (tabelas, curvas e figuras)")
-        itens_subs: List[Tuple[str, List[nucleo.SubResultado]]] = []
-        for item_ex in lista_ex:
-            try:
-                subs_ex = _calcular_subs_item(item_ex, linhas, tecnicas, arquivos_por_chave, parametros, opcoes_parser)
-                itens_subs.append((item_ex.amostra, subs_ex))
-            except Exception as exc:  # noqa: BLE001
-                pacote.registrar_aviso(f"{item_ex.amostra} · {tec_ex.rotulo}: {type(exc).__name__}: {exc}")
-        if itens_subs and tec_ex.exportar_zip_extra is not None:
-            try:
-                tec_ex.exportar_zip_extra(pacote, itens_subs, cfg_plot, parametros.get(tid_ex, {}))
-            except Exception as exc:  # noqa: BLE001
-                pacote.registrar_aviso(f"{tec_ex.rotulo} (exportação extra): {type(exc).__name__}: {exc}")
-
-    for num_graf, grupo_itens in conjuntos.items():
-        atual += 1
-        tid_g = grupo_itens[0].tecnica
-        tec_g = tecnicas.get(tid_g)
-        if tec_g is None:
-            continue
-        barra.progress(min(1.0, (atual - 1) / max(1, passos)), text=f"Gráfico #{num_graf} · {tec_g.rotulo}")
-        try:
-            titulo_custom, rotulos_custom = _config_custom_grupo(num_graf, grupo_itens)
-            series_g: List[Tuple[str, nucleo.SubResultado]] = []
-            for it_g in grupo_itens:
-                for sub_g in _calcular_subs_item(it_g, linhas, tecnicas, arquivos_por_chave, parametros, opcoes_parser):
-                    series_g.append((it_g.amostra, sub_g))
-            linhas_prim = [
-                l for l in linhas
-                if l.arquivo in grupo_itens[0].arquivos and nucleo.nome_amostra_limpo(l.amostra) == grupo_itens[0].amostra and l.tecnica == tid_g
-            ]
-            sids_g = nucleo.saidas_efetivas(linhas_prim[0], tec_g, saidas) if linhas_prim else list(tec_g.saidas_padrao)
-            for sid in sids_g:
+            atual = 0
+            for item in itens_fig_padrao:
+                atual += 1
+                tec = tecnicas[item.tecnica]
+                barra.progress(min(1.0, (atual - 1) / max(1, passos)), text=f"{item.amostra} · {tec.rotulo}")
+                if tec.gerar_saida is None:
+                    continue
+                linhas_item = [
+                    l for l in linhas
+                    if l.arquivo in item.arquivos
+                    and l.status != nucleo.ERRO
+                    and nucleo.nome_amostra_limpo(l.amostra) == item.amostra
+                    and l.tecnica == item.tecnica
+                ]
+                sids_item = nucleo.saidas_efetivas(linhas_item[0], tec, saidas) if linhas_item else list(tec.saidas_padrao)
                 try:
-                    fig = nucleo.gerar_figura_grupo_tecnica(
-                        tec_g,
-                        series_g,
-                        sid,
-                        cfg_plot,
-                        rotulos_custom=rotulos_custom,
-                        titulo_custom=titulo_custom,
+                    subs = _calcular_subs_item(item, linhas, tecnicas, arquivos_por_chave, parametros, opcoes_parser)
+                    pares_zip = (
+                        tec.preparar_subs_exibicao(item.amostra, subs, sids_item)
+                        if tec.preparar_subs_exibicao is not None
+                        else [(s, list(sids_item)) for s in subs]
                     )
-                    pacote.adicionar_figura(f"figuras/grafico_{num_graf:02d}__{tid_g}__{sid}", fig, fechar=True)
+                    for sub, sids_sub in pares_zip:
+                        for sid in sids_sub:
+                            fig = None
+                            try:
+                                fig = tec.gerar_saida(sub, sid, cfg_plot)
+                                nome = nucleo.nome_registro(item.amostra, sub.sufixo)
+                                caminho_fig = _caminho_unico_zip(
+                                    f"figuras/{_nome_seguro(nome)}__{item.tecnica}__{sid}",
+                                    caminhos_usados,
+                                )
+                                pacote.adicionar_figura(caminho_fig, fig, fechar=True)
+                                fig = None
+                            except Exception as exc:  # noqa: BLE001
+                                if fig is not None:
+                                    plt.close(fig)
+                                pacote.registrar_aviso(f"{item.amostra} · {tec.rotulo} ({sid}): {type(exc).__name__}: {exc}")
                 except Exception as exc:  # noqa: BLE001
-                    pacote.registrar_aviso(f"Gráfico #{num_graf} · {tec_g.rotulo} ({sid}): {type(exc).__name__}: {exc}")
-        except Exception as exc:  # noqa: BLE001
-            pacote.registrar_aviso(f"Gráfico #{num_graf} · {tec_g.rotulo}: {type(exc).__name__}: {exc}")
+                    pacote.registrar_aviso(f"{item.amostra} · {tec.rotulo}: {type(exc).__name__}: {exc}")
 
-    zip_bytes = pacote.finalizar(incluir_manifesto=True)
-    barra.empty()
+            for tid_ex, lista_ex in extra_por_tec.items():
+                atual += 1
+                tec_ex = tecnicas[tid_ex]
+                barra.progress(min(1.0, (atual - 1) / max(1, passos)), text=f"{tec_ex.rotulo} (tabelas, curvas e figuras)")
+                itens_subs: List[Tuple[str, List[nucleo.SubResultado]]] = []
+                for item_ex in lista_ex:
+                    try:
+                        subs_ex = _calcular_subs_item(item_ex, linhas, tecnicas, arquivos_por_chave, parametros, opcoes_parser)
+                        itens_subs.append((item_ex.amostra, subs_ex))
+                    except Exception as exc:  # noqa: BLE001
+                        pacote.registrar_aviso(f"{item_ex.amostra} · {tec_ex.rotulo}: {type(exc).__name__}: {exc}")
+                if itens_subs and tec_ex.exportar_zip_extra is not None:
+                    try:
+                        tec_ex.exportar_zip_extra(pacote, itens_subs, cfg_plot, parametros.get(tid_ex, {}))
+                    except Exception as exc:  # noqa: BLE001
+                        pacote.registrar_aviso(f"{tec_ex.rotulo} (exportação extra): {type(exc).__name__}: {exc}")
+
+            for num_graf, grupo_itens in conjuntos.items():
+                atual += 1
+                tid_g = grupo_itens[0].tecnica
+                tec_g = tecnicas.get(tid_g)
+                if tec_g is None:
+                    continue
+                barra.progress(min(1.0, (atual - 1) / max(1, passos)), text=f"Gráfico #{num_graf} · {tec_g.rotulo}")
+                try:
+                    titulo_custom, rotulos_custom = _config_custom_grupo(num_graf, grupo_itens)
+                    series_g: List[Tuple[str, nucleo.SubResultado]] = []
+                    for it_g in grupo_itens:
+                        for sub_g in _calcular_subs_item(it_g, linhas, tecnicas, arquivos_por_chave, parametros, opcoes_parser):
+                            series_g.append((it_g.amostra, sub_g))
+                    linhas_prim = [
+                        l for l in linhas
+                        if l.arquivo in grupo_itens[0].arquivos and nucleo.nome_amostra_limpo(l.amostra) == grupo_itens[0].amostra and l.tecnica == tid_g
+                    ]
+                    sids_g = nucleo.saidas_efetivas(linhas_prim[0], tec_g, saidas) if linhas_prim else list(tec_g.saidas_padrao)
+                    for sid in sids_g:
+                        fig = None
+                        try:
+                            fig = nucleo.gerar_figura_grupo_tecnica(
+                                tec_g,
+                                series_g,
+                                sid,
+                                cfg_plot,
+                                rotulos_custom=rotulos_custom,
+                                titulo_custom=titulo_custom,
+                            )
+                            caminho_grp = _caminho_unico_zip(
+                                f"figuras/grafico_{num_graf:02d}__{tid_g}__{sid}",
+                                caminhos_usados,
+                            )
+                            pacote.adicionar_figura(caminho_grp, fig, fechar=True)
+                            fig = None
+                        except Exception as exc:  # noqa: BLE001
+                            if fig is not None:
+                                plt.close(fig)
+                            pacote.registrar_aviso(f"Gráfico #{num_graf} · {tec_g.rotulo} ({sid}): {type(exc).__name__}: {exc}")
+                except Exception as exc:  # noqa: BLE001
+                    pacote.registrar_aviso(f"Gráfico #{num_graf} · {tec_g.rotulo}: {type(exc).__name__}: {exc}")
+
+            zip_bytes = pacote.finalizar(incluir_manifesto=True)
+            avisos_zip = pacote.avisos
+    finally:
+        barra.empty()
+
     st.session_state["lote_zip"] = (zip_bytes, "pacote_lote.zip" if extra_por_tec else "graficos_lote.zip")
-    if pacote.avisos:
-        msg_aviso(f"{len(pacote.avisos)} item(ns) apresentaram aviso na exportação (detalhes no LEIAME.txt do pacote).")
+    if avisos_zip:
+        msg_aviso(f"{len(avisos_zip)} item(ns) apresentaram aviso na exportação (detalhes no LEIAME.txt do pacote).")
 
 
 def _nome_seguro(nome: str) -> str:

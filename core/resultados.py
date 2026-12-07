@@ -584,6 +584,27 @@ def _col_metrica(rec: Dict[str, Any], nome: str, incluir_unidades: bool) -> str:
     return f"{nome} ({unidade})" if (incluir_unidades and unidade) else nome
 
 
+def _alocar_coluna_unica(
+    ident: Tuple[str, ...],
+    base: str,
+    mapa_ident: Dict[Tuple[str, ...], str],
+    usadas: set,
+) -> str:
+    """Resolve um nome de coluna único para `ident`, desambiguando colisões com sufixo `[2]`, `[3]`, ..."""
+    existente = mapa_ident.get(ident)
+    if existente is not None:
+        return existente
+    col = base
+    if col in usadas:
+        suf = 2
+        while f"{base} [{suf}]" in usadas:
+            suf += 1
+        col = f"{base} [{suf}]"
+    mapa_ident[ident] = col
+    usadas.add(col)
+    return col
+
+
 def para_dataframe(
     formato: str = "longo",
     *,
@@ -615,12 +636,16 @@ def para_dataframe(
     if formato == "por_registro":
         ordem: Dict[str, None] = {}
         linhas_d: List[Dict[str, Any]] = []
+        usadas = set(_RESERVADAS)
+        mapa_ident: Dict[Tuple[str, ...], str] = {}
         for r in regs:
             linha: Dict[str, Any] = {"Amostra": r["amostra"], "Técnica": r["tecnica"]}
             for nome, valor in r["metricas"].items():
-                col = _col_metrica(r, nome, incluir_unidades)
-                if col in _RESERVADAS:
-                    col = f"{col} (métrica)"
+                unidade = r["unidades"].get(nome, "")
+                base = _col_metrica(r, nome, incluir_unidades)
+                if base in _RESERVADAS:
+                    base = f"{base} (métrica)"
+                col = _alocar_coluna_unica((nome, unidade), base, mapa_ident, usadas)
                 ordem.setdefault(col, None)
                 linha[col] = valor
             linha.update({"Origem": r["origem"], "Atualizado em": r["atualizado_em"], "Revisão": r["revisao"]})
@@ -631,10 +656,14 @@ def para_dataframe(
     if formato == "consolidado":
         ordem_c: Dict[str, None] = {}
         por_amostra: Dict[str, Dict[str, Any]] = {}
+        usadas_c = {"Amostra"}
+        mapa_ident_c: Dict[Tuple[str, ...], str] = {}
         for r in regs:
             linha_a = por_amostra.setdefault(r["amostra"], {"Amostra": r["amostra"]})
             for nome, valor in r["metricas"].items():
-                col = f"{r['tecnica']} · {_col_metrica(r, nome, incluir_unidades)}"
+                unidade = r["unidades"].get(nome, "")
+                base = f"{r['tecnica']} · {_col_metrica(r, nome, incluir_unidades)}"
+                col = _alocar_coluna_unica((r["tecnica"], nome, unidade), base, mapa_ident_c, usadas_c)
                 ordem_c.setdefault(col, None)
                 linha_a[col] = valor
         return pd.DataFrame(list(por_amostra.values()), columns=["Amostra"] + list(ordem_c))
@@ -729,44 +758,70 @@ def importar_json(texto: Union[str, bytes], *, substituir_tudo: bool = False) ->
         try:
             _nome(rec["amostra"], "amostra")
             _nome(rec["tecnica"], "técnica")
-            _normalizar_metricas(rec["metricas"])
+            metricas_norm = _normalizar_metricas(rec["metricas"])
+
+            unidades_raw = rec.get("unidades")
+            if unidades_raw is not None:
+                if not isinstance(unidades_raw, Mapping):
+                    raise ValueError("'unidades' deve ser um objeto mapeando métrica -> unidade.")
+                unid_norm = {_nome(k, "métrica"): str(v) for k, v in unidades_raw.items()}
+                desconhecidas = [k for k in unid_norm if k not in metricas_norm]
+                if desconhecidas:
+                    raise ValueError(
+                        f"unidade informada para métrica inexistente: {', '.join(desconhecidas)}."
+                    )
+
+            meta_raw = rec.get("meta")
+            if meta_raw is not None and not isinstance(meta_raw, Mapping):
+                raise ValueError("'meta' deve ser um objeto.")
+
+            origem_raw = rec.get("origem")
+            if origem_raw is not None and not isinstance(origem_raw, str):
+                raise ValueError("'origem' deve ser texto.")
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Registro {i} inválido: {exc}") from exc
         itens.append(rec)
 
-    if substituir_tudo:
-        limpar(tudo=True)
     est = _estado()
-    contagem = {NOVO: 0, ATUALIZADO: 0, INALTERADO: 0}
-    for rec in itens:
-        amostra_norm = _nome(rec["amostra"], "amostra")
-        tecnica_norm = _nome(rec["tecnica"], "técnica")
-        aud = _extrair_auditoria_import(rec)
-        status = registrar(
-            amostra_norm,
-            tecnica_norm,
-            rec["metricas"],
-            unidades=rec.get("unidades") or None,
-            meta=rec.get("meta") or None,
-            origem=rec.get("origem") or "",
-        )
-        rec_est = est["registros"].get(tecnica_norm, {}).get(amostra_norm)
-        if rec_est is not None:
-            if status == NOVO:
-                if aud["criado_em"] is not None:
-                    rec_est["criado_em"] = aud["criado_em"]
-                if aud["atualizado_em"] is not None:
-                    rec_est["atualizado_em"] = aud["atualizado_em"]
-                if aud["revisao"] is not None:
-                    rec_est["revisao"] = aud["revisao"]
-                if aud["alteracoes"] is not None:
-                    rec_est["alteracoes"] = copy.deepcopy(aud["alteracoes"])
-            elif status == ATUALIZADO:
-                if aud["atualizado_em"] is not None:
-                    rec_est["atualizado_em"] = aud["atualizado_em"]
-                if aud["revisao"] is not None:
-                    rec_est["revisao"] = max(int(rec_est["revisao"]), int(aud["revisao"]))
-                if aud["criado_em"] is not None and aud["criado_em"] < rec_est["criado_em"]:
-                    rec_est["criado_em"] = aud["criado_em"]
-        contagem[status] += 1
-    return contagem
+    backup_regs = copy.deepcopy(est["registros"])
+    backup_ver = est["versao"]
+    try:
+        if substituir_tudo:
+            limpar(tudo=True)
+        contagem = {NOVO: 0, ATUALIZADO: 0, INALTERADO: 0}
+        for rec in itens:
+            amostra_norm = _nome(rec["amostra"], "amostra")
+            tecnica_norm = _nome(rec["tecnica"], "técnica")
+            aud = _extrair_auditoria_import(rec)
+            status = registrar(
+                amostra_norm,
+                tecnica_norm,
+                rec["metricas"],
+                unidades=rec.get("unidades") or None,
+                meta=rec.get("meta") or None,
+                origem=rec.get("origem") or "",
+            )
+            rec_est = est["registros"].get(tecnica_norm, {}).get(amostra_norm)
+            if rec_est is not None:
+                if status == NOVO:
+                    if aud["criado_em"] is not None:
+                        rec_est["criado_em"] = aud["criado_em"]
+                    if aud["atualizado_em"] is not None:
+                        rec_est["atualizado_em"] = aud["atualizado_em"]
+                    if aud["revisao"] is not None:
+                        rec_est["revisao"] = aud["revisao"]
+                    if aud["alteracoes"] is not None:
+                        rec_est["alteracoes"] = copy.deepcopy(aud["alteracoes"])
+                elif status == ATUALIZADO:
+                    if aud["atualizado_em"] is not None:
+                        rec_est["atualizado_em"] = aud["atualizado_em"]
+                    if aud["revisao"] is not None:
+                        rec_est["revisao"] = max(int(rec_est["revisao"]), int(aud["revisao"]))
+                    if aud["criado_em"] is not None and aud["criado_em"] < rec_est["criado_em"]:
+                        rec_est["criado_em"] = aud["criado_em"]
+            contagem[status] += 1
+        return contagem
+    except Exception:
+        est["registros"] = backup_regs
+        est["versao"] = backup_ver
+        raise

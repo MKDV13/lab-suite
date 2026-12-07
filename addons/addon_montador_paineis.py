@@ -159,16 +159,42 @@ def carregar_imagem_para_array(origem: Union[Mapping[str, Any], bytes, bytearray
         arr = np.asarray(origem)
         if arr.size == 0 or arr.ndim not in (2, 3):
             raise ValueError("Array de imagem deve ser 2D (tons de cinza) ou 3D (RGB/RGBA) não vazio.")
+        if arr.ndim == 3 and arr.shape[2] not in (3, 4):
+            raise ValueError(
+                f"Array 3D de imagem deve ter 3 (RGB) ou 4 (RGBA) canais; recebido {arr.shape[2]}."
+            )
         if arr.ndim == 3 and arr.shape[2] == 4:
             # Compõe RGBA sobre fundo branco
             if np.issubdtype(arr.dtype, np.integer):
-                rgba = arr.astype(np.float32) / 255.0
+                max_val = float(np.iinfo(arr.dtype).max)
+                rgba = np.clip(arr.astype(np.float32), 0.0, max_val) / max_val
+            elif np.issubdtype(arr.dtype, np.floating):
+                rgba = np.clip(
+                    np.nan_to_num(arr.astype(np.float32), nan=0.0, posinf=1.0, neginf=0.0),
+                    0.0,
+                    1.0,
+                )
             else:
-                rgba = np.clip(arr.astype(np.float32), 0.0, 1.0)
+                raise ValueError(f"Tipo de dados de imagem RGBA não suportado: {arr.dtype}.")
             alfa = rgba[:, :, 3:4]
             rgb = rgba[:, :, :3] * alfa + (1.0 - alfa)
             return np.clip(rgb * 255.0, 0, 255).astype(np.uint8)
-        return arr
+
+        if arr.dtype == np.uint8:
+            return arr
+        if np.issubdtype(arr.dtype, np.integer):
+            max_val = float(np.iinfo(arr.dtype).max)
+            norm = np.clip(arr.astype(np.float32), 0.0, max_val) / max_val
+            return np.clip(norm * 255.0, 0, 255).round().astype(np.uint8)
+        if np.issubdtype(arr.dtype, np.floating):
+            return np.clip(
+                np.nan_to_num(arr.astype(np.float32), nan=0.0, posinf=1.0, neginf=0.0),
+                0.0,
+                1.0,
+            )
+        if np.issubdtype(arr.dtype, np.bool_):
+            return arr.astype(np.uint8) * 255
+        raise ValueError(f"Tipo de dados de imagem não suportado: {arr.dtype}.")
 
     if isinstance(origem, (bytes, bytearray)):
         raw = bytes(origem)
@@ -619,13 +645,18 @@ def _render_corpo(cfg_plot: dict) -> None:
             h_base = float(cfg_plot.get("fig_h", 5.5))
 
         if altura_auto:
-            w_painel, h_painel = sugerir_dimensoes_painel(
+            h_fallback = max(2.0, min(18.0, float(h_base)))
+            w_fallback = max(2.0, min(18.0, float(w_base)))
+            w_painel, h_painel = executar_com_aviso_ui(
+                sugerir_dimensoes_painel,
                 galeria,
                 rows,
                 cols,
                 largura_pol=w_base,
                 wspace=wspace,
                 hspace=hspace,
+                contexto="cálculo automático das dimensões do painel",
+                fallback=(round(w_fallback, 2), round(h_fallback, 2)),
             )
             if preset_tam != "personalizado":
                 cd4.metric("Dimensão final (pol)", f"{w_painel:.2f} × {h_painel:.2f}")
@@ -649,7 +680,10 @@ def _render_corpo(cfg_plot: dict) -> None:
             item_id = str(item["id"])
             rot_prev = gerar_rotulo_subfigura(idx, estilo_sel) if idx < capacidade else "fora da grade"
             col_img, col_tit, col_dim, col_up, col_dn, col_rm = st.columns([0.9, 2.5, 1.0, 0.5, 0.5, 0.5])
-            col_img.image(item.get("thumb_bytes") or item["png_bytes"], width=92)
+            try:
+                col_img.image(item.get("thumb_bytes") or item["png_bytes"], width=92)
+            except Exception:  # noqa: BLE001 - miniatura corrompida não pode impedir o botão de remoção
+                col_img.caption("⚠️ Prévia indisponível")
             key_tit = estado.key("tit", item_id)
             if key_tit not in st.session_state:
                 st.session_state[key_tit] = item["titulo"]
@@ -703,8 +737,17 @@ def _render_corpo(cfg_plot: dict) -> None:
 
     # 4. Prévia e Exportação
     st.markdown("### 🖼️ Prévia do Painel Composto")
-    arrays_painel = _decodificar_galeria_cacheada(galeria[:capacidade])
-    fig_painel = compor_painel_subfiguras(
+    arrays_painel = executar_com_aviso_ui(
+        _decodificar_galeria_cacheada,
+        galeria[:capacidade],
+        contexto="decodificação das imagens do painel",
+        fallback=None,
+    )
+    if not arrays_painel:
+        return
+
+    fig_painel = executar_com_aviso_ui(
+        compor_painel_subfiguras,
         arrays_painel,
         cfg_plot,
         layout=layout_sel,
@@ -719,14 +762,19 @@ def _render_corpo(cfg_plot: dict) -> None:
         margem_externa=margem_ext,
         largura_pol=w_painel,
         altura_pol=h_painel,
+        contexto="composição do painel de subfiguras",
+        fallback=None,
     )
+    if fig_painel is None:
+        return
     try:
         st.pyplot(fig_painel, use_container_width=False)
         nome_arquivo_base = f"Painel_{rows}x{cols}_{min(len(galeria), capacidade)}figs"
+        cfg_download = {**cfg_plot, "transparent_bg": False}
         botao_download_figura(
             fig_painel,
             nome_arquivo_base,
-            cfg_plot,
+            cfg_download,
             estado.key("dl_painel"),
             permitir_painel=False,
         )

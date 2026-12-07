@@ -774,7 +774,7 @@ def _formatar_df_exibicao(df: pd.DataFrame, usar_virgula: bool) -> pd.DataFrame:
             df_fmt[col] = df_fmt[col].map(lambda v: "Sim" if v else "Não")
         elif pd.api.types.is_numeric_dtype(df_fmt[col]):
             df_fmt[col] = df_fmt[col].map(
-                lambda v: "—" if pd.isna(v) else fmt_num(float(v), 4, usar_virgula)
+                lambda v: "—" if pd.isna(v) else _formatar_kpi_valor(float(v), usar_virgula)
             )
     return df_fmt
 

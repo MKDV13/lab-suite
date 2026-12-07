@@ -12,6 +12,7 @@ Motor universal e blindado de leitura de arquivos científicos de laboratório:
 
 import csv
 import io
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
@@ -104,11 +105,20 @@ def decodificar_bytes_seguro(conteudo_bytes: bytes, encoding_forcado: str = "aut
 # ==============================================================================
 # 2. CONVERSÃO SEGURA DE FLOAT (ELEMENTO A ELEMENTO COM CACHE VETORIAL)
 # ==============================================================================
+def _float_finito(texto: str) -> float:
+    try:
+        v = float(texto)
+    except ValueError:
+        return np.nan
+    return v if math.isfinite(v) else np.nan
+
+
 def converter_token_float(val: Any, decimal: str = "auto") -> float:
-    if val is None:
+    if val is None or isinstance(val, (bool, np.bool_)):
         return np.nan
     if isinstance(val, (int, float, np.number)):
-        return float(val) if np.isfinite(val) else np.nan
+        fval = float(val)
+        return fval if math.isfinite(fval) else np.nan
 
     s = str(val).strip().strip('"').strip("'")
     if not s:
@@ -123,60 +133,32 @@ def converter_token_float(val: Any, decimal: str = "auto") -> float:
 
     if decimal == ".":
         if "," not in s:
-            try:
-                return float(s)
-            except ValueError:
-                return np.nan
+            return _float_finito(s)
         if _RE_THOUSAND_US.match(s):
-            try:
-                return float(s.replace(",", ""))
-            except ValueError:
-                return np.nan
+            return _float_finito(s.replace(",", ""))
         if "." not in s and _RE_NUM_COMMA.match(s):
-            try:
-                return float(s.replace(",", "."))
-            except ValueError:
-                return np.nan
+            return _float_finito(s.replace(",", "."))
         return np.nan
 
     if decimal == ",":
         if _RE_THOUSAND_BR.match(s):
-            s_clean = s.replace(".", "").replace(",", ".")
-            try:
-                return float(s_clean)
-            except ValueError:
-                return np.nan
+            return _float_finito(s.replace(".", "").replace(",", "."))
         if "." not in s:
-            try:
-                return float(s.replace(",", "."))
-            except ValueError:
-                return np.nan
+            return _float_finito(s.replace(",", "."))
         if "," not in s and _RE_NUM_DOT.match(s):
-            try:
-                return float(s)
-            except ValueError:
-                return np.nan
+            return _float_finito(s)
         return np.nan
 
     tem_virg = "," in s
     tem_ponto = "." in s
 
     if not tem_virg:
-        try:
-            return float(s)
-        except ValueError:
-            return np.nan
+        return _float_finito(s)
 
     if tem_virg and not tem_ponto:
         if s.count(",") > 1 and re.match(r"^[+-]?\d{1,3}(?:,\d{3})+$", s):
-            try:
-                return float(s.replace(",", ""))
-            except ValueError:
-                return np.nan
-        try:
-            return float(s.replace(",", "."))
-        except ValueError:
-            return np.nan
+            return _float_finito(s.replace(",", ""))
+        return _float_finito(s.replace(",", "."))
 
     base_mantissa = re.split(r"[eE]", s)[0]
     ult_virg = base_mantissa.rfind(",")
@@ -184,27 +166,38 @@ def converter_token_float(val: Any, decimal: str = "auto") -> float:
 
     if ult_virg > ult_ponto:
         if _RE_THOUSAND_BR.match(s):
-            try:
-                return float(s.replace(".", "").replace(",", "."))
-            except ValueError:
-                return np.nan
+            return _float_finito(s.replace(".", "").replace(",", "."))
     else:
         if _RE_THOUSAND_US.match(s):
-            try:
-                return float(s.replace(",", ""))
-            except ValueError:
-                return np.nan
+            return _float_finito(s.replace(",", ""))
 
     return np.nan
 
 
 def converter_serie_float(serie: pd.Series, decimal: str = "auto") -> pd.Series:
-    if pd.api.types.is_numeric_dtype(serie):
-        return pd.to_numeric(serie, errors="coerce").astype(float)
+    if pd.api.types.is_bool_dtype(serie):
+        return pd.Series(np.nan, index=serie.index, name=serie.name, dtype=float)
 
-    valores_unicos = serie.dropna().unique()
-    mapa = {v: converter_token_float(v, decimal=decimal) for v in valores_unicos}
-    return serie.map(mapa).astype(float)
+    if pd.api.types.is_numeric_dtype(serie):
+        out = pd.to_numeric(serie, errors="coerce").astype(float)
+        return out.where(np.isfinite(out), np.nan)
+
+    cache: Dict[Tuple[type, Any], float] = {}
+    vals: List[float] = []
+    for v in serie:
+        if v is None or v is pd.NA or isinstance(v, (bool, np.bool_)):
+            vals.append(np.nan)
+            continue
+        try:
+            chave = (type(v), v)
+            conv = cache.get(chave)
+            if conv is None:
+                conv = converter_token_float(v, decimal=decimal)
+                cache[chave] = conv
+            vals.append(conv)
+        except TypeError:
+            vals.append(converter_token_float(v, decimal=decimal))
+    return pd.Series(vals, index=serie.index, name=serie.name, dtype=float)
 
 
 # ==============================================================================
@@ -780,11 +773,13 @@ def extrair_solartron_eis(
         raise ValueError("Colunas de impedância (Z', Z'' ou |Z|, Fase) não identificadas.")
 
     fator_escala = 1.0
-    ref_h = (col_zr or col_mod or "").lower()
-    if "kohm" in ref_h or "kω" in ref_h:
-        fator_escala = 1e3
-    elif "mohm" in ref_h or "mω" in ref_h:
+    ref_h = str(col_zr or col_mod or "")
+    if re.search(r"(?<![A-Za-z])M(?:[Oo][Hh][Mm]s?|[ΩΩω])(?![A-Za-z])", ref_h):
         fator_escala = 1e6
+    elif re.search(r"(?<![A-Za-z])m(?:[Oo][Hh][Mm]s?|[ΩΩω])(?![A-Za-z])", ref_h):
+        fator_escala = 1e-3
+    elif re.search(r"(?<![A-Za-z])[kK](?:[Oo][Hh][Mm]s?|[ΩΩω])(?![A-Za-z])", ref_h):
+        fator_escala = 1e3
 
     out["Z_real"] = out["Z_real"] * fator_escala
     out["Z_imag"] = out["Z_imag"] * fator_escala

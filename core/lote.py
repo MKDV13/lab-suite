@@ -396,6 +396,14 @@ def extrair_specs_modulo(
     return [normalizar_spec_lote(item, ordem_padrao=ordem_eff, origem_modulo=origem) for item in itens]
 
 
+def _ordem_finita(valor: Any, padrao: float = 500.0) -> float:
+    if isinstance(valor, (int, float)) and not isinstance(valor, bool):
+        fval = float(valor)
+        if math.isfinite(fval):
+            return fval
+    return float(padrao)
+
+
 def resolver_modulos_ativos(descritores: Optional[Sequence[Any]]) -> List[Tuple[str, Any, float]]:
     """Resolve descritores primitivos `(namespace, stem, order)`, dicts do `app.py` ou módulos Python."""
     if not descritores:
@@ -406,7 +414,7 @@ def resolver_modulos_ativos(descritores: Optional[Sequence[Any]]) -> List[Tuple[
             ns = str(item[0] or "").strip()
             stem = str(item[1] or "").strip()
             ordem_raw = item[2] if len(item) >= 3 else 500.0
-            ordem = float(ordem_raw) if isinstance(ordem_raw, (int, float)) and not isinstance(ordem_raw, bool) else 500.0
+            ordem = _ordem_finita(ordem_raw, 500.0)
             if not ns or not stem:
                 continue
             mod_name = f"{ns}.{stem}"
@@ -423,11 +431,11 @@ def resolver_modulos_ativos(descritores: Optional[Sequence[Any]]) -> List[Tuple[
             stem = str(item.get("stem") or "").strip()
             origem = f"{ns}.{stem}" if stem else str(getattr(mod, "__name__", "") or "")
             ordem_raw = item.get("order", 500.0)
-            ordem = float(ordem_raw) if isinstance(ordem_raw, (int, float)) and not isinstance(ordem_raw, bool) else 500.0
+            ordem = _ordem_finita(ordem_raw, 500.0)
             resolvidos.append((origem, mod, ordem))
         elif hasattr(item, "__name__"):
             ordem_raw = getattr(item, "ORDER", 500.0)
-            ordem = float(ordem_raw) if isinstance(ordem_raw, (int, float)) and not isinstance(ordem_raw, bool) else 500.0
+            ordem = _ordem_finita(ordem_raw, 500.0)
             resolvidos.append((str(getattr(item, "__name__", "") or ""), item, ordem))
     return resolvidos
 
@@ -563,10 +571,11 @@ def media_de_subresultados(
         if not itens:
             continue
         base = itens[0]
+        nomes_metricas = list(dict.fromkeys(k for i in itens for k in i.metricas))
         metricas: Dict[str, Any] = {}
         desvios: Dict[str, float] = {}
-        for nome in base.metricas:
-            valores = [i.metricas.get(nome) for i in itens]
+        for nome in nomes_metricas:
+            valores = [i.metricas[nome] for i in itens if nome in i.metricas]
             numericos = [
                 float(v)
                 for v in valores
@@ -577,7 +586,14 @@ def media_de_subresultados(
                 metricas[nome] = float(np.mean(finitos)) if len(finitos) else float("nan")
                 desvios[nome] = float(np.std(finitos, ddof=1)) if len(finitos) > 1 else float("nan")
             else:
-                metricas[nome] = base.metricas[nome]
+                nao_nulos = [v for v in valores if v is not None]
+                metricas[nome] = nao_nulos[0] if nao_nulos else (valores[0] if valores else None)
+
+        unidades: Dict[str, str] = {}
+        for i in itens:
+            for k, u in i.unidades.items():
+                if k not in unidades or (not unidades[k] and u):
+                    unidades[k] = u
 
         meta = dict(base.meta)
         meta.update(
@@ -596,7 +612,7 @@ def media_de_subresultados(
             SubResultado(
                 sufixo=suf,
                 metricas=metricas,
-                unidades=dict(base.unidades),
+                unidades=unidades,
                 meta=meta,
                 dados=dados,
                 avisos=avisos,
@@ -1208,6 +1224,23 @@ def indices_bloqueados(problemas: Sequence[Problema]) -> Dict[int, str]:
 # ==============================================================================
 # PLANO EM JSON (exportar / importar)
 # ==============================================================================
+def _sanitizar_json_plano(valor: Any) -> Any:
+    """Normaliza recursivamente valores do plano para JSON estrito (RFC 8259): NaN/Infinity viram None."""
+    if isinstance(valor, np.generic):
+        valor = valor.item()
+    if valor is None or isinstance(valor, bool):
+        return valor
+    if isinstance(valor, float):
+        return valor if math.isfinite(valor) else None
+    if isinstance(valor, (int, str)):
+        return valor
+    if isinstance(valor, Mapping):
+        return {str(k): _sanitizar_json_plano(v) for k, v in valor.items()}
+    if isinstance(valor, (list, tuple)):
+        return [_sanitizar_json_plano(v) for v in valor]
+    return str(valor)
+
+
 def plano_para_json(plano: PlanoLote, indent: Optional[int] = 2) -> str:
     """Serializa o vínculo arquivo -> (amostra canônica, técnica, saídas, grupo gráfico) + parâmetros e opções do lote."""
     dados = {
@@ -1231,7 +1264,7 @@ def plano_para_json(plano: PlanoLote, indent: Optional[int] = 2) -> str:
         "parametros": plano.parametros,
         "opcoes": plano.opcoes,
     }
-    return json.dumps(dados, ensure_ascii=False, indent=indent, default=str)
+    return json.dumps(_sanitizar_json_plano(dados), ensure_ascii=False, indent=indent, allow_nan=False)
 
 
 def plano_de_json(texto: Any) -> PlanoLote:
@@ -1251,18 +1284,40 @@ def plano_de_json(texto: Any) -> PlanoLote:
     for n, bruta in enumerate(brutas, start=1):
         if not isinstance(bruta, dict) or not str(bruta.get("arquivo", "")).strip():
             raise ValueError(f"Linha {n} do plano inválida: falta o campo 'arquivo'.")
-        linha = LinhaPlano.de_dict(bruta)
+        try:
+            linha = LinhaPlano.de_dict(bruta)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Linha {n} do plano inválida: {exc}") from exc
         linha.status, linha.mensagem = PENDENTE, ""  # o que foi processado antes não vale para esta sessão
         linhas.append(linha)
-    saidas = dados.get("saidas_por_tecnica") or {}
-    parametros = dados.get("parametros") or {}
-    opcoes = dados.get("opcoes") or {}
+    saidas = dados.get("saidas_por_tecnica")
+    if saidas is None:
+        saidas = {}
+    parametros = dados.get("parametros")
+    if parametros is None:
+        parametros = {}
+    opcoes = dados.get("opcoes")
+    if opcoes is None:
+        opcoes = {}
     if not isinstance(saidas, dict) or not isinstance(parametros, dict) or not isinstance(opcoes, dict):
         raise ValueError("Campos 'saidas_por_tecnica', 'parametros' e 'opcoes' devem ser objetos.")
+
+    saidas_norm: Dict[str, List[str]] = {}
+    for k, v in saidas.items():
+        if not isinstance(v, list):
+            raise ValueError(f"Campo 'saidas_por_tecnica[{k!r}]' inválido: esperado uma lista.")
+        saidas_norm[str(k)] = [str(x) for x in v]
+
+    parametros_norm: Dict[str, Dict[str, Any]] = {}
+    for k, v in parametros.items():
+        if not isinstance(v, dict):
+            raise ValueError(f"Campo 'parametros[{k!r}]' inválido: esperado um objeto.")
+        parametros_norm[str(k)] = dict(v)
+
     return PlanoLote(
         linhas=linhas,
-        saidas_por_tecnica={str(k): [str(x) for x in v] for k, v in saidas.items()},
-        parametros={str(k): dict(v) for k, v in parametros.items()},
+        saidas_por_tecnica=saidas_norm,
+        parametros=parametros_norm,
         opcoes=dict(opcoes),
     )
 
@@ -1530,6 +1585,7 @@ def processar_lote(
         if not parseados:
             item.status, item.mensagem = ERRO, "Nenhum arquivo do grupo pôde ser lido."
             continue
+        item.arquivos = [linhas[i].arquivo for i in linhas_ok]
 
         # --- cálculo do grupo
         try:
