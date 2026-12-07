@@ -66,10 +66,12 @@ __all__ = [
     "EntradaArquivos",
     "SelecaoXY",
     "TIPOS_PADRAO",
+    "aplicar_preset_series",
     "bloco_exportacao",
     "cabecalho_secao",
     "chave",
     "colunas_numericas",
+    "extrair_mapas_preset_series",
     "ler_arquivos",
     "legenda_origin",
     "limpar_estado_controle_series",
@@ -82,6 +84,7 @@ __all__ = [
     "painel_entrada",
     "render_controle_series",
     "resolver_config_series",
+    "sanitizar_preset_series",
     "selecionar_coluna_numerica",
     "selecionar_colunas_xy",
     "seletor_abas_lazy",
@@ -948,6 +951,78 @@ def resolver_config_series(
     return resultado
 
 
+def sanitizar_preset_series(
+    rotulos_preset: Optional[Mapping[str, Any]],
+    cores_preset: Optional[Mapping[str, Any]],
+) -> Dict[str, Dict[str, str]]:
+    """
+    Normaliza um preset de séries em dicionário JSON-safe `{"rotulos": ..., "cores": ...}`
+    contendo apenas chaves/rótulos não vazios e cores hex `#RRGGBB` válidas em maiúsculas.
+    """
+    rotulos_limpos: Dict[str, str] = {}
+    if isinstance(rotulos_preset, Mapping):
+        for k_raw, v_raw in rotulos_preset.items():
+            if k_raw is None or v_raw is None:
+                continue
+            k_limpo = str(k_raw).strip()
+            v_limpo = str(v_raw).strip()
+            if k_limpo and v_limpo:
+                rotulos_limpos[k_limpo] = v_limpo
+
+    cores_limpas: Dict[str, str] = {}
+    if isinstance(cores_preset, Mapping):
+        for k_raw, c_raw in cores_preset.items():
+            if k_raw is None:
+                continue
+            k_limpo = str(k_raw).strip()
+            cor_norm = _normalizar_cor_hex_serie(c_raw)
+            if k_limpo and cor_norm is not None:
+                cores_limpas[k_limpo] = cor_norm
+
+    return {"rotulos": rotulos_limpos, "cores": cores_limpas}
+
+
+def aplicar_preset_series(
+    nomes_ordenados: Sequence[str],
+    rotulos_preset: Optional[Mapping[str, Any]],
+    cores_preset: Optional[Mapping[str, Any]],
+    paleta: Sequence[str],
+) -> List[Dict[str, str]]:
+    """
+    Aplica um preset de rótulos e cores sobre `nomes_ordenados` sem mutar entradas,
+    com fallback seguro para rótulos vazios/ausentes e cores inválidas/ausentes.
+    """
+    limpo = sanitizar_preset_series(rotulos_preset, cores_preset)
+    return resolver_config_series(nomes_ordenados, limpo["rotulos"], limpo["cores"], paleta)
+
+
+def extrair_mapas_preset_series(
+    nomes_ordenados: Sequence[str],
+    rotulos_preset: Optional[Mapping[str, Any]],
+    cores_preset: Optional[Mapping[str, Any]],
+    paleta: Sequence[str],
+) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """
+    Extrai `(rotulos_estado, cores_estado)` filtrados para `nomes_ordenados` mantendo
+    a equivalência exata com `aplicar_preset_series(...)`.
+    """
+    _ = _resolver_paleta_series(None, paleta)
+    nomes_unicos = sincronizar_ordem_series((), nomes_ordenados)
+    limpo = sanitizar_preset_series(rotulos_preset, cores_preset)
+
+    rotulos_estado = {
+        nome: limpo["rotulos"][nome]
+        for nome in nomes_unicos
+        if nome in limpo["rotulos"] and limpo["rotulos"][nome] != nome
+    }
+    cores_estado = {
+        nome: limpo["cores"][nome]
+        for nome in nomes_unicos
+        if nome in limpo["cores"]
+    }
+    return rotulos_estado, cores_estado
+
+
 def _tag_serie(nome: str) -> str:
     return f"{zlib.crc32(nome.encode('utf-8')) & 0xFFFFFFFF:08x}"
 
@@ -1052,6 +1127,7 @@ def render_controle_series(
     k_rotulos = f"{pref}_series_rotulos"
     k_cores = f"{pref}_series_cores"
     k_rev = f"{pref}_series_rev"
+    k_presets = f"{pref}_presets_series"
 
     ordem = sincronizar_ordem_series(st_state.get(k_ordem, ()), nomes_unicos)
     st_state[k_ordem] = ordem
@@ -1081,6 +1157,19 @@ def render_controle_series(
 
     paleta = _resolver_paleta_series(cfg_plot, paleta_padrao)
     pal_sig = f"{zlib.crc32('|'.join(paleta).encode('utf-8')) & 0xFFFFFFFF:08x}"
+
+    presets_raw = st_state.get(k_presets)
+    presets_salvos: Dict[str, Dict[str, Dict[str, str]]] = {}
+    if isinstance(presets_raw, Mapping):
+        for nome_p, cfg_p in presets_raw.items():
+            nome_limpo = str(nome_p or "").strip()
+            if nome_limpo and isinstance(cfg_p, Mapping):
+                rot_p = cfg_p.get("rotulos")
+                cor_p = cfg_p.get("cores")
+                presets_salvos[nome_limpo] = sanitizar_preset_series(
+                    rot_p if isinstance(rot_p, Mapping) else None,
+                    cor_p if isinstance(cor_p, Mapping) else None,
+                )
 
     def _ao_mover(idx_alvo: int, direcao: int) -> None:
         ord_cur = list(st_state.get(k_ordem, ()))
@@ -1116,6 +1205,60 @@ def render_controle_series(
         rev_ant = int(st_state.get(k_rev, 0) or 0)
         st_state[k_rev] = rev_ant + 1
         _podar_chaves_revisao_series(st_state, pref, rev_ant)
+
+    def _ao_salvar_preset(key_input: str) -> None:
+        nome_p = str(st_state.get(key_input, "") or "").strip()
+        if not nome_p:
+            return
+        ord_cur = list(st_state.get(k_ordem) or ordem)
+        cfg_cur = resolver_config_series(ord_cur, st_state.get(k_rotulos), st_state.get(k_cores), paleta)
+        rot_salvar = {
+            item["nome_original"]: item["rotulo"]
+            for item in cfg_cur
+            if item["rotulo"] != item["nome_original"]
+        }
+        cor_salvar = {item["nome_original"]: item["cor"] for item in cfg_cur}
+        mapa_p = dict(presets_salvos)
+        mapa_p[nome_p] = sanitizar_preset_series(rot_salvar, cor_salvar)
+        st_state[k_presets] = mapa_p
+        st_state.pop(key_input, None)
+
+    def _ao_aplicar_preset(key_select: str) -> None:
+        nome_p = str(st_state.get(key_select, "") or "").strip()
+        mapa_raw = st_state.get(k_presets)
+        if not nome_p or not isinstance(mapa_raw, Mapping):
+            return
+        preset_p = mapa_raw.get(nome_p)
+        if not isinstance(preset_p, Mapping):
+            return
+        ord_cur = list(st_state.get(k_ordem) or ordem)
+        rot_p = preset_p.get("rotulos")
+        cor_p = preset_p.get("cores")
+        rot_novos, cor_novas = extrair_mapas_preset_series(
+            ord_cur,
+            rot_p if isinstance(rot_p, Mapping) else None,
+            cor_p if isinstance(cor_p, Mapping) else None,
+            paleta,
+        )
+        st_state[k_rotulos] = rot_novos
+        st_state[k_cores] = cor_novas
+        rev_ant = int(st_state.get(k_rev, 0) or 0)
+        st_state[k_rev] = rev_ant + 1
+        _podar_chaves_revisao_series(st_state, pref, rev_ant)
+
+    def _ao_excluir_preset(key_select: str) -> None:
+        nome_p = str(st_state.get(key_select, "") or "").strip()
+        mapa_raw = st_state.get(k_presets)
+        if not nome_p or not isinstance(mapa_raw, Mapping):
+            return
+        mapa_p = dict(mapa_raw)
+        if nome_p in mapa_p:
+            del mapa_p[nome_p]
+        if mapa_p:
+            st_state[k_presets] = mapa_p
+        else:
+            st_state.pop(k_presets, None)
+        st_state.pop(key_select, None)
 
     with st.expander(titulo, expanded=False):
         st.caption(
@@ -1173,6 +1316,55 @@ def render_controle_series(
             on_click=_ao_restaurar,
             use_container_width=True,
         )
+
+        st.caption("Presets de rótulos e cores (salvos nesta sessão para este módulo):")
+        key_preset_nome = f"{pref}_ser_preset_nome_{rev}"
+        cp_in, cp_save = st.columns([2.8, 1.1])
+        cp_in.text_input(
+            "Nome do preset de séries",
+            value="",
+            key=key_preset_nome,
+            label_visibility="collapsed",
+            placeholder="Nome do preset (ex.: Artigo Nature)",
+        )
+        cp_save.button(
+            "💾 Salvar preset",
+            key=f"{pref}_ser_preset_save_{rev}",
+            on_click=_ao_salvar_preset,
+            args=(key_preset_nome,),
+            use_container_width=True,
+            help="Salva os rótulos e cores atuais para reutilizar neste módulo",
+        )
+
+        if presets_salvos:
+            opcoes_presets = list(presets_salvos.keys())
+            key_preset_sel = f"{pref}_ser_preset_sel_{rev}"
+            if key_preset_sel in st_state and st_state[key_preset_sel] not in opcoes_presets:
+                st_state.pop(key_preset_sel, None)
+            cp_sel, cp_ap, cp_del = st.columns([2.2, 1.0, 0.7])
+            cp_sel.selectbox(
+                "Preset salvo de séries",
+                options=opcoes_presets,
+                index=0,
+                key=key_preset_sel,
+                label_visibility="collapsed",
+            )
+            cp_ap.button(
+                "✅ Aplicar",
+                key=f"{pref}_ser_preset_apply_{rev}",
+                on_click=_ao_aplicar_preset,
+                args=(key_preset_sel,),
+                use_container_width=True,
+                help="Aplicar rótulos e cores do preset selecionado",
+            )
+            cp_del.button(
+                "🗑️",
+                key=f"{pref}_ser_preset_del_{rev}",
+                on_click=_ao_excluir_preset,
+                args=(key_preset_sel,),
+                use_container_width=True,
+                help="Excluir preset selecionado",
+            )
 
     return resolver_config_series(ordem, st_state[k_rotulos], st_state[k_cores], paleta)
 

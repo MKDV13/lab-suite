@@ -35,6 +35,13 @@ from core.plotting import (
     formatar_eixo_freq_bode,
 )
 from core import resultados as registro_central
+from core.eis_share import (
+    aplicar_sincronia_series_se_necessario,
+    arquivos_efemeros_do_pacote,
+    normalizar_item_compartilhado,
+    publicar_espectros_eis_ui,
+    render_seletor_vinculo_eis,
+)
 from core.presets_export import cor_da_paleta, estilo_serie_cfg
 from core.ui import (
     legenda_origin,
@@ -46,6 +53,7 @@ from core.ui import (
 TITLE = "Gráficos EIS (Bode & Nyquist)"
 ICON = "📈"
 ORDER = 30
+_ID_SHARE_EIS = "eis_solartron"
 
 
 # ==============================================================================
@@ -391,6 +399,18 @@ def render(cfg_plot: dict) -> None:
         key="eis_uploader_multi",
     )
 
+    pacote_vinc, forcar_sync = render_seletor_vinculo_eis(
+        _ID_SHARE_EIS,
+        "eis_sol_link",
+        tem_upload_proprio=bool(files_eis_plot),
+        exigir_bytes=True,
+        on_desvincular=lambda: _podar_estado_curvas_eis(
+            set(),
+            chave_slider_ativa=None,
+            limpar_series=True,
+        ),
+    )
+
     opcoes_parser, slot_diag = render_painel_override_parser("eis")
 
     cores_padrao_eis = ["#8C8C8C", "#29D9EB", "#F79AD3", "#1F618D", "#D35400", "#1E8449", "#7D3C98"]
@@ -484,10 +504,17 @@ def render(cfg_plot: dict) -> None:
             key="eis_nyq_max_man",
         )
 
-    if not files_eis_plot:
+    pares_vinc = (
+        arquivos_efemeros_do_pacote(pacote_vinc)
+        if pacote_vinc is not None
+        else [(f, None) for f in (files_eis_plot or [])]
+    )
+
+    if not pares_vinc:
         _podar_estado_curvas_eis(set(), chave_slider_ativa=None, limpar_series=True)
         _registrar_resultados_eis({})
         _publicar_para_aba4({})
+        publicar_espectros_eis_ui(_ID_SHARE_EIS, f"{ICON} {TITLE}", [])
         return
 
     if inverter_zim_manual.startswith("Detec"):
@@ -502,10 +529,11 @@ def render(cfg_plot: dict) -> None:
     nome_primeiro = ""
     nomes_usados_eis: set[str] = set()
 
-    for idx_f, f_obj in enumerate(files_eis_plot):
+    for idx_f, (f_obj, item_vinc) in enumerate(pares_vinc):
         try:
+            raw_bytes = f_obj.getvalue()
             df_s, meta_s = _ler_solartron_eis_ui(
-                f_obj.getvalue(),
+                raw_bytes,
                 str(f_obj.name),
                 inv_flag,
                 opcoes_parser,
@@ -522,7 +550,15 @@ def render(cfg_plot: dict) -> None:
                     nome_can = f"{base_can} [{f_obj.name}] (#{k_dup})"
                     k_dup += 1
             nomes_usados_eis.add(nome_can)
-            curvas_lidas.append({"filename": f_obj.name, "nome_canonico": nome_can, "df": df_s})
+            curvas_lidas.append(
+                {
+                    "filename": f_obj.name,
+                    "nome_canonico": nome_can,
+                    "df": df_s,
+                    "raw_bytes": raw_bytes,
+                    "item_vinc": item_vinc,
+                }
+            )
         except Exception as exc:
             st.error(f"Erro ao ler `{f_obj.name}`: {exc}")
 
@@ -533,6 +569,7 @@ def render(cfg_plot: dict) -> None:
         _podar_estado_curvas_eis(set(), chave_slider_ativa=None, limpar_series=True)
         _registrar_resultados_eis({})
         _publicar_para_aba4({})
+        publicar_espectros_eis_ui(_ID_SHARE_EIS, f"{ICON} {TITLE}", [])
         return
 
     # Filtro global de faixa de frequência
@@ -541,6 +578,21 @@ def render(cfg_plot: dict) -> None:
     log_min = float(np.floor(np.log10(max(1e-6, f_min_all)) * 10.0) / 10.0)
     log_max = float(np.ceil(np.log10(max(1e-5, f_max_all)) * 10.0) / 10.0)
     chave_slider = f"eis_freq_slider_{log_min:.2f}_{log_max:.2f}" if log_max > log_min else None
+
+    if pacote_vinc is not None:
+        itens_alinhados = [c["item_vinc"] for c in curvas_lidas if c.get("item_vinc") is not None]
+        aplicar_sincronia_series_se_necessario(
+            "eis_sol",
+            "eis_sol_link",
+            pacote_vinc["origem_id"],
+            pacote_vinc["versao"],
+            itens_alinhados,
+            [c["nome_canonico"] for c in curvas_lidas],
+            cfg_plot,
+            paleta_padrao=cores_padrao_eis,
+            forcar=forcar_sync,
+            estado=st.session_state,
+        )
 
     por_nome_eis = {c["nome_canonico"]: c for c in curvas_lidas}
     cfg_series_eis = render_controle_series(
@@ -599,21 +651,38 @@ def render(cfg_plot: dict) -> None:
                         "marker": mk_c,
                         "df": df_filtrado,
                         "df_full": item["df"],
+                        "raw_bytes": item["raw_bytes"],
                         "filename": item["filename"],
                     }
                 )
 
     # Salvar apenas espectros ativos em st.session_state para integração imediata com o Add-on 04 (Preditor ZView)
     curvas_ativas = [c for c in curvas_eis if c["ativa"]]
-    mapa_compartilhado = {}
-    for c in curvas_ativas:
-        chave_unica = (
-            f"{c['nome_canonico']} [{c['filename']}]"
-            if c["nome_canonico"] != c["filename"]
-            else c["filename"]
-        )
-        mapa_compartilhado[chave_unica] = c["df_full"]
-    _publicar_para_aba4(mapa_compartilhado)
+    if pacote_vinc is None:
+        mapa_compartilhado = {}
+        itens_pool_eis = []
+        for c in curvas_ativas:
+            chave_unica = (
+                f"{c['nome_canonico']} [{c['filename']}]"
+                if c["nome_canonico"] != c["filename"]
+                else c["filename"]
+            )
+            mapa_compartilhado[chave_unica] = c["df_full"]
+            itens_pool_eis.append(
+                normalizar_item_compartilhado(
+                    c["filename"],
+                    conteudo_bytes=c["raw_bytes"],
+                    df=c["df_full"],
+                    nome_canonico=c["nome_canonico"],
+                    rotulo=c["label"],
+                    cor=c["color"],
+                )
+            )
+        _publicar_para_aba4(mapa_compartilhado)
+        publicar_espectros_eis_ui(_ID_SHARE_EIS, f"{ICON} {TITLE}", itens_pool_eis)
+    else:
+        _publicar_para_aba4({})
+        publicar_espectros_eis_ui(_ID_SHARE_EIS, f"{ICON} {TITLE}", [])
 
     if not curvas_ativas:
         _registrar_resultados_eis({})

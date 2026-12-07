@@ -55,6 +55,13 @@ from core.eis_core import (
     _escala_impedancia_header,
     _recuperar_colunas_brutas,
 )
+from core.eis_share import (
+    aplicar_sincronia_series_se_necessario,
+    arquivos_efemeros_do_pacote,
+    normalizar_item_compartilhado,
+    publicar_espectros_eis_ui,
+    render_seletor_vinculo_eis,
+)
 from core.parsers import (
     OpcoesParser,
     ResultadoLeituraTabela,
@@ -95,6 +102,7 @@ ORDER = 80
 
 TEC_IMPEDANCIA = "Impedância-Solartron"
 ORIGEM_REGISTRO = "addon_impedancia_solartron"
+_ID_SHARE_IMPSOL = "impedancia_solartron"
 
 EPSILON_0_F_M = 8.8541878128e-12
 _MARCADORES = ("o", "s", "^", "D", "v", "P", "X", "<", ">")
@@ -2838,8 +2846,21 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         multiplos=True,
         key_uploader=estado.key("uploader"),
     )
-    if entrada.vazia:
+    pacote_vinc, forcar_sync = render_seletor_vinculo_eis(
+        _ID_SHARE_IMPSOL,
+        estado.key("link"),
+        tem_upload_proprio=not entrada.vazia,
+        exigir_bytes=True,
+        on_desvincular=lambda: _podar_estado_impsol(estado, limpar_tudo=True),
+    )
+    pares_vinc = (
+        arquivos_efemeros_do_pacote(pacote_vinc)
+        if pacote_vinc is not None
+        else [(arq, None) for arq in entrada.arquivos]
+    )
+    if not pares_vinc:
         _podar_estado_impsol(estado, limpar_tudo=True)
+        publicar_espectros_eis_ui(_ID_SHARE_IMPSOL, f"{ICON} {TITLE}", [])
         msg_sem_dados("Carregue um ou mais arquivos de impedância para iniciar a análise.")
         return
 
@@ -2890,11 +2911,14 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     espectros: List[EspectroImpedanciaCarregado] = []
     assinaturas_arqs: List[str] = []
+    raws_espectros: List[bytes] = []
+    itens_vinc_espectros: List[Optional[Dict[str, Any]]] = []
     diag_mostrado = False
-    for arq in entrada.arquivos:
+    for arq, item_vinc in pares_vinc:
+        raw_b = arq.getvalue()
         res_esp = executar_com_aviso_ui(
             _ler_espectro_impedancia_ui,
-            arq.getvalue(),
+            raw_b,
             nome_arquivo=str(arq.name),
             opcoes=entrada.opcoes,
             inverter_sinal_zim=flag_zim,
@@ -2906,12 +2930,15 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             esp, sig_arq = res_esp
             espectros.append(esp)
             assinaturas_arqs.append(sig_arq)
+            raws_espectros.append(raw_b)
+            itens_vinc_espectros.append(item_vinc)
             if not diag_mostrado and entrada.slot_diag is not None:
                 exibir_diagnostico_leitura(entrada.slot_diag, esp.leitura_meta, str(arq.name))
                 diag_mostrado = True
 
     if not espectros:
         _podar_estado_impsol(estado, limpar_tudo=True)
+        publicar_espectros_eis_ui(_ID_SHARE_IMPSOL, f"{ICON} {TITLE}", [])
         return
 
     extra_cols = [
@@ -2931,25 +2958,30 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     )
 
     pares_ativos = [
-        (esp, meta_ed)
-        for esp, meta_ed, ok in zip(espectros, meta_editados, ativos)
+        (esp, meta_ed, raw_b, item_vinc)
+        for esp, meta_ed, raw_b, item_vinc, ok in zip(
+            espectros, meta_editados, raws_espectros, itens_vinc_espectros, ativos
+        )
         if ok
     ]
     if not pares_ativos:
         estado.pop("cache_zip", None)
         limpar_estado_controle_series(estado.key("series"))
+        publicar_espectros_eis_ui(_ID_SHARE_IMPSOL, f"{ICON} {TITLE}", [])
         msg_sem_dados("Ative ao menos um espectro na tabela de metadados acima.")
         return
 
-    log_min, log_max = calcular_limites_log_frequencia([e for e, _ in pares_ativos])
+    log_min, log_max = calcular_limites_log_frequencia([e for e, _, _, _ in pares_ativos])
     faixa_log_efetiva: Optional[Tuple[float, float]] = None
 
     cont_espectros: Dict[str, int] = {}
     nomes_usados_imp: set[str] = set()
     mapa_itens_imp: Dict[str, Tuple[EspectroImpedanciaCarregado, MetadadosArquivo, str]] = {}
+    raw_por_nome_can: Dict[str, bytes] = {}
+    item_vinc_por_nome_can: Dict[str, Optional[Dict[str, Any]]] = {}
     nomes_canonicos_imp: List[str] = []
 
-    for esp, meta_ed in pares_ativos:
+    for esp, meta_ed, raw_b, item_vinc in pares_ativos:
         sig_base = _identificador_unico_espectro(esp, 0)
         ocorr = cont_espectros.get(sig_base, 0)
         cont_espectros[sig_base] = ocorr + 1
@@ -2966,6 +2998,26 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         nomes_usados_imp.add(nome_can)
         nomes_canonicos_imp.append(nome_can)
         mapa_itens_imp[nome_can] = (esp, meta_ed, tag_arq)
+        raw_por_nome_can[nome_can] = raw_b
+        item_vinc_por_nome_can[nome_can] = item_vinc
+
+    if pacote_vinc is not None:
+        itens_alinhados = [
+            item_vinc_por_nome_can[nc]
+            for nc in nomes_canonicos_imp
+            if item_vinc_por_nome_can.get(nc) is not None
+        ]
+        aplicar_sincronia_series_se_necessario(
+            estado.key("series"),
+            estado.key("link"),
+            pacote_vinc["origem_id"],
+            pacote_vinc["versao"],
+            itens_alinhados,
+            nomes_canonicos_imp,
+            cfg_efetivo,
+            forcar=forcar_sync,
+            estado=st.session_state,
+        )
 
     cfg_series_imp = render_controle_series(
         nomes_canonicos_imp,
@@ -3039,11 +3091,28 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         faixa_log_f=faixa_log_efetiva,
     )
     if not curvas_ativas:
+        publicar_espectros_eis_ui(_ID_SHARE_IMPSOL, f"{ICON} {TITLE}", [])
         msg_sem_dados(
             "Nenhuma curva ativa contém pontos na janela de frequência selecionada. "
             "Marque ao menos uma curva em 'Exibir #N' ou amplie o recorte log₁₀(f)."
         )
         return
+
+    if pacote_vinc is None:
+        itens_pool_imp = [
+            normalizar_item_compartilhado(
+                item["espectro"].nome_arquivo,
+                conteudo_bytes=raw_por_nome_can.get(str(item["nome_canonico"])),
+                df=mapa_itens_imp[str(item["nome_canonico"])][0].df,
+                nome_canonico=str(item["nome_canonico"]),
+                rotulo=str(item["label"]),
+                cor=str(item["color"]),
+            )
+            for item in curvas_ativas
+        ]
+        publicar_espectros_eis_ui(_ID_SHARE_IMPSOL, f"{ICON} {TITLE}", itens_pool_imp)
+    else:
+        publicar_espectros_eis_ui(_ID_SHARE_IMPSOL, f"{ICON} {TITLE}", [])
 
     # Faixa de frequência compartilhada e frequências de referência configuráveis
     f_min_global = float(min(item["espectro"].df["Freq"].min() for item in curvas_ativas))

@@ -24,6 +24,13 @@ import streamlit as st
 
 from core import resultados as registro_central
 from core.addon_utils import dict_para_meta_leitura, meta_leitura_para_dict
+from core.eis_share import (
+    aplicar_sincronia_series_se_necessario,
+    arquivos_efemeros_do_pacote,
+    normalizar_item_compartilhado,
+    publicar_espectros_eis_ui,
+    render_seletor_vinculo_eis,
+)
 from core.eis_core import (
     MODELOS_EEC,
     MODOS_PESO_EEC,
@@ -77,6 +84,7 @@ ORDER = 60
 
 _KEY = "eisq"
 _ORIGEM_REGISTRO = "addon_eis_quantitativo"
+_ID_SHARE_EISQ = "eis_quantitativo"
 
 
 @st.cache_data(show_spinner=False, max_entries=64)
@@ -713,8 +721,21 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         multiplos=True,
         key_uploader=chave(_KEY, "uploader"),
     )
-    if entrada.vazia:
+    pacote_vinc, forcar_sync = render_seletor_vinculo_eis(
+        _ID_SHARE_EISQ,
+        chave(_KEY, "link"),
+        tem_upload_proprio=not entrada.vazia,
+        exigir_bytes=True,
+        on_desvincular=lambda: _podar_estado_eisq(limpar_tudo=True),
+    )
+    pares_vinc = (
+        arquivos_efemeros_do_pacote(pacote_vinc)
+        if pacote_vinc is not None
+        else [(arq, None) for arq in entrada.arquivos]
+    )
+    if not pares_vinc:
         _podar_estado_eisq(limpar_tudo=True)
+        publicar_espectros_eis_ui(_ID_SHARE_EISQ, f"{ICON} {TITLE}", [])
         msg_sem_dados("Carregue um ou mais espectros EIS (.csv) acima para iniciar a análise quantitativa.")
         return
 
@@ -818,17 +839,22 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     # Leitura isolada por arquivo (com cache por SHA-1 na Camada 2)
     espectros: List[EspectroEIS] = []
     digests_arqs: List[str] = []
+    raws_arqs: List[bytes] = []
+    itens_vinc_arqs: List[Optional[Dict[str, Any]]] = []
     diag_mostrado = False
-    for arq in entrada.arquivos:
+    for arq, item_vinc in pares_vinc:
         try:
+            raw_b = arq.getvalue()
             esp, dig_arq = _ler_csv_eis_ui(
-                arq.getvalue(),
+                raw_b,
                 nome_arquivo=arq.name,
                 opcoes=entrada.opcoes,
                 inverter_sinal_zim=flag_zim,
             )
             espectros.append(esp)
             digests_arqs.append(dig_arq)
+            raws_arqs.append(raw_b)
+            itens_vinc_arqs.append(item_vinc)
             if not diag_mostrado and entrada.slot_diag is not None:
                 exibir_diagnostico_leitura(entrada.slot_diag, esp.leitura_meta, arq.name)
                 diag_mostrado = True
@@ -837,6 +863,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     if not espectros:
         _podar_estado_eisq(limpar_tudo=True)
+        publicar_espectros_eis_ui(_ID_SHARE_EISQ, f"{ICON} {TITLE}", [])
         return
 
     # Edição de metadados inferidos (amostra, condição/gás, tensão/amplitude)
@@ -888,6 +915,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
 
     espectros_ativos: List[EspectroEIS] = []
+    extras_ativos: List[Tuple[bytes, Optional[Dict[str, Any]]]] = []
     for idx_e, esp in enumerate(espectros):
         if idx_e < len(df_meta_edit):
             row = df_meta_edit.iloc[idx_e]
@@ -904,16 +932,19 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 data_iso=esp.metadados.data_iso,
             )
         espectros_ativos.append(esp)
+        extras_ativos.append((raws_arqs[idx_e], itens_vinc_arqs[idx_e]))
 
     if not espectros_ativos:
         st.session_state.pop("eisq_zip_cache", None)
         limpar_estado_controle_series(chave(_KEY, "series"))
+        publicar_espectros_eis_ui(_ID_SHARE_EISQ, f"{ICON} {TITLE}", [])
         msg_aviso("Nenhum espectro marcado como ativo na tabela de metadados.")
         return
 
     # Execução KK + EEC com isolamento de falhas
     analises: List[AnaliseEspectroEIS] = []
-    for esp in espectros_ativos:
+    extras_analises: List[Tuple[bytes, Optional[Dict[str, Any]]]] = []
+    for esp, ext_e in zip(espectros_ativos, extras_ativos):
         try:
             an = _analisar_com_cache(
                 esp,
@@ -925,10 +956,12 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 incluir_capacitancia_kk=incluir_cap_kk,
             )
             analises.append(an)
+            extras_analises.append(ext_e)
         except Exception as exc:  # noqa: BLE001
             msg_erro_leitura(esp.metadados.arquivo, exc, contexto="análise KK/EEC")
 
     if not analises:
+        publicar_espectros_eis_ui(_ID_SHARE_EISQ, f"{ICON} {TITLE}", [])
         return
 
     # Registro central de resultados (um registro por amostra·condição)
@@ -962,6 +995,24 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     chaves_orig = _rotulo_unico_condicoes(analises, incluir_amostra=True)
     por_chave_eisq = dict(zip(chaves_orig, analises))
+    por_chave_extra = dict(zip(chaves_orig, extras_analises))
+    if pacote_vinc is not None:
+        itens_alinhados = [
+            por_chave_extra[ch][1]
+            for ch in chaves_orig
+            if por_chave_extra[ch][1] is not None
+        ]
+        aplicar_sincronia_series_se_necessario(
+            chave(_KEY, "series"),
+            chave(_KEY, "link"),
+            pacote_vinc["origem_id"],
+            pacote_vinc["versao"],
+            itens_alinhados,
+            chaves_orig,
+            cfg_efetivo,
+            forcar=forcar_sync,
+            estado=st.session_state,
+        )
     cfg_series_eisq = render_controle_series(chaves_orig, cfg_efetivo, chave(_KEY, "series"))
     chaves_ord = [s["nome_original"] for s in cfg_series_eisq]
     analises_ord = [por_chave_eisq[ch] for ch in chaves_ord]
@@ -972,6 +1023,22 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     }
     rotulos_mapa_bode = {s["nome_original"]: s["rotulo"] for s in cfg_series_eisq}
     cores_mapa_eisq = {s["nome_original"]: s["cor"] for s in cfg_series_eisq}
+
+    if pacote_vinc is None:
+        itens_pool_eisq = [
+            normalizar_item_compartilhado(
+                an.espectro.metadados.arquivo,
+                conteudo_bytes=por_chave_extra[ch][0],
+                df=an.espectro.df,
+                nome_canonico=ch,
+                rotulo=rotulos_mapa_bode[ch],
+                cor=cores_mapa_eisq[ch],
+            )
+            for ch, an in zip(chaves_ord, analises_ord)
+        ]
+        publicar_espectros_eis_ui(_ID_SHARE_EISQ, f"{ICON} {TITLE}", itens_pool_eisq)
+    else:
+        publicar_espectros_eis_ui(_ID_SHARE_EISQ, f"{ICON} {TITLE}", [])
 
     # Resumo quantitativo e tabela consolidada
     n_ok_kk = sum(1 for a in analises_ord if a.kk.valido)

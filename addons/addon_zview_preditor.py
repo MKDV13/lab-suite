@@ -30,6 +30,12 @@ except ImportError:
 
 from core import resultados as registro_central
 from core.addon_utils import dict_para_meta_leitura, meta_leitura_para_dict
+from core.eis_share import (
+    listar_origens_eis_disponiveis,
+    normalizar_item_compartilhado,
+    obter_espectros_compartilhados,
+    publicar_espectros_eis_ui,
+)
 from core.parsers import (
     OpcoesParser,
     ResultadoLeituraTabela,
@@ -62,6 +68,7 @@ from core.ui import (
 TITLE = "Preditor Circuito ZView"
 ICON = "🧠"
 ORDER = 40
+_ID_SHARE_ZVIEW = "zview_preditor"
 
 # Registro central de resultados (core/resultados.py). A amostra usa a MESMA regra de nome da Aba 3
 # (legenda = nome do arquivo sem extensão), para o EIS e o ajuste ZView da mesma amostra se encontrarem.
@@ -1359,32 +1366,99 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             "🧪 Exemplo 3: Filme com Difusão de Umidade (Warburg)",
             "🧪 Exemplo 4: Alta Frequência com Indutância de Cabo (L1)",
         ]
-        arqs_aba3 = list(st.session_state.get("eis_carregados_aba3", {}).keys())
-        for k_a in reversed(arqs_aba3):
-            opcoes_demo.insert(1, f"📂 Reutilizar da Aba 3: {k_a}")
+        origens_eis = listar_origens_eis_disponiveis(
+            _ID_SHARE_ZVIEW,
+            estado=st.session_state,
+            exigir_bytes=False,
+        )
+        ids_origens_eis = {o["origem_id"] for o in origens_eis}
+        mapa_opcoes_share: Dict[str, Tuple[str, str, int, int, Dict[str, Any]]] = {}
+        opcoes_comp: List[str] = []
+        vistos_lbl_share: set[str] = set()
+
+        for orig in origens_eis:
+            pac = obter_espectros_compartilhados(orig["origem_id"], estado=st.session_state)
+            if pac is None:
+                continue
+            n_it_pac = len(pac["itens"])
+            for idx_it, it in enumerate(pac["itens"]):
+                nome_arq_it = str(it.get("nome_arquivo") or "")
+                rot_it = str(it.get("rotulo") or nome_arq_it)
+                if rot_it and nome_arq_it and rot_it != nome_arq_it:
+                    base_lbl = f"📂 [{pac['origem_rotulo']}] {rot_it} ({nome_arq_it})"
+                else:
+                    base_lbl = f"📂 [{pac['origem_rotulo']}] {nome_arq_it or rot_it}"
+                lbl_opt = base_lbl
+                if lbl_opt in vistos_lbl_share:
+                    lbl_opt = f"{base_lbl} (#{idx_it + 1})"
+                vistos_lbl_share.add(lbl_opt)
+                opcoes_comp.append(lbl_opt)
+                mapa_opcoes_share[lbl_opt] = (
+                    pac["origem_id"],
+                    pac["origem_rotulo"],
+                    int(pac.get("versao", 1)),
+                    n_it_pac,
+                    it,
+                )
+
+        arqs_aba3 = (
+            []
+            if "eis_solartron" in ids_origens_eis
+            else list(st.session_state.get("eis_carregados_aba3", {}).keys())
+        )
+        for k_a in arqs_aba3:
+            opcoes_comp.append(f"📂 Reutilizar da Aba 3: {k_a}")
+
+        for idx_ins, opt_c in enumerate(opcoes_comp, start=1):
+            opcoes_demo.insert(idx_ins, opt_c)
 
         if st.session_state.get("zv_src_sel") not in opcoes_demo:
             st.session_state.pop("zv_src_sel", None)
 
         fonte_aux = st.selectbox(
-            "Ou reutilize um espectro da Aba 3 / exemplo de calibração:",
+            "Ou reutilize um espectro compartilhado / exemplo de calibração:",
             options=opcoes_demo,
             index=0,
             key="zv_src_sel",
         )
 
-        # Estado explícito da ponte Aba 3 → Aba 4 (a Aba 3 pede rerun global ao mudar; o botão é um reforço manual).
-        versao_aba3 = int(st.session_state.get("eis_aba3_versao", 0))
-        st.caption(
-            f"🔗 Aba 3: {len(arqs_aba3)} espectro(s) disponível(is) · sincronização nº {versao_aba3}."
-        )
-        st.button(
-            "🔄 Sincronizar com a Aba 3",
-            key="zv_btn_sync_aba3",
-            use_container_width=True,
-            help="Relê os espectros publicados pela Aba 3. Normalmente isso já ocorre sozinho "
-                 "quando a Aba 3 muda; use se a lista parecer desatualizada.",
-        )
+        if fonte_aux in mapa_opcoes_share and not arquivos_zv:
+            _, orot_sel, over_sel, n_ativos_sel, _ = mapa_opcoes_share[fonte_aux]
+            st.info(
+                f"🔗 **Origem compartilhada ativa:** **{orot_sel}** — "
+                f"**{n_ativos_sel}** espectro(s) ativo(s) (versão {over_sel})."
+            )
+            c_zv_s, c_zv_d = st.columns(2)
+            c_zv_s.button(
+                "🔄 Sincronizar",
+                key="zv_btn_sync_aba3",
+                use_container_width=True,
+                help="Relê os espectros ativos publicados pela origem selecionada.",
+            )
+
+            def _desvincular_zv_cb() -> None:
+                st.session_state.pop("zv_src_sel", None)
+                _podar_sliders_zview(None)
+
+            c_zv_d.button(
+                "🔓 Desvincular / Usar upload próprio",
+                key="zv_btn_desv_share",
+                on_click=_desvincular_zv_cb,
+                use_container_width=True,
+                help="Encerra o vínculo compartilhado e retorna ao modo de upload próprio.",
+            )
+        else:
+            versao_aba3 = int(st.session_state.get("eis_aba3_versao", 0))
+            n_disp_share = len(opcoes_comp)
+            st.caption(
+                f"🔗 Compartilhados: {n_disp_share} espectro(s) disponível(is) · sincronização Aba 3 nº {versao_aba3}."
+            )
+            st.button(
+                "🔄 Sincronizar espectros compartilhados",
+                key="zv_btn_sync_aba3",
+                use_container_width=True,
+                help="Relê os espectros ativos publicados pelos demais módulos EIS.",
+            )
 
     opcoes_parser, slot_diag = render_painel_override_parser("zv")
     entrada = EntradaArquivos(arquivos_zv, opcoes_parser, slot_diag, "zv")
@@ -1402,11 +1476,41 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
         if not lidos:
             _podar_sliders_zview(None)
+            publicar_espectros_eis_ui(_ID_SHARE_ZVIEW, f"{ICON} {TITLE}", [])
             return
         df_alvo_zv, _meta_zv = lidos[0].resultado
         nome_alvo_zv = lidos[0].nome
         amostra_registro = registro_central.amostra_de_arquivo(nome_alvo_zv)
+        raw_zv = arquivos_zv[0].getvalue()
+        can_zv = amostra_registro or nome_alvo_zv
+        publicar_espectros_eis_ui(
+            _ID_SHARE_ZVIEW,
+            f"{ICON} {TITLE}",
+            [
+                normalizar_item_compartilhado(
+                    nome_alvo_zv,
+                    conteudo_bytes=raw_zv,
+                    df=df_alvo_zv,
+                    nome_canonico=can_zv,
+                    rotulo=can_zv,
+                )
+            ],
+        )
+    elif fonte_aux in mapa_opcoes_share:
+        publicar_espectros_eis_ui(_ID_SHARE_ZVIEW, f"{ICON} {TITLE}", [])
+        _, _, _, _, item_sel = mapa_opcoes_share[fonte_aux]
+        nome_alvo_zv = str(item_sel.get("nome_arquivo") or item_sel.get("nome_canonico") or "espectro.z")
+        if isinstance(item_sel.get("df"), pd.DataFrame) and not item_sel["df"].empty:
+            df_alvo_zv = item_sel["df"].copy()
+        elif item_sel.get("conteudo_bytes"):
+            df_alvo_zv, _ = _extrair_solartron_zview_ui(
+                bytes(item_sel["conteudo_bytes"]),
+                nome_arquivo=nome_alvo_zv,
+                opcoes=opcoes_parser,
+            )
+        amostra_registro = registro_central.amostra_de_arquivo(nome_alvo_zv)
     elif fonte_aux.startswith("📂 Reutilizar da Aba 3: "):
+        publicar_espectros_eis_ui(_ID_SHARE_ZVIEW, f"{ICON} {TITLE}", [])
         chave = fonte_aux.replace("📂 Reutilizar da Aba 3: ", "")
         mapa_aba3 = st.session_state.get("eis_carregados_aba3", {})
         if chave in mapa_aba3:
@@ -1414,29 +1518,35 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             nome_alvo_zv = chave
             amostra_registro = _amostra_da_chave_aba3(chave)
     elif "Exemplo 1" in fonte_aux:
+        publicar_espectros_eis_ui(_ID_SHARE_ZVIEW, f"{ICON} {TITLE}", [])
         nome_alvo_zv = "Simulacao_P3HT_Po_1Arco.z"
         df_alvo_zv, _ = _extrair_solartron_zview_ui(
             gerar_espectro_sintetico_solartron("1_arco_po"),
             nome_arquivo=nome_alvo_zv,
         )
     elif "Exemplo 2" in fonte_aux:
+        publicar_espectros_eis_ui(_ID_SHARE_ZVIEW, f"{ICON} {TITLE}", [])
         nome_alvo_zv = "Simulacao_P3HT_Palha_2Arcos.z"
         df_alvo_zv, _ = _extrair_solartron_zview_ui(
             gerar_espectro_sintetico_solartron("2_arcos_palha"),
             nome_arquivo=nome_alvo_zv,
         )
     elif "Exemplo 3" in fonte_aux:
+        publicar_espectros_eis_ui(_ID_SHARE_ZVIEW, f"{ICON} {TITLE}", [])
         nome_alvo_zv = "Simulacao_Randles_Warburg.z"
         df_alvo_zv, _ = _extrair_solartron_zview_ui(
             gerar_espectro_sintetico_solartron("warburg"),
             nome_arquivo=nome_alvo_zv,
         )
     elif "Exemplo 4" in fonte_aux:
+        publicar_espectros_eis_ui(_ID_SHARE_ZVIEW, f"{ICON} {TITLE}", [])
         nome_alvo_zv = "Simulacao_Indutor_L1_AltaFreq.z"
         df_alvo_zv, _ = _extrair_solartron_zview_ui(
             gerar_espectro_sintetico_solartron("2_arcos_indutor"),
             nome_arquivo=nome_alvo_zv,
         )
+    else:
+        publicar_espectros_eis_ui(_ID_SHARE_ZVIEW, f"{ICON} {TITLE}", [])
 
     if df_alvo_zv is None or df_alvo_zv.empty:
         _podar_sliders_zview(None)

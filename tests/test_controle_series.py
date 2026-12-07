@@ -93,6 +93,39 @@ class TestControleSeriesCamada1:
             {"nome_original": "A", "rotulo": "A", "cor": "#333333"},
         ]
 
+    def test_aplicar_preset_series_validos_fallbacks_extras_e_nao_mutacao(self):
+        paleta = ("#111111", "#222222", "#333333")
+        nomes = ["S1", "S2", "S3"]
+        rot_in = {"S1": "  S1 Seco  ", "S2": "   ", "S_EXTRA": "Ignorada", None: "Ignorar"}
+        cor_in = {"S1": " #aa12bb ", "S2": "vermelho", "S_EXTRA": "#ABCDEF"}
+
+        nomes_snap = list(nomes)
+        rot_snap = dict(rot_in)
+        cor_snap = dict(cor_in)
+
+        limpo = UI.sanitizar_preset_series(rot_in, cor_in)
+        assert limpo == {
+            "rotulos": {"S1": "S1 Seco", "S_EXTRA": "Ignorada"},
+            "cores": {"S1": "#AA12BB", "S_EXTRA": "#ABCDEF"},
+        }
+
+        res = UI.aplicar_preset_series(nomes, rot_in, cor_in, paleta)
+        assert res == [
+            {"nome_original": "S1", "rotulo": "S1 Seco", "cor": "#AA12BB"},
+            {"nome_original": "S2", "rotulo": "S2", "cor": "#222222"},
+            {"nome_original": "S3", "rotulo": "S3", "cor": "#333333"},
+        ]
+        # Equivalência entre aplicar_preset_series e extrair_mapas_preset_series + resolver_config_series
+        rot_est, cor_est = UI.extrair_mapas_preset_series(nomes, rot_in, cor_in, paleta)
+        assert rot_est == {"S1": "S1 Seco"}
+        assert cor_est == {"S1": "#AA12BB"}
+        assert UI.resolver_config_series(nomes, rot_est, cor_est, paleta) == res
+
+        # Entradas não mutadas
+        assert nomes == nomes_snap
+        assert rot_in == rot_snap
+        assert cor_in == cor_snap
+
 
 class TestControleSeriesUI:
     def test_render_controle_series_vazio_nao_abre_expander(self, monkeypatch):
@@ -158,6 +191,94 @@ class TestControleSeriesUI:
             {"nome_original": "S1", "rotulo": "S1", "cor": "#AA0000"},
             {"nome_original": "S2", "rotulo": "S2", "cor": "#00BB00"},
         ]
+
+    def test_render_controle_series_salva_aplica_exclui_e_isola_presets(self, monkeypatch):
+        import json
+
+        estado: Dict[str, Any] = {}
+        botoes: Dict[str, Any] = {}
+
+        class _Slot:
+            def button(self, label, key=None, **kw):
+                botoes[key] = (kw.get("on_click"), kw.get("args", ()))
+                return False
+
+            def text_input(self, label, value="", key=None, **kw):
+                estado.setdefault(key, value)
+                return estado[key]
+
+            def color_picker(self, label, value="#000000", key=None, **kw):
+                estado.setdefault(key, value)
+                return estado[key]
+
+            def selectbox(self, label, options=(), index=0, key=None, **kw):
+                if key not in estado and options:
+                    estado[key] = options[index]
+                return estado.get(key)
+
+        monkeypatch.setattr(UI.st, "expander", lambda tit, **kw: nullcontext())
+        monkeypatch.setattr(UI.st, "caption", lambda *a, **kw: None)
+        monkeypatch.setattr(UI.st, "columns", lambda spec: tuple(_Slot() for _ in spec))
+        monkeypatch.setattr(
+            UI.st,
+            "button",
+            lambda label, key=None, **kw: botoes.setdefault(key, (kw.get("on_click"), kw.get("args", ()))) and False,
+        )
+
+        pal = ("#AA0000", "#00BB00", "#0000CC")
+        UI.render_controle_series(["S1", "S2"], _cfg_plot(), "eis_a", paleta_padrao=pal, estado=estado)
+        UI.render_controle_series(["X", "Y"], _cfg_plot(), "eis_b", paleta_padrao=pal, estado=estado)
+
+        # Personaliza séries de "eis_a" e salva preset "Artigo"
+        estado["eis_a_series_rotulos"]["S1"] = "Filme Seco"
+        estado["eis_a_series_cores"]["S2"] = "#123456"
+        estado["eis_a_ser_preset_nome_0"] = "Artigo"
+        cb_save, args_save = botoes["eis_a_ser_preset_save_0"]
+        cb_save(*args_save)
+
+        assert "eis_a_presets_series" in estado
+        assert "eis_b_presets_series" not in estado
+        # Presets 100% JSON-safe
+        json.dumps(estado["eis_a_presets_series"])
+        assert estado["eis_a_presets_series"]["Artigo"] == {
+            "rotulos": {"S1": "Filme Seco"},
+            "cores": {"S1": "#AA0000", "S2": "#123456"},
+        }
+
+        # Restaura padrão de "eis_a" -> rev=1
+        cb_rst, args_rst = botoes["eis_a_ser_reset_0"]
+        cb_rst(*args_rst)
+        res_rst = UI.render_controle_series(["S1", "S2", "S3"], _cfg_plot(), "eis_a", paleta_padrao=pal, estado=estado)
+        assert [r["rotulo"] for r in res_rst] == ["S1", "S2", "S3"]
+
+        # Aplica preset "Artigo" -> rev=2, chaves _1 podadas, S3 recebe fallback da paleta
+        estado["eis_a_ser_preset_sel_1"] = "Artigo"
+        cb_ap, args_ap = botoes["eis_a_ser_preset_apply_1"]
+        cb_ap(*args_ap)
+        assert estado["eis_a_series_rev"] == 2
+        assert [k for k in estado if k.startswith("eis_a_ser_") and k.endswith("_1")] == []
+
+        res_ap = UI.render_controle_series(["S1", "S2", "S3"], _cfg_plot(), "eis_a", paleta_padrao=pal, estado=estado)
+        assert res_ap == [
+            {"nome_original": "S1", "rotulo": "Filme Seco", "cor": "#AA0000"},
+            {"nome_original": "S2", "rotulo": "S2", "cor": "#123456"},
+            {"nome_original": "S3", "rotulo": "S3", "cor": "#0000CC"},
+        ]
+
+        # Excluir preset remove eis_a_presets_series mantendo "eis_b" intacto
+        estado["eis_a_ser_preset_sel_2"] = "Artigo"
+        cb_del, args_del = botoes["eis_a_ser_preset_del_2"]
+        cb_del(*args_del)
+        assert "eis_a_presets_series" not in estado
+
+        # Re-salva, limpa séries vazias e confirma preservação do preset isolado por prefixo
+        UI.render_controle_series(["S1", "S2"], _cfg_plot(), "eis_a", paleta_padrao=pal, estado=estado)
+        estado["eis_a_ser_preset_nome_2"] = "Persistente"
+        cb_s2, args_s2 = botoes["eis_a_ser_preset_save_2"]
+        cb_s2(*args_s2)
+        assert UI.render_controle_series([], _cfg_plot(), "eis_a", paleta_padrao=pal, estado=estado) == []
+        assert not any(k.startswith("eis_a_ser") for k in estado)
+        assert "Persistente" in estado["eis_a_presets_series"]
 
 
 class TestIntegracaoEisCoreECamada1Pura:
@@ -236,7 +357,14 @@ class TestIntegracaoEisCoreECamada1Pura:
 
     def test_camada1_ui_e_batch_specs_impedancia_sem_chamadas_st(self):
         # Funções puras em core/ui.py
-        for fn in (UI.sincronizar_ordem_series, UI.mover_serie, UI.resolver_config_series):
+        for fn in (
+            UI.sincronizar_ordem_series,
+            UI.mover_serie,
+            UI.resolver_config_series,
+            UI.sanitizar_preset_series,
+            UI.aplicar_preset_series,
+            UI.extrair_mapas_preset_series,
+        ):
             tree = ast.parse(inspect.getsource(fn))
             hits = [
                 n.attr
