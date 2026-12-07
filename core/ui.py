@@ -301,10 +301,33 @@ def colunas_numericas(
     return resultado
 
 
+_RE_CRC32_HEX = re.compile(r"^[0-9a-f]{8}$")
+
+
 def _chave_por_opcoes(key_prefix: str, nome: str, opcoes: Sequence[str]) -> str:
     """Key que muda quando a lista de colunas muda (novo arquivo), evitando seleção obsoleta no selectbox."""
     assinatura = zlib.crc32("|".join(opcoes).encode("utf-8")) & 0xFFFFFFFF
     return f"{key_prefix}_{nome}_{assinatura:08x}"
+
+
+def _podar_chaves_opcoes_antigas(
+    key_prefix: str,
+    nome: str,
+    chave_ativa: str,
+    estado: Optional[MutableMapping[str, Any]] = None,
+) -> int:
+    """Remove chaves antigas com sufixo CRC32 para `{key_prefix}_{nome}_<hex8>` diferentes da ativa."""
+    alvo = st.session_state if estado is None else estado
+    pref_alvo = f"{key_prefix}_{nome}_"
+    removidas = 0
+    for k in list(alvo.keys()):
+        if not isinstance(k, str) or not k.startswith(pref_alvo) or k == chave_ativa:
+            continue
+        sufixo = k[len(pref_alvo) :]
+        if _RE_CRC32_HEX.fullmatch(sufixo):
+            del alvo[k]
+            removidas += 1
+    return removidas
 
 
 def _aviso_sem_colunas(df_bruto: pd.DataFrame, numericas: Dict[str, pd.Series], minimo: int) -> None:
@@ -359,10 +382,15 @@ def selecionar_colunas_xy(
     else:
         idx_y = [i for i in range(len(nomes)) if i != idx_x][0]
 
+    chave_x = _chave_por_opcoes(key_prefix, "col_x", nomes)
+    chave_y = _chave_por_opcoes(key_prefix, "col_y", nomes)
+    _podar_chaves_opcoes_antigas(key_prefix, "col_x", chave_x)
+    _podar_chaves_opcoes_antigas(key_prefix, "col_y", chave_y)
+
     alvo = container if container is not None else st
     c1, c2 = alvo.columns(2)
-    col_x = c1.selectbox(rotulo_x, nomes, index=idx_x, key=_chave_por_opcoes(key_prefix, "col_x", nomes))
-    col_y = c2.selectbox(rotulo_y, nomes, index=idx_y, key=_chave_por_opcoes(key_prefix, "col_y", nomes))
+    col_x = c1.selectbox(rotulo_x, nomes, index=idx_x, key=chave_x)
+    col_y = c2.selectbox(rotulo_y, nomes, index=idx_y, key=chave_y)
 
     if col_x == col_y:
         msg_aviso(f"X e Y estão na mesma coluna (`{col_x}`). Escolha colunas diferentes.")
@@ -400,8 +428,10 @@ def selecionar_coluna_numerica(
 
     nomes = list(numericas.keys())
     idx = nomes.index(padrao) if padrao in nomes else 0
+    chave_col = _chave_por_opcoes(key_prefix, "col", nomes)
+    _podar_chaves_opcoes_antigas(key_prefix, "col", chave_col)
     alvo = container if container is not None else st
-    col = alvo.selectbox(rotulo, nomes, index=idx, key=_chave_por_opcoes(key_prefix, "col", nomes))
+    col = alvo.selectbox(rotulo, nomes, index=idx, key=chave_col)
 
     serie = numericas[col].dropna().reset_index(drop=True)
     serie.name = col
@@ -1101,16 +1131,20 @@ def _podar_chaves_orfas_series(
     pref: str,
     rev_atual: int,
     tags_ativas: set[str],
+    *,
+    pal_sig: Optional[str] = None,
 ) -> int:
-    """Remove chaves de revisões anteriores ou de séries removidas do conjunto atual."""
+    """Remove chaves de revisões anteriores, séries removidas ou paletas de cor obsoletas."""
     pref_ser = f"{pref}_ser_"
-    sufixo_rev = f"_{int(rev_atual)}"
+    rev_i = int(rev_atual)
+    sufixo_rev = f"_{rev_i}"
     prefixos_tag = (
         f"{pref}_ser_lbl_",
         f"{pref}_ser_cor_",
         f"{pref}_ser_up_",
         f"{pref}_ser_dn_",
     )
+    pref_cor = f"{pref}_ser_cor_"
     removidas = 0
     for k in list(st_state.keys()):
         if not isinstance(k, str) or not k.startswith(pref_ser):
@@ -1121,12 +1155,34 @@ def _podar_chaves_orfas_series(
             continue
         for p_tag in prefixos_tag:
             if k.startswith(p_tag):
-                tag = k[len(p_tag):].split("_", 1)[0]
+                resto = k[len(p_tag) :]
+                tag = resto.split("_", 1)[0]
                 if tag not in tags_ativas:
                     del st_state[k]
                     removidas += 1
+                elif p_tag == pref_cor and pal_sig is not None:
+                    esperado = f"{tag}_{pal_sig}_{rev_i}"
+                    if resto != esperado:
+                        del st_state[k]
+                        removidas += 1
                 break
     return removidas
+
+
+def _sanitizar_mapa_presets_series(presets_raw: Any) -> Dict[str, Dict[str, Dict[str, str]]]:
+    """Normaliza um dicionário `{nome_preset: {'rotulos': ..., 'cores': ...}}`."""
+    presets_salvos: Dict[str, Dict[str, Dict[str, str]]] = {}
+    if isinstance(presets_raw, Mapping):
+        for nome_p, cfg_p in presets_raw.items():
+            nome_limpo = str(nome_p or "").strip()
+            if nome_limpo and isinstance(cfg_p, Mapping):
+                rot_p = cfg_p.get("rotulos")
+                cor_p = cfg_p.get("cores")
+                presets_salvos[nome_limpo] = sanitizar_preset_series(
+                    rot_p if isinstance(rot_p, Mapping) else None,
+                    cor_p if isinstance(cor_p, Mapping) else None,
+                )
+    return presets_salvos
 
 
 def render_controle_series(
@@ -1180,23 +1236,18 @@ def render_controle_series(
 
     rev = int(st_state.get(k_rev, 0) or 0)
     st_state[k_rev] = rev
-    _podar_chaves_orfas_series(st_state, pref, rev, {_tag_serie(n) for n in ordem})
 
     paleta = _resolver_paleta_series(cfg_plot, paleta_padrao)
     pal_sig = f"{zlib.crc32('|'.join(paleta).encode('utf-8')) & 0xFFFFFFFF:08x}"
+    _podar_chaves_orfas_series(
+        st_state,
+        pref,
+        rev,
+        {_tag_serie(n) for n in ordem},
+        pal_sig=pal_sig,
+    )
 
-    presets_raw = st_state.get(k_presets)
-    presets_salvos: Dict[str, Dict[str, Dict[str, str]]] = {}
-    if isinstance(presets_raw, Mapping):
-        for nome_p, cfg_p in presets_raw.items():
-            nome_limpo = str(nome_p or "").strip()
-            if nome_limpo and isinstance(cfg_p, Mapping):
-                rot_p = cfg_p.get("rotulos")
-                cor_p = cfg_p.get("cores")
-                presets_salvos[nome_limpo] = sanitizar_preset_series(
-                    rot_p if isinstance(rot_p, Mapping) else None,
-                    cor_p if isinstance(cor_p, Mapping) else None,
-                )
+    presets_salvos = _sanitizar_mapa_presets_series(st_state.get(k_presets))
 
     def _ao_mover(idx_alvo: int, direcao: int) -> None:
         ord_cur = list(st_state.get(k_ordem, ()))
@@ -1245,7 +1296,7 @@ def render_controle_series(
             if item["rotulo"] != item["nome_original"]
         }
         cor_salvar = {item["nome_original"]: item["cor"] for item in cfg_cur}
-        mapa_p = dict(presets_salvos)
+        mapa_p = _sanitizar_mapa_presets_series(st_state.get(k_presets))
         mapa_p[nome_p] = sanitizar_preset_series(rot_salvar, cor_salvar)
         st_state[k_presets] = mapa_p
         st_state.pop(key_input, None)

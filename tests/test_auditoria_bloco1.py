@@ -15,8 +15,10 @@ Testes unitários e de regressão para os 9 itens de correção do Bloco 1:
 
 from __future__ import annotations
 
+import io
 import json
 import math
+import struct
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -27,6 +29,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from PIL import Image
 import pytest
 
 RAIZ_PROJETO = Path(__file__).resolve().parents[1]
@@ -40,6 +43,7 @@ from core import presets_export as PE  # noqa: E402
 from core import resultados as R  # noqa: E402
 from core import ui as UI  # noqa: E402
 from core import ui_theme  # noqa: E402
+from core import versao  # noqa: E402
 
 
 class TestItem1FormatadorLinearEscalaPequena:
@@ -404,3 +408,286 @@ class TestItem9FonteECleanupFigurasOrigin:
         with pytest.raises(RuntimeError, match="falha estilo"):
             UI.nova_figura_origin({}, xlabel="X", ylabel="Y")
         assert plt.get_fignums() == []
+
+
+class TestItem10HotReloadCore:
+    def test_importar_addons_mantem_referencias_core_sincronizadas(self, tmp_path):
+        pasta = tmp_path / "addons_reload"
+        pasta.mkdir()
+        (pasta / "addon_demo.py").write_text(
+            "TITLE = 'Demo'\nICON = 'D'\nORDER = 100\ndef render(cfg_plot):\n    return None\n",
+            encoding="utf-8",
+        )
+        mods, errs = app._importar_addons(pasta, limpar_core=True)
+        assert errs == []
+        assert len(mods) == 1
+        assert app.core_plotting is sys.modules["core.plotting"]
+        assert app.core_presets is sys.modules["core.presets_export"]
+        assert app.ui_theme is sys.modules["core.ui_theme"]
+        assert app.core_versao is sys.modules["core.versao"]
+
+
+class TestItem11ValidacaoInstalacaoAddons:
+    def test_bloqueia_st_sidebar_normaliza_hifen_captura_oserror_e_sanitiza_order(self, tmp_path, monkeypatch):
+        ok_sb, msg_sb = app.validar_codigo_addon(
+            b"import streamlit as st\ndef render(cfg_plot):\n    st.sidebar.write('x')\n",
+            "sb.py",
+        )
+        assert ok_sb is False
+        assert "st.sidebar" in msg_sb
+
+        ok_from, msg_from = app.validar_codigo_addon(
+            b"from streamlit import sidebar\ndef render(cfg_plot):\n    sidebar.write('x')\n",
+            "sb2.py",
+        )
+        assert ok_from is False
+        assert "st.sidebar" in msg_from
+
+        # Normaliza '-' -> '_' em stem_limpo evitando colisao entre foo-bar e foo_bar
+        pasta_dest = tmp_path / "dest_addons"
+        estado = {
+            "glb_addon_uploader": [
+                SimpleNamespace(
+                    name="foo-bar.py",
+                    getvalue=lambda: b"TITLE='Foo Bar'\nICON='F'\nORDER=120\ndef render(cfg_plot):\n    pass\n",
+                )
+            ],
+            "glb_addon_overwrite": True,
+        }
+        instalados, falhas = app._ao_instalar_addons(
+            estado=estado, pasta_addons=pasta_dest, limpar_cache=False
+        )
+        assert instalados == ["foo_bar.py"]
+        assert falhas == []
+        assert (pasta_dest / "foo_bar.py").is_file()
+        assert app._chave_visibilidade_addon("foo-bar") == app._chave_visibilidade_addon("foo_bar")
+
+        # OSError ao gravar vai para `falhas` sem derrubar
+        monkeypatch.setattr(
+            Path,
+            "write_text",
+            lambda self, *a, **kw: (_ for _ in ()).throw(OSError("disco somente leitura")),
+        )
+        estado2 = {
+            "glb_addon_uploader": [
+                SimpleNamespace(
+                    name="erro_disco.py",
+                    getvalue=lambda: b"def render(cfg_plot):\n    pass\n",
+                )
+            ],
+            "glb_addon_overwrite": True,
+        }
+        inst2, falhas2 = app._ao_instalar_addons(
+            estado=estado2, pasta_addons=pasta_dest, limpar_cache=False
+        )
+        assert inst2 == []
+        assert len(falhas2) == 1 and "disco somente leitura" in falhas2[0]
+
+        # ORDER=True, NaN, inf caem em fallback finito em extrair_descritores e _importar_addons
+        desc = app.extrair_descritores_modulos_ativos(
+            [
+                {"stem": "a", "order": True},
+                {"stem": "b", "order": float("nan")},
+                {"stem": "c", "order": float("inf")},
+            ]
+        )
+        assert [d[2] for d in desc] == [500.0, 500.0, 500.0]
+
+
+class TestItem12PodaPalSigEPresetSeries:
+    def test_poda_cor_paleta_antiga_e_salva_preset_lendo_st_state(self, monkeypatch):
+        tag = UI._tag_serie("S1")
+        pal_1 = ("#000000", "#111111")
+        pal_2 = ("#222222", "#333333")
+        sig_1 = f"{UI.zlib.crc32('|'.join(pal_1).encode('utf-8')) & 0xFFFFFFFF:08x}"
+        sig_2 = f"{UI.zlib.crc32('|'.join(pal_2).encode('utf-8')) & 0xFFFFFFFF:08x}"
+
+        st_fake = {
+            f"p12_ser_cor_{tag}_{sig_1}_0": "#000000",
+            f"p12_ser_cor_{tag}_{sig_2}_0": "#222222",
+        }
+        removidas = UI._podar_chaves_orfas_series(st_fake, "p12", 0, {tag}, pal_sig=sig_2)
+        assert removidas == 1
+        assert f"p12_ser_cor_{tag}_{sig_1}_0" not in st_fake
+        assert f"p12_ser_cor_{tag}_{sig_2}_0" in st_fake
+
+        # Renderizando com preset ja existente e garantindo que _ao_salvar_preset le de st_state
+        estado_ui = {
+            "p12_series_rev": 0,
+            "p12_presets_series": {"Antigo": {"rotulos": {"S1": "Old"}, "cores": {"S1": "#111111"}}},
+            "p12_ser_preset_nome_0": "NovoPreset",
+        }
+        callbacks_save = []
+
+        class _Col:
+            def button(self, *a, **kw):
+                if kw.get("on_click") and "save" in str(kw.get("key", "")):
+                    callbacks_save.append((kw["on_click"], kw.get("args", ())))
+                return False
+
+            def text_input(self, *a, **kw):
+                return ""
+
+            def color_picker(self, *a, **kw):
+                return "#000000"
+
+            def selectbox(self, *a, **kw):
+                return kw["options"][0]
+
+        class _Exp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        monkeypatch.setattr(UI.st, "expander", lambda *a, **kw: _Exp())
+        monkeypatch.setattr(UI.st, "caption", lambda *a, **kw: None)
+        monkeypatch.setattr(UI.st, "button", lambda *a, **kw: False)
+        monkeypatch.setattr(UI.st, "columns", lambda spec: [_Col() for _ in spec])
+
+        UI.render_controle_series(["S1"], {"palette": pal_1}, "p12", estado=estado_ui)
+        assert len(callbacks_save) == 1
+        # Altera k_presets diretamente antes do clique para provar que nao usa closure obsoleta
+        estado_ui["p12_presets_series"] = {"Externo": {"rotulos": {"S1": "Ext"}, "cores": {"S1": "#ABCDEF"}}}
+        fn_save, args_save = callbacks_save[0]
+        fn_save(*args_save)
+        assert "Externo" in estado_ui["p12_presets_series"]
+        assert "NovoPreset" in estado_ui["p12_presets_series"]
+
+
+class TestItem13PodaChavesOpcoesColunas:
+    def test_seletores_de_coluna_podam_chaves_crc32_antigas_sem_afetar_outro_nome(self, monkeypatch):
+        estado_fake = {
+            "tst_col_x_11111111": "OldX",
+            "tst_col_y_22222222": "OldY",
+            "tst_col_33333333": "OldSingle",
+        }
+        monkeypatch.setattr(UI.st, "session_state", estado_fake)
+
+        class _Col:
+            def selectbox(self, label, options, index=0, key=None):
+                estado_fake[key] = options[index]
+                return options[index]
+
+        monkeypatch.setattr(UI.st, "columns", lambda n: [_Col() for _ in range(n)])
+        monkeypatch.setattr(UI.st, "selectbox", lambda label, options, index=0, key=None: (estado_fake.__setitem__(key, options[index]) or options[index]))
+
+        df = pd.DataFrame({"V": [0.0, 1.0, 2.0], "I": [0.0, 1e-3, 2e-3]})
+        sel_xy = UI.selecionar_colunas_xy(df, ".", "tst")
+        assert sel_xy is not None
+        assert "tst_col_x_11111111" not in estado_fake
+        assert "tst_col_y_22222222" not in estado_fake
+        # `col` nao foi tocado por `col_x`/`col_y`
+        assert "tst_col_33333333" in estado_fake
+
+        ser = UI.selecionar_coluna_numerica(df, ".", "tst")
+        assert ser is not None
+        assert "tst_col_33333333" not in estado_fake
+        assert len([k for k in estado_fake if k.startswith("tst_col_x_")]) == 1
+        assert len([k for k in estado_fake if k.startswith("tst_col_y_")]) == 1
+        assert len([k for k in estado_fake if k.startswith("tst_col_") and not k.startswith(("tst_col_x_", "tst_col_y_"))]) == 1
+
+
+class TestItem14NormalizacaoPngSemAtalho:
+    def test_rejeita_png_truncado_com_ihdr_e_compoe_rgba_sobre_branco(self):
+        # PNG truncado com assinatura + chunk IHDR válido
+        fake_png = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 100, 100) + b"\x00" * 10
+        with pytest.raises(ValueError, match="decodificar"):
+            CP._normalizar_para_png_bytes(fake_png)
+
+        # PNG RGBA transparente deve ser composto sobre branco e convertido para RGB
+        img_rgba = Image.new("RGBA", (12, 8), (0, 0, 0, 0))
+        buf = io.BytesIO()
+        img_rgba.save(buf, format="PNG")
+        out_png, w, h = CP._normalizar_para_png_bytes(buf.getvalue())
+        assert (w, h) == (12, 8)
+        with Image.open(io.BytesIO(out_png)) as im_out:
+            assert im_out.mode == "RGB"
+            assert im_out.getpixel((0, 0)) == (255, 255, 255)
+
+
+class TestItem15AddonUtilsNormalizacaoMetadadosPreset:
+    def test_bool_e_object_com_muitos_nan_alem_de_metadados_e_preset_invalido(self, monkeypatch):
+        # _normalizar_colunas_numericas: bool fora de cols_num; object >50% NaN reconhecido como numérico
+        df_bruto = pd.DataFrame(
+            {
+                "flag": pd.Series([True, False, True, False, True], dtype=bool),
+                "esparsa": pd.Series(["1.0", np.nan, np.nan, np.nan, "2.0"], dtype=object),
+                "txt": pd.Series(["alpha", np.nan, "beta", np.nan, "gamma"], dtype=object),
+            }
+        )
+        df_norm, cols_num = AU._normalizar_colunas_numericas(df_bruto, ".")
+        assert "flag" not in cols_num
+        assert pd.api.types.is_bool_dtype(df_norm["flag"])
+        assert "esparsa" in cols_num
+        assert pd.api.types.is_float_dtype(df_norm["esparsa"])
+        assert "nan" not in set(df_norm["txt"].tolist())
+
+        # editar_metadados_ui desabilita uniao das chaves de extra_colunas_leitura (inclusive idx > 0)
+        desab_capturado = []
+
+        class _Exp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        class _ColCfg:
+            def __getattr__(self, name):
+                return lambda *a, **kw: (name, a, kw)
+
+        monkeypatch.setattr(AU.st, "expander", lambda *a, **kw: _Exp())
+        monkeypatch.setattr(AU.st, "column_config", _ColCfg(), raising=False)
+        monkeypatch.setattr(
+            AU.st,
+            "data_editor",
+            lambda df_in, **kw: desab_capturado.append(list(kw.get("disabled", []))) or df_in,
+        )
+        est_meta = AU.namespace_estado("tst_ed15", store={})
+        metas = [AU.MetadadosArquivo(arquivo="a.dat", amostra="a"), AU.MetadadosArquivo(arquivo="b.dat", amostra="b")]
+        AU.editar_metadados_ui(
+            metas,
+            est_meta,
+            extra_colunas_leitura=[{"Unid": "A"}, {"Canal": "Gate"}],
+        )
+        assert desab_capturado[0] == ["Arquivo", "Unid", "Canal"]
+
+        # seletor_preset_ui sanitiza preset_vis e preset_pal inválidos já presentes em estado
+        store_p = {"tst_pre15_preset_vis": "preset_inexistente", "tst_pre15_preset_pal": "paleta_inexistente"}
+        est_pre = AU.namespace_estado("tst_pre15", store=store_p)
+
+        class _ColSel:
+            def selectbox(self, label, **kw):
+                assert kw.get("key") not in store_p
+                opts = kw["options"]
+                return opts[kw.get("index", 0)]
+
+        monkeypatch.setattr(AU.st, "columns", lambda spec: [_ColSel() for _ in spec])
+        cfg_eff = AU.seletor_preset_ui({"palette_id": "origin_classico"}, est_pre, mostrar_paleta=True)
+        assert cfg_eff["preset_id"] == "sidebar_global"
+        assert "tst_pre15_preset_vis" not in store_p
+        assert "tst_pre15_preset_pal" not in store_p
+
+
+class TestItem16VersaoGitRobusto:
+    def test_formatar_versao_curta_e_executar_git_gcm_interactive(self, tmp_path, monkeypatch):
+        for entrada in (None, "corrompido", 123, []):
+            assert versao.formatar_versao_curta(entrada) == "local (sem Git)"  # type: ignore[arg-type]
+
+        envs_capturados = []
+
+        def _fake_run(cmd, **kw):
+            envs_capturados.append(kw.get("env", {}))
+            return SimpleNamespace(returncode=0, stdout="ok\n")
+
+        monkeypatch.setattr(versao.subprocess, "run", _fake_run)
+        ok, rc, out = versao._executar_git(["status"], tmp_path, timeout_s=2.0)
+        assert (ok, rc, out) == (True, 0, "ok")
+        assert envs_capturados[0]["GIT_TERMINAL_PROMPT"] == "0"
+        assert envs_capturados[0]["GCM_INTERACTIVE"] == "never"
+
+        # timeout_s=None gera TypeError que deve ser capturado retornando fallback seguro
+        assert versao._executar_git(["status"], tmp_path, timeout_s=None) == (False, -1, "")  # type: ignore[arg-type]
+

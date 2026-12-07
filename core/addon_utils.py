@@ -314,6 +314,9 @@ def _normalizar_colunas_numericas(df_bruto: pd.DataFrame, decimal: str) -> Tuple
     for col in df_bruto.columns:
         nome = str(col)
         serie_bruta = df_bruto[col]
+        if pd.api.types.is_bool_dtype(serie_bruta):
+            df_out[nome] = serie_bruta.copy()
+            continue
         if pd.api.types.is_numeric_dtype(serie_bruta):
             s_num = pd.to_numeric(serie_bruta, errors="coerce").astype(float)
             df_out[nome] = s_num
@@ -321,7 +324,8 @@ def _normalizar_colunas_numericas(df_bruto: pd.DataFrame, decimal: str) -> Tuple
                 cols_num.append(nome)
             continue
 
-        nao_vazios = int((serie_bruta.astype(str).str.strip() != "").sum())
+        mask_nao_vazio = serie_bruta.notna() & (serie_bruta.astype(str).str.strip() != "")
+        nao_vazios = int(mask_nao_vazio.sum())
         if nao_vazios == 0:
             df_out[nome] = serie_bruta
             continue
@@ -332,7 +336,7 @@ def _normalizar_colunas_numericas(df_bruto: pd.DataFrame, decimal: str) -> Tuple
             df_out[nome] = s_num
             cols_num.append(nome)
         else:
-            df_out[nome] = serie_bruta.astype(str).str.strip()
+            df_out[nome] = serie_bruta.map(lambda v: "" if pd.isna(v) else str(v).strip())
 
     return df_out, cols_num
 
@@ -825,7 +829,16 @@ def editar_metadados_ui(
         linhas_df.append(row)
 
     df_in = pd.DataFrame(linhas_df)
-    desabilitadas = ["Arquivo"] + (list(extra_colunas_leitura[0].keys()) if extra_colunas_leitura else [])
+    chaves_extra: List[str] = []
+    vistos_extra: set[str] = set()
+    for extra_item in extra_colunas_leitura or ():
+        if isinstance(extra_item, Mapping):
+            for k_ex in extra_item.keys():
+                sk = str(k_ex)
+                if sk not in vistos_extra:
+                    vistos_extra.add(sk)
+                    chaves_extra.append(sk)
+    desabilitadas = ["Arquivo"] + chaves_extra
     assin = calcular_assinatura_metadados_ui(
         metadados_lista,
         extra_colunas_leitura=extra_colunas_leitura,
@@ -894,6 +907,9 @@ def seletor_preset_ui(
     para daltonismo) sem tocar em `st.sidebar` e devolve uma cópia efetiva de `cfg_plot`.
     """
     alvo = container if container is not None else st
+    opcoes_presets = list(PRESETS_VISUALIZACAO.keys())
+    if estado.has("preset_vis") and estado.get("preset_vis") not in PRESETS_VISUALIZACAO:
+        estado.pop("preset_vis", None)
     preset_atual = estado.get("preset_vis", "sidebar_global")
     if preset_atual not in PRESETS_VISUALIZACAO:
         preset_atual = "sidebar_global"
@@ -903,25 +919,29 @@ def seletor_preset_ui(
     else:
         c1, c2 = alvo, None
 
-    preset_id = c1.selectbox(
-        "Preset de Visualização e Exportação",
-        options=list(PRESETS_VISUALIZACAO.keys()),
-        index=list(PRESETS_VISUALIZACAO.keys()).index(preset_atual),
-        format_func=lambda k: PRESETS_VISUALIZACAO[k].nome,
-        help=PRESETS_VISUALIZACAO[preset_atual].descricao,
-        key=estado.key("preset_vis"),
-    )
+    kwargs_preset: Dict[str, Any] = {
+        "options": opcoes_presets,
+        "format_func": lambda k: PRESETS_VISUALIZACAO[k].nome,
+        "help": PRESETS_VISUALIZACAO[preset_atual].descricao,
+        "key": estado.key("preset_vis"),
+    }
+    if not estado.has("preset_vis"):
+        kwargs_preset["index"] = opcoes_presets.index(preset_atual)
+    preset_id = c1.selectbox("Preset de Visualização e Exportação", **kwargs_preset)
 
     pal_override: Optional[str] = None
     if mostrar_paleta and c2 is not None:
         opcoes_pal = ["_preset_"] + list(PALETAS_CORES.keys())
-        pal_sel = c2.selectbox(
-            "Paleta de Cores",
-            options=opcoes_pal,
-            index=0,
-            format_func=lambda k: "Automática do Preset" if k == "_preset_" else ROTULOS_PALETAS[k],
-            key=estado.key("preset_pal"),
-        )
+        if estado.has("preset_pal") and estado.get("preset_pal") not in opcoes_pal:
+            estado.pop("preset_pal", None)
+        kwargs_pal: Dict[str, Any] = {
+            "options": opcoes_pal,
+            "format_func": lambda k: "Automática do Preset" if k == "_preset_" else ROTULOS_PALETAS[k],
+            "key": estado.key("preset_pal"),
+        }
+        if not estado.has("preset_pal"):
+            kwargs_pal["index"] = 0
+        pal_sel = c2.selectbox("Paleta de Cores", **kwargs_pal)
         pal_override = None if pal_sel == "_preset_" else pal_sel
 
     return aplicar_preset_cfg(cfg_plot, preset_id, palette_override=pal_override)

@@ -529,23 +529,25 @@ def _dimensoes_imagem_bytes(img_bytes: bytes) -> Tuple[int, int]:
 
 
 def _normalizar_para_png_bytes(img_bytes: bytes) -> Tuple[bytes, int, int]:
-    """Valida bytes de imagem e converte formatos não-PNG (ex.: JPG) para PNG com fundo branco."""
+    """Valida integridade real da imagem e converte para PNG RGB com fundo branco explícito."""
     if not isinstance(img_bytes, (bytes, bytearray)) or not img_bytes:
         raise ValueError("Conteúdo de imagem vazio.")
     raw = bytes(img_bytes)
-    if raw[:8] == b"\x89PNG\r\n\x1a\n" and len(raw) >= 24 and raw[12:16] == b"IHDR":
-        largura, altura = _dimensoes_imagem_bytes(raw)
-        return raw, largura, altura
 
     try:
         from PIL import Image  # noqa: PLC0415
 
         with Image.open(io.BytesIO(raw)) as img:
             img.load()
+            largura, altura = int(img.width), int(img.height)
+            if largura <= 0 or altura <= 0:
+                raise ValueError("Dimensões de imagem inválidas.")
             if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
                 rgba = img.convert("RGBA")
                 fundo = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
                 comp = Image.alpha_composite(fundo, rgba).convert("RGB")
+            elif img.format == "PNG" and img.mode == "RGB":
+                return raw, largura, altura
             else:
                 comp = img.convert("RGB")
             buf = io.BytesIO()

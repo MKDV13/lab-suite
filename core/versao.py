@@ -36,6 +36,7 @@ def _executar_git(
     """Executa comando `git` somente leitura com timeout curto e sem bloquear em prompts."""
     env = os.environ.copy()
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GCM_INTERACTIVE"] = "never"
 
     kwargs: Dict[str, Any] = {}
     if sys.platform == "win32":
@@ -55,7 +56,7 @@ def _executar_git(
             env=env,
             **kwargs,
         )
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError, ValueError):
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError, ValueError, TypeError):
         return False, -1, ""
 
     return proc.returncode == 0, int(proc.returncode), (proc.stdout or "").strip()
@@ -211,7 +212,7 @@ def verificar_atualizacao_remota(
 
 def formatar_versao_curta(info_local: Mapping[str, Any]) -> str:
     """Formata a versão local de forma enxuta (`branch@hash`, `hash` ou `local (sem Git)`)."""
-    if not info_local or not info_local.get("disponivel"):
+    if not isinstance(info_local, Mapping) or not info_local.get("disponivel"):
         return "local (sem Git)"
     commit = str(info_local.get("commit") or "").strip()
     branch = str(info_local.get("branch") or "").strip()

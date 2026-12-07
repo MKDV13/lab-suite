@@ -12,8 +12,10 @@ Responsável por:
 """
 
 import ast
+import importlib
 import importlib.util
 import inspect
+import math
 import re
 import sys
 import traceback
@@ -232,7 +234,7 @@ def _criar_abas_addons(
 
 
 def validar_codigo_addon(conteudo_bytes: bytes, nome_arquivo: str) -> Tuple[bool, str]:
-    """Valida sintaxe Python e presença da função obrigatória render(cfg_plot) antes de instalar."""
+    """Valida sintaxe Python, presença de `render(cfg_plot)` e ausência de `st.sidebar`."""
     try:
         codigo_str = conteudo_bytes.decode("utf-8")
     except UnicodeDecodeError:
@@ -256,7 +258,43 @@ def validar_codigo_addon(conteudo_bytes: bytes, nome_arquivo: str) -> Tuple[bool
             f"O arquivo '{nome_arquivo}' não define a função obrigatória `def render(cfg_plot):`.",
         )
 
+    for node in ast.walk(arvore):
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "st"
+            and node.attr == "sidebar"
+        ) or (
+            isinstance(node, ast.ImportFrom)
+            and node.module == "streamlit"
+            and any(alias.name == "sidebar" for alias in node.names)
+        ):
+            return (
+                False,
+                f"O arquivo '{nome_arquivo}' utiliza `st.sidebar`, proibido pelo contrato de add-ons (`AGENTS.md`).",
+            )
+
     return True, codigo_str
+
+
+def _sincronizar_referencias_core() -> None:
+    """Mantém as referências `core_*` de `app.py` sincronizadas com `sys.modules` após recarga de `core/`."""
+    global core_plotting, core_presets, ui_theme, core_versao
+    core_plotting = importlib.import_module("core.plotting")
+    core_presets = importlib.import_module("core.presets_export")
+    ui_theme = importlib.import_module("core.ui_theme")
+    core_versao = importlib.import_module("core.versao")
+
+
+def _normalizar_order_addon(raw: Any, padrao: float = 999.0) -> float:
+    """Converte `ORDER` para float finito rejeitando booleanos, NaN e infinitos."""
+    if isinstance(raw, bool):
+        return float(padrao)
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return float(padrao)
+    return val if math.isfinite(val) else float(padrao)
 
 
 # ==============================================================================
@@ -312,6 +350,7 @@ def _importar_addons(
     if limpar_core:
         for nome_mod in [n for n in sys.modules if n == "core" or n.startswith("core.")]:
             del sys.modules[nome_mod]
+        _sincronizar_referencias_core()
 
     for caminho_py in _listar_arquivos_addons(pasta_addons):
         nome_modulo = f"{prefixo_modulo}.{caminho_py.stem}"
@@ -342,10 +381,7 @@ def _importar_addons(
 
             titulo = str(getattr(modulo, "TITLE", caminho_py.stem)).strip() or caminho_py.stem
             icone = str(getattr(modulo, "ICON", "📊")).strip() or "📊"
-            try:
-                ordem = float(getattr(modulo, "ORDER", 999))
-            except (TypeError, ValueError):
-                ordem = 999.0
+            ordem = _normalizar_order_addon(getattr(modulo, "ORDER", 999), padrao=999.0)
 
             modulos_carregados.append(
                 {
@@ -491,8 +527,7 @@ def extrair_descritores_modulos_ativos(
         src = str(info.get("source", "") or "").strip()
         mod_nome = str(getattr(info.get("module"), "__name__", "") or "")
         ns = "community_addons" if (src in ("community", "community_addons") or mod_nome.startswith("community_addons.")) else "addons"
-        ordem_raw = info.get("order", 500.0)
-        ordem = float(ordem_raw) if isinstance(ordem_raw, (int, float)) and not isinstance(ordem_raw, bool) else 500.0
+        ordem = _normalizar_order_addon(info.get("order", 500.0), padrao=500.0)
         descritores.append((ns, stem, ordem))
     return descritores
 
@@ -697,14 +732,20 @@ def _ao_instalar_addons(
     """Valida e grava add-ons enviados via sidebar antes do ciclo de renderização."""
     alvo = st.session_state if estado is None else estado
     destino_dir = ADDONS_DIR if pasta_addons is None else Path(pasta_addons)
-    destino_dir.mkdir(parents=True, exist_ok=True)
     novos_arquivos = alvo.get("glb_addon_uploader") or []
     sobrescrever = bool(alvo.get("glb_addon_overwrite", True))
 
     instalados: List[str] = []
     falhas: List[str] = []
+    try:
+        destino_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        falhas.append(f"Erro ao preparar pasta de add-ons `{destino_dir}`: {exc}")
+        alvo["msg_addon_erro"] = "\n\n".join(falhas)
+        return instalados, falhas
+
     for arq in novos_arquivos:
-        stem_limpo = re.sub(r"[^\w\-]", "_", Path(arq.name).stem).lstrip("_")
+        stem_limpo = re.sub(r"[^\w]+", "_", Path(arq.name).stem).strip("_")
         if not stem_limpo:
             stem_limpo = "addon_custom"
         nome_final = f"{stem_limpo}.py"
@@ -719,7 +760,11 @@ def _ao_instalar_addons(
             falhas.append(resultado)
             continue
 
-        destino.write_text(resultado, encoding="utf-8")
+        try:
+            destino.write_text(resultado, encoding="utf-8")
+        except OSError as exc:
+            falhas.append(f"Erro ao gravar `{nome_final}`: {exc}")
+            continue
         alvo[_chave_visibilidade_addon(stem_limpo)] = True
         instalados.append(nome_final)
 
@@ -1124,6 +1169,13 @@ def main() -> None:
     addons_oficiais, erros_oficiais, community_disponiveis, erros_comunidade = carregar_addons_suite(
         ADDONS_DIR, COMMUNITY_ADDONS_DIR
     )
+    if (
+        sys.modules.get("core.plotting") is not core_plotting
+        or sys.modules.get("core.presets_export") is not core_presets
+        or sys.modules.get("core.ui_theme") is not ui_theme
+        or sys.modules.get("core.versao") is not core_versao
+    ):
+        _sincronizar_referencias_core()
     community_ativos = filtrar_community_addons_ativos(
         community_disponiveis, prefs["enabled_community_addons"]
     )
