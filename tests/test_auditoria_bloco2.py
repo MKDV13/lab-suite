@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 tests/test_auditoria_bloco2.py
-Testes unitários e de regressão para os 11 itens (Críticos e Altos) da auditoria do Bloco 2:
+Testes unitários e de regressão para os 17 itens (Partes A e B) da auditoria do Bloco 2:
   1. `core/resultados.py` (`importar_json`): pré-validação completa + atomicidade em `substituir_tudo=True`
   2. `core/parsers.py` (`extrair_solartron_eis`): distinção `mOhm`/`mΩ` (1e-3) vs `MOhm`/`MΩ` (1e6) vs `kOhm` (1e3)
   3. `addons/addon_lote_amostras.py` (`_secao_resultados`, `_gerar_zip`): fechamento seguro, desambiguação e assinatura completa
@@ -13,12 +13,19 @@ Testes unitários e de regressão para os 11 itens (Críticos e Altos) da audito
   9. `addons/addon_montador_paineis.py` (`carregar_imagem_para_array`, `_render_corpo`): canais/dtypes/isolamento/fundo branco
  10. `core/lote.py` (`plano_de_json`, `plano_para_json`): validação estrita (`ValueError`) e JSON sem `NaN`
  11. `core/lote.py` (`media_de_subresultados`, `resolver_modulos_ativos`): união de métricas/unidades e `ORDER` finito
+ 12. `core/parsers.py`: `skip_extra >= len`, `EmptyDataError`/`ParserError`, `LookupError`, Keithley regex e Cary `decimal_usado`
+ 13. `core/parsers.py`: importação headless de Camada 1 sem carregar `streamlit`
+ 14. `addons/addon_relatorio_consolidado.py`: AST sem `st.sidebar`/`st.rerun`, `ORDER` finito/não-bool e instalador seguro
+ 15. `addons/addon_relatorio_consolidado.py`: sincronia `rel_ren_orig`→`rel_ren_novo` e poda de `rel_corr_*`
+ 16. `addons/addon_lote_amostras.py`: invalidação/poda de `lote_zip`, `lote_ultimo`, `lote_cache_hash` e `lote_editor_*`
+ 17. `addons/addon_montador_paineis.py`: `plt.rc_context` não vaza `rcParams` e poda de `tit`/`up`/`dn`/`rm`
 """
 
 from __future__ import annotations
 
 import io
 import json
+import subprocess
 import sys
 import types
 import zipfile
@@ -821,3 +828,317 @@ class TestItem11MediaReplicasEOrdemFinita:
         catalogo, avisos = L.descobrir_tecnicas_lote([m_nan, m_inf, m_bool, m_ok])
         assert avisos == []
         assert list(catalogo.keys())[0] == "t_ok"
+
+
+# ==============================================================================
+# ITEM 12: core/parsers.py — bordas de entrada e detecção Keithley / Cary
+# ==============================================================================
+class TestItem12ParsersBordasEDeteccao:
+    def test_skip_extra_maior_ou_igual_total_de_linhas_retorna_vazio(self):
+        csv_curto = b"V,I\n0.1,1e-6\n0.2,2e-6\n"
+        res_igual = P.ler_arquivo_cientifico(csv_curto, P.OpcoesParser(skip_extra=3))
+        assert res_igual.df.empty
+
+        res_maior = P.ler_arquivo_cientifico(csv_curto, P.OpcoesParser(skip_extra=50))
+        assert res_maior.df.empty
+
+        with pytest.raises(ValueError, match="Não foi possível extrair"):
+            P.extrair_cary_uvvis(csv_curto, "x.csv", P.OpcoesParser(skip_extra=50))
+
+    def test_read_csv_empty_data_e_parser_error_retornam_dataframe_vazio(self, monkeypatch):
+        csv_ok = b"V,I\n0.1,1e-6\n0.2,2e-6\n0.3,3e-6\n"
+        monkeypatch.setattr(
+            P.pd,
+            "read_csv",
+            lambda *a, **kw: (_ for _ in ()).throw(pd.errors.ParserError("linha malformada")),
+        )
+        res = P.ler_arquivo_cientifico(csv_ok)
+        assert res.df.empty
+
+        monkeypatch.setattr(
+            P.pd,
+            "read_csv",
+            lambda *a, **kw: (_ for _ in ()).throw(pd.errors.EmptyDataError("sem colunas")),
+        )
+        res2 = P.ler_arquivo_cientifico(csv_ok)
+        assert res2.df.empty
+
+    def test_encoding_forcado_desconhecido_levanta_valueerror_em_vez_de_lookup_error(self):
+        with pytest.raises(ValueError, match="desconhecida"):
+            P.decodificar_bytes_seguro(b"abc\n1,2\n", encoding_forcado="codec_inexistente_xyz")
+
+    @pytest.mark.parametrize(
+        "cabecalho,valor,esperado",
+        [
+            ("I_atual (A)", 1e-6, "A"),
+            ("Canal_I (A)", 1e-6, "A"),
+            ("I_max (A)", 1e-6, "A"),
+            ("Current (μA)", 2.5, "µA"),  # U+03BC greek mu
+            ("Current (µA)", 2.5, "µA"),  # U+00B5 micro sign
+            ("Current (uA)", 2.5, "µA"),
+            ("Corrente (nA)", 15.0, "nA"),
+            ("Current (mA)", 0.5, "mA"),
+            ("I_uA", 1.0, "µA"),
+        ],
+    )
+    def test_keithley_it_sem_falso_positivo_de_substring_e_com_mu_grego(self, cabecalho: str, valor: float, esperado: str):
+        conteudo = ("Time (s)," + cabecalho + "\n" + "\n".join(f"{k},{valor}" for k in range(5)) + "\n").encode("utf-8")
+        _, _, info = P.extrair_keithley_it(conteudo)
+        assert info["unidade_sugerida"] == esperado
+
+    @pytest.mark.parametrize(
+        "sep,dec",
+        [(",", "."), (";", ","), ("\t", ",")],
+    )
+    def test_cary_uvvis_multi_amostra_grava_decimal_inferido_em_meta(self, sep: str, dec: str):
+        linhas = [
+            sep.join(["A1", "", "B2", ""]),
+            sep.join(["Wavelength (nm)", "Abs", "Wavelength (nm)", "Abs"]),
+        ]
+        for wl, a, b in [(800.0, 0.12, 0.21), (700.0, 0.34, 0.43), (600.0, 0.56, 0.65), (500.0, 0.78, 0.87)]:
+            linhas.append(sep.join([str(wl).replace(".", dec), str(a).replace(".", dec), str(wl).replace(".", dec), str(b).replace(".", dec)]))
+        espectros, meta = P.extrair_cary_uvvis(("\n".join(linhas) + "\n").encode("utf-8"), "cary.csv")
+        assert len(espectros) == 2
+        assert meta.decimal_usado == dec
+        assert meta.decimal_usado != "auto"
+
+
+# ==============================================================================
+# ITEM 13: core/parsers.py — desacoplamento de streamlit na Camada 1
+# ==============================================================================
+class TestItem13ParsersSemStreamlitNoImport:
+    def test_import_core_parsers_headless_nao_carrega_streamlit(self):
+        proc = subprocess.run(
+            [sys.executable, "-c", "import sys, core.parsers; assert 'streamlit' not in sys.modules"],
+            cwd=str(RAIZ_PROJETO),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+
+    def test_hook_parsers_st_continua_compativel_para_override_e_diagnostico(self, monkeypatch):
+        chamadas = []
+
+        class _Ctx:
+            def __init__(self, pai):
+                self.pai = pai
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def selectbox(self, *a, **kw):
+                return list(a[1])[0]
+
+            def number_input(self, *a, **kw):
+                return 0
+
+        class _FakeSt:
+            def expander(self, *a, **kw):
+                chamadas.append("expander")
+                return _Ctx(self)
+
+            def columns(self, spec):
+                n = spec if isinstance(spec, int) else len(spec)
+                return [_Ctx(self) for _ in range(n)]
+
+            def container(self):
+                return _Ctx(self)
+
+        monkeypatch.setattr(P, "st", _FakeSt())
+        opcoes, slot = P.render_painel_override_parser("hook")
+        assert opcoes == P.OpcoesParser()
+        assert slot is not None
+        assert "expander" in chamadas
+
+
+# ==============================================================================
+# ITEM 14: addons/addon_relatorio_consolidado.py — extensões (AST, OSError, ORDER)
+# ==============================================================================
+class TestItem14ExtensoesSeguras:
+    @pytest.mark.parametrize(
+        "trecho_proibido",
+        [
+            "st.sidebar.write('x')",
+            "st.rerun()",
+            "from streamlit import sidebar\nsidebar.write('x')",
+            "from streamlit import rerun\nrerun()",
+        ],
+    )
+    def test_validar_codigo_extensao_bloqueia_sidebar_e_rerun(self, trecho_proibido: str):
+        codigo = f"import streamlit as st\n\ndef render_extensao(contexto, cfg_plot):\n    {trecho_proibido}\n"
+        ok, msg = rel._validar_codigo_extensao(codigo.encode("utf-8"), "ext_bad.py")
+        assert ok is False
+        assert "proibido" in msg
+
+    def test_instalar_extensao_normaliza_hifen_e_isola_oserror(self, tmp_path: Path, monkeypatch):
+        codigo_ok = b"def render_extensao(contexto, cfg_plot):\n    return None\n"
+        ok, nome = rel._instalar_extensao_bytes(tmp_path, "minha-extensão-custom.py", codigo_ok)
+        assert ok is True
+        assert "-" not in nome
+        assert nome.startswith("minha_extens") and nome.endswith(".py")
+        assert (tmp_path / nome).exists()
+
+        def _falhar_write(self, *a, **kw):
+            raise OSError("disco somente leitura")
+
+        monkeypatch.setattr(Path, "write_text", _falhar_write)
+        ok_err, msg_err = rel._instalar_extensao_bytes(tmp_path, "outra.py", codigo_ok)
+        assert ok_err is False
+        assert "Não foi possível salvar" in msg_err
+
+    def test_carregar_extensoes_faz_fallback_de_order_bool_nan_e_inf(self, tmp_path: Path):
+        for nome, ord_expr in [
+            ("ext_bool.py", "True"),
+            ("ext_nan.py", "float('nan')"),
+            ("ext_inf.py", "float('inf')"),
+            ("ext_ok.py", "5"),
+        ]:
+            (tmp_path / nome).write_text(
+                f"TITLE = {nome!r}\nORDER = {ord_expr}\ndef render_extensao(contexto, cfg_plot):\n    return None\n",
+                encoding="utf-8",
+            )
+        extensoes, erros = rel._carregar_extensoes(tmp_path)
+        assert erros == []
+        ordens = {e["filename"]: e["order"] for e in extensoes}
+        assert ordens["ext_bool.py"] == 999.0
+        assert ordens["ext_nan.py"] == 999.0
+        assert ordens["ext_inf.py"] == 999.0
+        assert ordens["ext_ok.py"] == 5.0
+        assert extensoes[0]["filename"] == "ext_ok.py"
+
+
+# ==============================================================================
+# ITEM 15: addons/addon_relatorio_consolidado.py — renomeação e poda rel_corr_*
+# ==============================================================================
+class TestItem15EstadoRelatorio:
+    def test_ao_trocar_amostra_renomear_sincroniza_rel_ren_novo(self):
+        estado: Dict[str, Any] = {"rel_ren_orig": "Amostra_2", "rel_ren_novo": "Amostra_1"}
+        rel._ao_trocar_amostra_renomear(estado=estado)
+        assert estado["rel_ren_novo"] == "Amostra_2"
+
+    def test_podar_chaves_corr_orfas_remove_apenas_chaves_obsoletas(self):
+        kx = rel._chave_corr_opcoes("x", ["M1", "M2"])
+        ky = rel._chave_corr_opcoes("y", ["M1", "M2"])
+        estado: Dict[str, Any] = {
+            kx: "M1",
+            ky: "M2",
+            "rel_corr_x_deadbeef": "AntigaX",
+            "rel_corr_y_cafebabe": "AntigaY",
+            "rel_corr_log_x": True,
+            "outra_chave": 42,
+        }
+        removidas = rel._podar_chaves_corr_orfas((kx, ky), store=estado)
+        assert removidas == 2
+        assert kx in estado and ky in estado
+        assert "rel_corr_x_deadbeef" not in estado
+        assert "rel_corr_y_cafebabe" not in estado
+        assert estado["rel_corr_log_x"] is True
+        assert estado["outra_chave"] == 42
+
+
+# ==============================================================================
+# ITEM 16: addons/addon_lote_amostras.py — poda e invalidação ao mudar arquivos
+# ==============================================================================
+class TestItem16PodaEstadoLote:
+    def test_podar_estado_lote_apos_mudanca_arquivos(self):
+        linhas_atuais = [
+            L.LinhaPlano(arquivo="keep.dat", hash="h_keep", amostra="Keep", tecnica="iv", status=L.OK),
+            L.LinhaPlano(arquivo="novo.dat", hash="h_novo", amostra="Novo", tecnica="iv", status=L.PENDENTE),
+        ]
+        chaves_antes = {("keep.dat", "h_keep"), ("removido.dat", "h_rem")}
+        estado: Dict[str, Any] = {
+            "lote_zip": (b"zip_antigo", "pacote_lote.zip"),
+            "lote_zip_assin": "abc123",
+            "lote_ultimo": {
+                "itens": [
+                    {"amostra": "Keep", "tecnica": "iv", "arquivos": ["keep.dat"], "status": L.OK},
+                    {"amostra": "Removido", "tecnica": "iv", "arquivos": ["removido.dat"], "status": L.OK},
+                    {"amostra": "Misto", "tecnica": "iv", "arquivos": ["keep.dat", "removido.dat"], "status": L.OK},
+                ]
+            },
+            "lote_cache_hash": {
+                "keep.dat|10|": (10, "h_keep"),
+                "novo.dat|12|": (12, "h_novo"),
+                "removido.dat|8|": (8, "h_rem"),
+            },
+            "lote_rev": 3,
+            "lote_editor_2_old": {"edited_rows": {}},
+            "lote_editor_3_atual": {"edited_rows": {}},
+        }
+        lote_ui._podar_estado_lote_apos_mudanca_arquivos(
+            linhas_atuais,
+            chaves_antes=chaves_antes,
+            idents_ativos={"keep.dat|10|", "novo.dat|12|"},
+            store=estado,
+        )
+        assert "lote_zip" not in estado
+        assert "lote_zip_assin" not in estado
+        assert [it["amostra"] for it in estado["lote_ultimo"]["itens"]] == ["Keep"]
+        assert set(estado["lote_cache_hash"].keys()) == {"keep.dat|10|", "novo.dat|12|"}
+        assert "lote_editor_2_old" not in estado
+        assert "lote_editor_3_atual" in estado
+
+        # Quando todos os itens anteriores sumiram, lote_ultimo inteiro é removido
+        lote_ui._podar_estado_lote_apos_mudanca_arquivos(
+            [L.LinhaPlano(arquivo="novo.dat", hash="h_novo", amostra="Novo", tecnica="iv")],
+            chaves_antes=chaves_antes,
+            idents_ativos={"novo.dat|12|"},
+            store=estado,
+        )
+        assert "lote_ultimo" not in estado
+
+
+# ==============================================================================
+# ITEM 17: addons/addon_montador_paineis.py — rc_context e poda completa por item
+# ==============================================================================
+class TestItem17MontadorPaineisRcContextEPoda:
+    def test_compor_painel_subfiguras_nao_vaza_rcparams_globais(self):
+        plt.close("all")
+        font_orig = list(plt.rcParams["font.family"])
+        math_orig = plt.rcParams["mathtext.fontset"]
+        try:
+            plt.rcParams["font.family"] = ["sans-serif"]
+            plt.rcParams["mathtext.fontset"] = "dejavusans"
+            img = np.full((32, 48, 3), 200, dtype=np.uint8)
+            fig = mp.compor_painel_subfiguras(
+                [img],
+                _cfg_padrao(font_family="serif"),
+                layout="1x2",
+                estilo_rotulo="(a)",
+            )
+            try:
+                assert plt.rcParams["font.family"] == ["sans-serif"]
+                assert plt.rcParams["mathtext.fontset"] == "dejavusans"
+                assert fig.axes[0].texts[0].get_fontfamily() == ["serif"]
+            finally:
+                plt.close(fig)
+            assert plt.get_fignums() == []
+        finally:
+            plt.rcParams["font.family"] = font_orig
+            plt.rcParams["mathtext.fontset"] = math_orig
+
+    def test_podar_chaves_painel_remove_tit_up_dn_rm_orfaos_e_preserva_uploader(self):
+        from core.addon_utils import namespace_estado  # noqa: PLC0415
+
+        estado = namespace_estado("painel")
+        store: Dict[str, Any] = {
+            estado.key("tit", "fig_001"): "Ativa",
+            estado.key("up", "fig_001"): False,
+            estado.key("dn", "fig_001"): False,
+            estado.key("rm", "fig_001"): False,
+            estado.key("tit", "fig_old"): "Removida",
+            estado.key("up", "fig_old"): False,
+            estado.key("dn", "fig_old"): False,
+            estado.key("rm", "fig_old"): False,
+            estado.key("uploader_imgs"): ["nao_pode_sumir"],
+        }
+        removidas = mp._podar_chaves_titulos_painel(estado, {"fig_001"}, store=store)
+        assert removidas == 4
+        for p in ("tit", "up", "dn", "rm"):
+            assert estado.key(p, "fig_001") in store
+            assert estado.key(p, "fig_old") not in store
+        assert estado.key("uploader_imgs") in store

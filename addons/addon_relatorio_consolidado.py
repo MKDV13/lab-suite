@@ -107,6 +107,27 @@ def _validar_codigo_extensao(conteudo_bytes: bytes, nome_arquivo: str) -> Tuple[
     except SyntaxError as exc:
         return False, f"Erro de sintaxe na linha {exc.lineno}: {exc.msg}"
 
+    for node in ast.walk(arvore):
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "st"
+            and node.attr in ("sidebar", "rerun")
+        ):
+            return (
+                False,
+                f"A extensão '{nome_arquivo}' utiliza `st.{node.attr}`, "
+                "o que é proibido pela arquitetura do lab-suite.",
+            )
+        if isinstance(node, ast.ImportFrom) and node.module == "streamlit":
+            for alias in node.names:
+                if alias.name in ("sidebar", "rerun"):
+                    return (
+                        False,
+                        f"A extensão '{nome_arquivo}' importa `streamlit.{alias.name}`, "
+                        "o que é proibido pela arquitetura do lab-suite.",
+                    )
+
     tem_render = any(
         isinstance(node, ast.FunctionDef) and node.name == "render_extensao"
         for node in arvore.body
@@ -119,6 +140,29 @@ def _validar_codigo_extensao(conteudo_bytes: bytes, nome_arquivo: str) -> Tuple[
         )
 
     return True, codigo_str
+
+
+def _sanitizar_stem_extensao(nome_arquivo: str) -> str:
+    return re.sub(r"[^\w]", "_", Path(nome_arquivo).stem.replace("-", "_")).lstrip("_") or "extensao_custom"
+
+
+def _instalar_extensao_bytes(
+    pasta: Path,
+    nome_arquivo: str,
+    conteudo_bytes: bytes,
+) -> Tuple[bool, str]:
+    """Valida, normaliza o nome e salva a extensão em `pasta`, isolando erros de I/O."""
+    stem = _sanitizar_stem_extensao(nome_arquivo)
+    nome_dest = f"{stem}.py"
+    valido, res_cod = _validar_codigo_extensao(conteudo_bytes, nome_dest)
+    if not valido:
+        return False, res_cod
+    try:
+        pasta.mkdir(parents=True, exist_ok=True)
+        (pasta / nome_dest).write_text(res_cod, encoding="utf-8")
+    except OSError as exc:
+        return False, f"Não foi possível salvar '{nome_dest}': {exc}"
+    return True, nome_dest
 
 
 def _carregar_extensoes(pasta: Path) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
@@ -151,10 +195,16 @@ def _carregar_extensoes(pasta: Path) -> Tuple[List[Dict[str, Any]], List[Dict[st
 
             titulo = str(getattr(modulo, "TITLE", caminho_py.stem)).strip() or caminho_py.stem
             desc = str(getattr(modulo, "DESCRIPTION", "")).strip()
-            try:
-                ordem = float(getattr(modulo, "ORDER", 999))
-            except (TypeError, ValueError):
+            ord_raw = getattr(modulo, "ORDER", 999)
+            if isinstance(ord_raw, bool):
                 ordem = 999.0
+            else:
+                try:
+                    ordem = float(ord_raw)
+                    if not math.isfinite(ordem):
+                        ordem = 999.0
+                except (TypeError, ValueError):
+                    ordem = 999.0
 
             extensoes.append(
                 {
@@ -756,6 +806,25 @@ def _chave_corr_opcoes(nome: str, opcoes: Sequence[str]) -> str:
     return f"rel_corr_{nome}_{assinatura:08x}"
 
 
+def _podar_chaves_corr_orfas(
+    chaves_ativas: Sequence[str],
+    store: Optional[MutableMapping[str, Any]] = None,
+) -> int:
+    """Remove chaves obsoletas `rel_corr_x_*` e `rel_corr_y_*` fora das assinaturas correntes."""
+    alvo = st.session_state if store is None else store
+    validas = set(chaves_ativas)
+    removidas = 0
+    for k in list(alvo.keys()):
+        if (
+            isinstance(k, str)
+            and (k.startswith("rel_corr_x_") or k.startswith("rel_corr_y_"))
+            and k not in validas
+        ):
+            del alvo[k]
+            removidas += 1
+    return removidas
+
+
 def _formatar_kpi_valor(val: float, usar_virgula: bool, *, casas: int = 4) -> str:
     if not math.isfinite(val):
         return "—"
@@ -859,6 +928,13 @@ def _ao_renomear_amostra_relatorio(*, estado: Optional[MutableMapping[str, Any]]
         alvo["_rel_msg_ren_err"] = str(exc)
 
 
+def _ao_trocar_amostra_renomear(*, estado: Optional[MutableMapping[str, Any]] = None) -> None:
+    """Mantém o campo `rel_ren_novo` sincronizado quando o usuário altera `rel_ren_orig`."""
+    alvo = st.session_state if estado is None else estado
+    if "rel_ren_orig" in alvo and alvo["rel_ren_orig"] is not None:
+        alvo["rel_ren_novo"] = str(alvo["rel_ren_orig"])
+
+
 def _ao_limpar_registros_relatorio(*, estado: Optional[MutableMapping[str, Any]] = None) -> None:
     """Limpa todo o registro central e remove chaves órfãs do relatório antes da renderização."""
     alvo = st.session_state if estado is None else estado
@@ -874,6 +950,7 @@ def _ao_limpar_registros_relatorio(*, estado: Optional[MutableMapping[str, Any]]
         "_rel_msg_ren_err",
     ):
         alvo.pop(chave_limpar, None)
+    _podar_chaves_corr_orfas((), store=alvo)
 
 
 def render(cfg_plot: dict) -> None:
@@ -953,7 +1030,12 @@ def render(cfg_plot: dict) -> None:
             if res.amostras():
                 _sanitizar_filtros_relatorio(st.session_state)
                 st.markdown("**Renomear Amostra:**")
-                am_orig = st.selectbox("Amostra atual", res.amostras(), key="rel_ren_orig")
+                am_orig = st.selectbox(
+                    "Amostra atual",
+                    res.amostras(),
+                    key="rel_ren_orig",
+                    on_change=_ao_trocar_amostra_renomear,
+                )
                 if "rel_ren_novo" not in st.session_state:
                     st.session_state["rel_ren_novo"] = am_orig
                 st.text_input("Novo nome (unifica técnicas)", key="rel_ren_novo")
@@ -1102,18 +1184,22 @@ def render(cfg_plot: dict) -> None:
             1,
         )
 
+        chave_corr_x = _chave_corr_opcoes("x", cols_corr)
+        chave_corr_y = _chave_corr_opcoes("y", cols_corr)
+        _podar_chaves_corr_orfas((chave_corr_x, chave_corr_y))
+
         cc1, cc2 = st.columns(2)
         col_x = cc1.selectbox(
             "Métrica Eixo X",
             options=cols_corr,
             index=0,
-            key=_chave_corr_opcoes("x", cols_corr),
+            key=chave_corr_x,
         )
         col_y = cc2.selectbox(
             "Métrica Eixo Y",
             options=cols_corr,
             index=idx_y_padrao,
-            key=_chave_corr_opcoes("y", cols_corr),
+            key=chave_corr_y,
         )
 
         co1, co2, co3, co4, co5 = st.columns(5)
@@ -1182,7 +1268,8 @@ def render(cfg_plot: dict) -> None:
                         label="📥 Baixar Pares da Correlação (.CSV)",
                     )
 
-    # 5. Visões Detalhadas e Auditoria / Rastreabilidade
+    else:
+        _podar_chaves_corr_orfas(())
     with st.expander("🧾 Detalhamento por Técnica, Metadados e Histórico de Revisões", expanded=False):
         tab_reg, tab_longo, tab_aud = st.tabs(
             ["Por Registro (Amostra × Técnica)", "Lista de Métricas (Longo)", "Auditoria & Metadados"]
@@ -1257,14 +1344,11 @@ def render(cfg_plot: dict) -> None:
             if arqs_ext and st.button("📥 Instalar Extensão(ões)", use_container_width=True, key="rel_btn_inst_ext"):
                 ok_list, err_list = [], []
                 for arq in arqs_ext:
-                    stem = re.sub(r"[^\w\-]", "_", Path(arq.name).stem).lstrip("_") or "extensao_custom"
-                    nome_dest = f"{stem}.py"
-                    valido, res_cod = _validar_codigo_extensao(arq.getvalue(), nome_dest)
-                    if not valido:
-                        err_list.append(res_cod)
-                        continue
-                    (EXTENSIONS_DIR / nome_dest).write_text(res_cod, encoding="utf-8")
-                    ok_list.append(nome_dest)
+                    ok_inst, msg_inst = _instalar_extensao_bytes(EXTENSIONS_DIR, arq.name, arq.getvalue())
+                    if ok_inst:
+                        ok_list.append(msg_inst)
+                    else:
+                        err_list.append(msg_inst)
                 if ok_list:
                     st.success(f"Extensão(ões) instalada(s): {', '.join(ok_list)}")
                 if err_list:

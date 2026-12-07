@@ -302,8 +302,10 @@ def compor_painel_subfiguras(
     arrays: List[np.ndarray] = [carregar_imagem_para_array(item) for item in imagens[:capacidade]]
 
     font_family = str(cfg.get("font_family", "sans-serif") or "sans-serif")
-    plt.rcParams["font.family"] = font_family
-    plt.rcParams["mathtext.fontset"] = "dejavusans" if font_family == "sans-serif" else "stix"
+    rc_override = {
+        "font.family": font_family,
+        "mathtext.fontset": "dejavusans" if font_family == "sans-serif" else "stix",
+    }
 
     fig_w = float(largura_pol if largura_pol is not None else cfg.get("fig_w", 7.8))
     fig_h = float(altura_pol if altura_pol is not None else cfg.get("fig_h", 5.5))
@@ -324,70 +326,71 @@ def compor_painel_subfiguras(
     if pos_norm == "acima_esq" and estilo_norm != "nenhum":
         top_adj = min(top_adj, 0.93)
 
-    fig, axes = plt.subplots(
-        rows,
-        cols,
-        figsize=(fig_w, fig_h),
-        dpi=max(72, int(dpi)),
-        squeeze=False,
-    )
-    try:
-        fig.patch.set_facecolor("white")
-        eixos_planos = list(axes.flat)
-
-        for idx, ax in enumerate(eixos_planos):
-            ax.set_facecolor("white")
-            ax.axis("off")
-
-            if idx >= len(arrays):
-                continue
-
-            ax.imshow(arrays[idx], aspect="equal", interpolation="lanczos")
-            rotulo = gerar_rotulo_subfigura(idx, estilo_norm)
-            if rotulo:
-                if pos_norm == "interno_sup_esq":
-                    ax.text(
-                        0.02,
-                        0.98,
-                        rotulo,
-                        transform=ax.transAxes,
-                        ha="left",
-                        va="top",
-                        fontsize=tam_rot,
-                        fontweight=peso_rot,
-                        fontfamily=font_family,
-                        color="black",
-                        bbox=dict(
-                            boxstyle="square,pad=0.18",
-                            facecolor="white",
-                            edgecolor="none",
-                            alpha=0.82,
-                        ),
-                        zorder=10,
-                    )
-                else:
-                    ax.set_title(
-                        rotulo,
-                        loc="left",
-                        fontsize=tam_rot,
-                        fontweight=peso_rot,
-                        fontfamily=font_family,
-                        color="black",
-                        pad=6,
-                    )
-
-        fig.subplots_adjust(
-            left=marg,
-            right=1.0 - marg,
-            bottom=marg,
-            top=top_adj,
-            wspace=wsp,
-            hspace=hsp,
+    with plt.rc_context(rc_override):
+        fig, axes = plt.subplots(
+            rows,
+            cols,
+            figsize=(fig_w, fig_h),
+            dpi=max(72, int(dpi)),
+            squeeze=False,
         )
-        return fig
-    except Exception:
-        plt.close(fig)
-        raise
+        try:
+            fig.patch.set_facecolor("white")
+            eixos_planos = list(axes.flat)
+
+            for idx, ax in enumerate(eixos_planos):
+                ax.set_facecolor("white")
+                ax.axis("off")
+
+                if idx >= len(arrays):
+                    continue
+
+                ax.imshow(arrays[idx], aspect="equal", interpolation="lanczos")
+                rotulo = gerar_rotulo_subfigura(idx, estilo_norm)
+                if rotulo:
+                    if pos_norm == "interno_sup_esq":
+                        ax.text(
+                            0.02,
+                            0.98,
+                            rotulo,
+                            transform=ax.transAxes,
+                            ha="left",
+                            va="top",
+                            fontsize=tam_rot,
+                            fontweight=peso_rot,
+                            fontfamily=font_family,
+                            color="black",
+                            bbox=dict(
+                                boxstyle="square,pad=0.18",
+                                facecolor="white",
+                                edgecolor="none",
+                                alpha=0.82,
+                            ),
+                            zorder=10,
+                        )
+                    else:
+                        ax.set_title(
+                            rotulo,
+                            loc="left",
+                            fontsize=tam_rot,
+                            fontweight=peso_rot,
+                            fontfamily=font_family,
+                            color="black",
+                            pad=6,
+                        )
+
+            fig.subplots_adjust(
+                left=marg,
+                right=1.0 - marg,
+                bottom=marg,
+                top=top_adj,
+                wspace=wsp,
+                hspace=hsp,
+            )
+            return fig
+        except Exception:
+            plt.close(fig)
+            raise
 
 
 # ==============================================================================
@@ -410,18 +413,21 @@ def _decodificar_galeria_cacheada(itens: Sequence[Mapping[str, Any]]) -> List[np
     return arrays
 
 
+_PREFIXOS_ITEM_PAINEL: Tuple[str, ...] = ("tit", "up", "dn", "rm")
+
+
 def _podar_chaves_titulos_painel(
     estado: Any,
     ids_ativos: set[str],
     store: Optional[MutableMapping[str, Any]] = None,
 ) -> int:
-    """Remove chaves `painel_tit_<id>` órfãs de itens removidos ou descartados da galeria."""
+    """Remove chaves por item (`tit`, `up`, `dn`, `rm`) órfãs da galeria."""
     alvo = st.session_state if store is None else store
-    pref_tit = f"{estado.key('tit')}_"
-    validas = {estado.key("tit", iid) for iid in ids_ativos}
+    prefixos = tuple(f"{estado.key(p)}_" for p in _PREFIXOS_ITEM_PAINEL)
+    validas = {estado.key(p, iid) for p in _PREFIXOS_ITEM_PAINEL for iid in ids_ativos}
     removidas = 0
     for k in list(alvo.keys()):
-        if isinstance(k, str) and k.startswith(pref_tit) and k not in validas:
+        if isinstance(k, str) and k.startswith(prefixos) and k not in validas:
             del alvo[k]
             removidas += 1
     return removidas
@@ -439,7 +445,9 @@ def _ao_mover_item(item_id: str, delta: int) -> None:
 
 def _ao_remover_item(item_id: str) -> None:
     remover_figura_painel(item_id)
-    st.session_state.pop(namespace_estado("painel").key("tit", item_id), None)
+    estado = namespace_estado("painel")
+    for pref in _PREFIXOS_ITEM_PAINEL:
+        st.session_state.pop(estado.key(pref, item_id), None)
 
 
 def _ao_limpar_galeria() -> None:

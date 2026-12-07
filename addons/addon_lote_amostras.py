@@ -23,7 +23,7 @@ import hashlib
 import json
 from dataclasses import asdict
 from datetime import date
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, MutableMapping, Optional, Sequence, Tuple
 
 import matplotlib.pyplot as plt
 import pandas as pd
@@ -82,15 +82,67 @@ def _msg(texto: str, nivel: str = "sucesso") -> None:
     st.session_state.setdefault("lote_msgs_run", []).append((texto, nivel))
 
 
+def _podar_revisoes_editor(store: Optional[MutableMapping[str, Any]] = None) -> int:
+    """Remove chaves `lote_editor_<rev>_*` de revisões anteriores do editor."""
+    alvo = st.session_state if store is None else store
+    rev_atual = int(alvo.get("lote_rev", 0))
+    pref_atual = f"lote_editor_{rev_atual}_"
+    removidas = 0
+    for k in list(alvo.keys()):
+        if isinstance(k, str) and k.startswith("lote_editor_") and not k.startswith(pref_atual):
+            del alvo[k]
+            removidas += 1
+    return removidas
+
+
 def _bump_editor() -> None:
     """Recria a grade (nova key) quando o plano mudou por ação programática."""
     st.session_state["lote_rev"] = int(st.session_state.get("lote_rev", 0)) + 1
+    _podar_revisoes_editor()
+
+
+def _ident_upload(arq: Any) -> str:
+    return f"{arq.name}|{getattr(arq, 'size', '')}|{getattr(arq, 'file_id', '')}"
+
+
+def _podar_estado_lote_apos_mudanca_arquivos(
+    linhas: Sequence[nucleo.LinhaPlano],
+    *,
+    chaves_antes: set,
+    idents_ativos: set,
+    store: Optional[MutableMapping[str, Any]] = None,
+) -> None:
+    """Invalida cache `.zip`, filtra itens órfãos de `lote_ultimo` e poda caches de hash/editor."""
+    alvo = st.session_state if store is None else store
+    alvo.pop("lote_zip", None)
+    alvo.pop("lote_zip_assin", None)
+
+    ultimo = alvo.get("lote_ultimo")
+    if isinstance(ultimo, dict) and isinstance(ultimo.get("itens"), list):
+        arqs_preservados = {l.arquivo for l in linhas if l.chave in chaves_antes}
+        itens_filtrados = [
+            it for it in ultimo["itens"]
+            if isinstance(it, dict)
+            and it.get("arquivos")
+            and all(arq in arqs_preservados for arq in it["arquivos"])
+        ]
+        if itens_filtrados:
+            ultimo["itens"] = itens_filtrados
+        else:
+            alvo.pop("lote_ultimo", None)
+
+    cache_hash = alvo.get("lote_cache_hash")
+    if isinstance(cache_hash, dict):
+        for k in [chave for chave in cache_hash if chave not in idents_ativos]:
+            del cache_hash[k]
+
+    _podar_revisoes_editor(store=alvo)
 
 
 def _impressao_digital(arq: Any) -> Tuple[str, int, str]:
     """(nome, tamanho, hash) do arquivo enviado; o hash é calculado uma vez por arquivo e guardado na sessão."""
     cache: Dict[str, Tuple[int, str]] = st.session_state.setdefault("lote_cache_hash", {})
-    ident = f"{arq.name}|{getattr(arq, 'size', '')}|{getattr(arq, 'file_id', '')}"
+    ident = _ident_upload(arq)
     if ident not in cache:
         dados = arq.getvalue()
         cache[ident] = (len(dados), nucleo.hash_conteudo(dados))
@@ -1103,6 +1155,11 @@ def _render_corpo(cfg_plot: dict) -> None:
     if {l.chave for l in linhas} != chaves_antes or novas:
         st.session_state["lote_sel"] = []  # a seleção é por posição: não vale para outro conjunto de arquivos
         _bump_editor()
+        _podar_estado_lote_apos_mudanca_arquivos(
+            linhas,
+            chaves_antes=chaves_antes,
+            idents_ativos={_ident_upload(a) for a in entrada.arquivos},
+        )
 
     opcoes_ant = {**OPCOES_PADRAO, **st.session_state.get("lote_opcoes", {})}
     if novas and opcoes_ant["auto_sugerir"]:

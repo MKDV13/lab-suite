@@ -19,7 +19,17 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
-import streamlit as st
+
+st: Any = None
+
+
+def _obter_streamlit() -> Any:
+    """Importa `streamlit` sob demanda, preservando hooks de teste atribuídos em `parsers.st`."""
+    if st is not None:
+        return st
+    import streamlit as _st  # noqa: PLC0415
+
+    return _st
 
 
 # ==============================================================================
@@ -67,7 +77,10 @@ def decodificar_bytes_seguro(conteudo_bytes: bytes, encoding_forcado: str = "aut
         return "", "utf-8"
 
     if encoding_forcado and encoding_forcado != "auto":
-        texto = conteudo_bytes.decode(encoding_forcado, errors="replace")
+        try:
+            texto = conteudo_bytes.decode(encoding_forcado, errors="replace")
+        except LookupError as exc:
+            raise ValueError(f"Codificação '{encoding_forcado}' desconhecida ou inválida.") from exc
         return texto.replace("\r\n", "\n").replace("\r", "\n"), encoding_forcado
 
     if conteudo_bytes.startswith(b"\xff\xfe") or conteudo_bytes.startswith(b"\xfe\xff"):
@@ -421,7 +434,7 @@ def ler_arquivo_cientifico(
     texto, enc_usado = decodificar_bytes_seguro(conteudo_bytes, opts.encoding)
     linhas = texto.splitlines()
 
-    if opts.skip_extra > 0 and opts.skip_extra < len(linhas):
+    if opts.skip_extra > 0:
         linhas_proc = linhas[opts.skip_extra:]
     else:
         linhas_proc = linhas
@@ -475,35 +488,46 @@ def ler_arquivo_cientifico(
                     nomes_header_normalizado = th_adj
                     break
 
-    if nomes_header_normalizado is not None:
-        bloco_dados_sem_hdr = "\n".join(fatia_linhas[1:])
-        df_raw = pd.read_csv(
-            io.StringIO(bloco_dados_sem_hdr),
-            sep=sep_det,
-            header=None,
-            dtype=str,
-            engine="python",
-            on_bad_lines="skip",
-            keep_default_na=False,
-        )
-        cols_atrib = []
-        for idx_c in range(df_raw.shape[1]):
-            if idx_c < len(nomes_header_normalizado) and nomes_header_normalizado[idx_c].strip():
-                cols_atrib.append(nomes_header_normalizado[idx_c].strip())
-            else:
-                cols_atrib.append(f"Col_{idx_c + 1}")
-        df_raw.columns = cols_atrib
-    else:
-        bloco_util = "\n".join(fatia_linhas)
-        df_raw = pd.read_csv(
-            io.StringIO(bloco_util),
-            sep=sep_det,
-            header=0 if tem_header else None,
-            index_col=False,
-            dtype=str,
-            engine="python",
-            on_bad_lines="skip",
-            keep_default_na=False,
+    try:
+        if nomes_header_normalizado is not None:
+            bloco_dados_sem_hdr = "\n".join(fatia_linhas[1:])
+            df_raw = pd.read_csv(
+                io.StringIO(bloco_dados_sem_hdr),
+                sep=sep_det,
+                header=None,
+                dtype=str,
+                engine="python",
+                on_bad_lines="skip",
+                keep_default_na=False,
+            )
+            cols_atrib = []
+            for idx_c in range(df_raw.shape[1]):
+                if idx_c < len(nomes_header_normalizado) and nomes_header_normalizado[idx_c].strip():
+                    cols_atrib.append(nomes_header_normalizado[idx_c].strip())
+                else:
+                    cols_atrib.append(f"Col_{idx_c + 1}")
+            df_raw.columns = cols_atrib
+        else:
+            bloco_util = "\n".join(fatia_linhas)
+            df_raw = pd.read_csv(
+                io.StringIO(bloco_util),
+                sep=sep_det,
+                header=0 if tem_header else None,
+                index_col=False,
+                dtype=str,
+                engine="python",
+                on_bad_lines="skip",
+                keep_default_na=False,
+            )
+    except (pd.errors.EmptyDataError, pd.errors.ParserError):
+        return ResultadoLeituraTabela(
+            df=pd.DataFrame(),
+            encoding_usado=enc_usado,
+            sep_usado=sep_det,
+            decimal_usado=dec_det,
+            linha_inicio_dados=start_idx + opts.skip_extra,
+            tem_cabecalho=False,
+            linhas_brutas_topo=linhas[:15],
         )
 
     novas_cols = []
@@ -657,11 +681,11 @@ def extrair_keithley_it(
 
     header_i_low = col_i.lower()
     med_abs = float(np.nanmedian(np.abs(out["Current_raw"].values)))
-    if "ua" in header_i_low or "µa" in header_i_low or "micro" in header_i_low:
+    if re.search(r"(?<![A-Za-z])(?:[u\u00b5\u03bc]a|micro(?:a|amp(?:ere|eres|s)?)?)(?![A-Za-z])", header_i_low):
         unid_sugerida = "µA"
-    elif "na" in header_i_low or "nano" in header_i_low:
+    elif re.search(r"(?<![A-Za-z])(?:na|nano(?:a|amp(?:ere|eres|s)?)?)(?![A-Za-z])", header_i_low):
         unid_sugerida = "nA"
-    elif "ma" in header_i_low or "mili" in header_i_low:
+    elif re.search(r"(?<![A-Za-z])(?:ma|mill?i(?:a|amp(?:ere|eres|s)?)?)(?![A-Za-z])", header_i_low):
         unid_sugerida = "mA"
     elif med_abs > 0.1:
         unid_sugerida = "µA (verificar se o arquivo já veio convertido)"
@@ -876,7 +900,7 @@ def extrair_cary_uvvis(
     opts = opcoes or OpcoesParser()
     texto, enc_usado = decodificar_bytes_seguro(conteudo_bytes, opts.encoding)
     linhas = texto.splitlines()
-    if opts.skip_extra > 0 and opts.skip_extra < len(linhas):
+    if opts.skip_extra > 0:
         linhas = linhas[opts.skip_extra:]
 
     nome_limpo_arq = re.sub(r"\.(csv|txt|dat|dsp|tsv)$", "", nome_arquivo, flags=re.IGNORECASE)
@@ -929,6 +953,22 @@ def extrair_cary_uvvis(
                     break
 
             if linhas_dados_cary:
+                if opts.decimal in (".", ","):
+                    dec_cary = opts.decimal
+                elif sep_cary == ",":
+                    dec_cary = "."
+                else:
+                    n_pts = 0
+                    n_virgs = 0
+                    for row_tok in linhas_dados_cary[:25]:
+                        for tok in row_tok:
+                            t = tok.strip()
+                            if "," in t and (_RE_NUM_COMMA.match(t) or _RE_THOUSAND_BR.match(t)):
+                                n_virgs += 1
+                            elif "." in t and (_RE_NUM_DOT.match(t) or _RE_THOUSAND_US.match(t)):
+                                n_pts += 1
+                    dec_cary = "," if n_virgs > n_pts else "."
+
                 max_cols = max(len(r) for r in linhas_dados_cary)
                 matriz_str = [r + [""] * (max_cols - len(r)) for r in linhas_dados_cary]
                 df_cary_raw = pd.DataFrame(matriz_str)
@@ -939,8 +979,8 @@ def extrair_cary_uvvis(
                     if c_ab >= df_cary_raw.shape[1]:
                         break
                     nome_amostra = toks_l0[c_wl].strip() if c_wl < len(toks_l0) and toks_l0[c_wl].strip() else f"{nome_limpo_arq}_S{p+1}"
-                    s_wl = converter_serie_float(df_cary_raw[c_wl], decimal=opts.decimal)
-                    s_ab = converter_serie_float(df_cary_raw[c_ab], decimal=opts.decimal)
+                    s_wl = converter_serie_float(df_cary_raw[c_wl], decimal=dec_cary)
+                    s_ab = converter_serie_float(df_cary_raw[c_ab], decimal=dec_cary)
                     df_par = pd.DataFrame({"wl": s_wl, "abs": s_ab}).dropna().sort_values("wl").reset_index(drop=True)
                     if len(df_par) >= 3:
                         espectros_cary.append({
@@ -954,7 +994,7 @@ def extrair_cary_uvvis(
                         df=df_cary_raw.head(30),
                         encoding_usado=enc_usado,
                         sep_usado=sep_cary,
-                        decimal_usado=opts.decimal,
+                        decimal_usado=dec_cary,
                         linha_inicio_dados=idx_l1 + 1,
                         tem_cabecalho=True,
                         linhas_brutas_topo=linhas[:15],
@@ -1005,9 +1045,10 @@ def extrair_cary_uvvis(
 # 6. MINI-PAINEL RETRÁTIL REUTILIZÁVEL DE INSPEÇÃO E OVERRIDE MANUAL
 # ==============================================================================
 def render_painel_override_parser(key_prefix: str) -> Tuple[OpcoesParser, Any]:
-    exp = st.expander("🛠️ Inspecionar Leitura Bruta / Override Manual de Separador e Decimal", expanded=False)
+    st_mod = _obter_streamlit()
+    exp = st_mod.expander("🛠️ Inspecionar Leitura Bruta / Override Manual de Separador e Decimal", expanded=False)
     with exp:
-        c1, c2, c3, c4 = st.columns(4)
+        c1, c2, c3, c4 = st_mod.columns(4)
         sep_map = {
             "Automático ( Multi-linha Regex )": "auto",
             "Vírgula ( , )": ",",
@@ -1033,7 +1074,7 @@ def render_painel_override_parser(key_prefix: str) -> Tuple[OpcoesParser, Any]:
         enc_lbl = c3.selectbox("Codificação de Texto", list(enc_map.keys()), index=0, key=f"p_enc_{key_prefix}")
         skip_ex = c4.number_input("Pular linhas extras (topo)", 0, 500, 0, step=1, key=f"p_skp_{key_prefix}")
 
-        slot_diag = st.container()
+        slot_diag = st_mod.container()
 
     opcoes = OpcoesParser(
         sep=sep_map[sep_lbl],
@@ -1047,11 +1088,12 @@ def render_painel_override_parser(key_prefix: str) -> Tuple[OpcoesParser, Any]:
 def exibir_diagnostico_leitura(slot_container: Any, meta: ResultadoLeituraTabela, nome_arquivo: str = "") -> None:
     if slot_container is None or meta is None:
         return
+    st_mod = _obter_streamlit()
     sep_legivel = {"\t": "TAB (\\t)", r"\s+": "Espaços (\\s+)", ",": "Vírgula (,)", ";": "Ponto-e-vírgula (;)"}.get(
         meta.sep_usado, meta.sep_usado
     )
     with slot_container:
-        st.caption(
+        st_mod.caption(
             f"**Diagnóstico `{nome_arquivo or '1º arquivo'}`:** "
             f"Encoding = `{meta.encoding_usado}` | "
             f"Separador = `{sep_legivel}` | "
@@ -1059,10 +1101,10 @@ def exibir_diagnostico_leitura(slot_container: Any, meta: ResultadoLeituraTabela
             f"Início da tabela = `linha {meta.linha_inicio_dados + 1}` | "
             f"Cabeçalho detectado = `{'Sim' if meta.tem_cabecalho else 'Não'}`"
         )
-        col_raw, col_df = st.columns([1.1, 1.3])
+        col_raw, col_df = st_mod.columns([1.1, 1.3])
         with col_raw:
-            st.markdown("**Primeiras linhas brutas do arquivo:**")
-            st.code("\n".join(meta.linhas_brutas_topo[:12]), language="text")
+            st_mod.markdown("**Primeiras linhas brutas do arquivo:**")
+            st_mod.code("\n".join(meta.linhas_brutas_topo[:12]), language="text")
         with col_df:
-            st.markdown("**Prévia da tabela bruta extraída:**")
-            st.dataframe(meta.df.head(6), use_container_width=True, hide_index=True)
+            st_mod.markdown("**Prévia da tabela bruta extraída:**")
+            st_mod.dataframe(meta.df.head(6), use_container_width=True, hide_index=True)

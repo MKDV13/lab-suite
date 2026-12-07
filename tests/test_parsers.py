@@ -481,9 +481,9 @@ class TestOpcoesParser:
         assert res.linha_inicio_dados == 2
         assert list(res.df.columns) == ["V", "I"] and len(res.df) == 4
 
-    def test_skip_extra_maior_que_o_arquivo_e_ignorado(self):
+    def test_skip_extra_maior_que_o_arquivo_retorna_vazio(self):
         res = ler_arquivo_cientifico(b"V,I\n0.1,1\n0.2,2\n0.3,3\n0.4,4\n", OpcoesParser(skip_extra=100))
-        assert list(res.df.columns) == ["V", "I"] and len(res.df) == 4
+        assert res.df.empty
 
     def test_encoding_forcado_correto(self):
         conteudo = ("Corrente (µA);V\n" + tabela([[1.5, 2.5, 3.5, 4.5], [0.1, 0.2, 0.3, 0.4]], None, ";", ",")).encode("cp1252")
