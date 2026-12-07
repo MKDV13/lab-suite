@@ -234,3 +234,116 @@ class TestVisibilidadeAddons:
         monkeypatch.setattr(UI.st, "radio", lambda label, options, **kw: options[1])
         sel_rad = UI.seletor_abas_lazy(["Nyquist", "Bode"], key="sub2", estado=estado)
         assert sel_rad == "Bode"
+
+
+class TestCallbacksSemRerunGlobalApp:
+    def test_ast_app_sem_st_rerun_e_funcoes_puras_livres_de_st(self):
+        import ast
+        import inspect
+
+        caminho_app = RAIZ_PROJETO / "app.py"
+        tree_app = ast.parse(caminho_app.read_text(encoding="utf-8"), filename=str(caminho_app))
+        reruns = [
+            node.lineno
+            for node in ast.walk(tree_app)
+            if isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "st"
+            and node.attr == "rerun"
+        ]
+        assert reruns == [], f"app.py não deve chamar st.rerun() globalmente (linhas: {reruns})"
+        assert app._FRAGMENT is not None or callable(app._criar_fragmento_aba)
+
+        for nome_fn in (
+            "_chave_visibilidade_addon",
+            "_sincronizar_visibilidade_addons",
+            "_filtrar_addons_visiveis",
+            "_rotulos_abas_unicos",
+            "_resolver_aba_ativa",
+            "validar_codigo_addon",
+            "filtrar_community_addons_ativos",
+            "combinar_addons_ativos",
+            "extrair_descritores_modulos_ativos",
+            "alternar_community_addon_prefs",
+            "_sincronizar_widgets_plot_prefs",
+            "_aplicar_preset_dimensao_no_estado",
+        ):
+            fn = getattr(app, nome_fn)
+            tree_fn = ast.parse(inspect.getsource(fn))
+            hits = [
+                n.attr
+                for n in ast.walk(tree_fn)
+                if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "st"
+            ]
+            assert hits == [], f"app.{nome_fn} referenciou st.*: {hits}"
+
+    def test_callbacks_sidebar_atualizam_estado_e_disco_sem_st_rerun(self, monkeypatch, tmp_path):
+        from types import SimpleNamespace
+        from core import ui_theme
+
+        monkeypatch.setattr(
+            app.st,
+            "rerun",
+            lambda *a, **kw: (_ for _ in ()).throw(AssertionError("st.rerun não deve ser chamado")),
+        )
+
+        arq_prefs = tmp_path / ".lab_suite_prefs.json"
+        ui_theme.salvar_preferencias({"theme": "lab_dark", "enabled_community_addons": []}, arq_prefs)
+
+        estado: Dict[str, Any] = {"glb_ui_theme": "brasil"}
+        app._ao_trocar_tema(estado=estado, caminho_prefs=arq_prefs)
+        assert ui_theme.carregar_preferencias(arq_prefs)["theme"] == "brasil"
+
+        chave_tog = app._chave_toggle_comunidade("addon_egt_transferencia.py")
+        estado[chave_tog] = True
+        estado[app._chave_visibilidade_addon("addon_egt_transferencia")] = False
+        app._ao_alternar_community_addon(
+            "addon_egt_transferencia.py",
+            "addon_egt_transferencia",
+            chave_tog,
+            estado=estado,
+            caminho_prefs=arq_prefs,
+        )
+        assert ui_theme.carregar_preferencias(arq_prefs)["enabled_community_addons"] == [
+            "addon_egt_transferencia.py"
+        ]
+        assert estado[app._chave_visibilidade_addon("addon_egt_transferencia")] is True
+
+        estado[chave_tog] = False
+        app._ao_alternar_community_addon(
+            "addon_egt_transferencia.py",
+            "addon_egt_transferencia",
+            chave_tog,
+            estado=estado,
+            caminho_prefs=arq_prefs,
+        )
+        assert ui_theme.carregar_preferencias(arq_prefs)["enabled_community_addons"] == []
+
+        limpos: List[str] = []
+        monkeypatch.setattr(app._carregar_addons_cacheado, "clear", lambda: limpos.append("addons"))
+        monkeypatch.setattr(app._carregar_suite_cacheada, "clear", lambda: limpos.append("suite"))
+        app._ao_recarregar_addons()
+        assert limpos == ["addons", "suite"]
+
+        limpos.clear()
+        pasta_addons = tmp_path / "addons_custom"
+        arq_ok = SimpleNamespace(
+            name="meu_modulo.py",
+            getvalue=lambda: b"TITLE = 'Custom'\nICON = 'T'\nORDER = 75\ndef render(cfg_plot):\n    return None\n",
+        )
+        arq_bad = SimpleNamespace(
+            name="invalido.py",
+            getvalue=lambda: b"def outro():\n    pass\n",
+        )
+        estado["glb_addon_uploader"] = [arq_ok, arq_bad]
+        estado["glb_addon_overwrite"] = True
+        instalados, falhas = app._ao_instalar_addons(
+            estado=estado, pasta_addons=pasta_addons, limpar_cache=True
+        )
+        assert instalados == ["meu_modulo.py"]
+        assert len(falhas) == 1
+        assert (pasta_addons / "meu_modulo.py").is_file()
+        assert estado[app._chave_visibilidade_addon("meu_modulo")] is True
+        assert "meu_modulo.py" in estado["msg_addon_sucesso"]
+        assert "invalido.py" in estado["msg_addon_erro"]
+        assert limpos == ["addons", "suite"]

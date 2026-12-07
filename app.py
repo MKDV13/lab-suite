@@ -648,6 +648,105 @@ def _ao_restaurar_padrao_grafico() -> None:
     )
 
 
+def _ao_trocar_tema(
+    *,
+    estado: Optional[MutableMapping[str, Any]] = None,
+    caminho_prefs: Optional[Path] = None,
+) -> None:
+    """Persiste o tema selecionado na sidebar antes do ciclo de renderização de `main()`."""
+    alvo = st.session_state if estado is None else estado
+    tema_novo = ui_theme.normalizar_tema(alvo.get("glb_ui_theme"))
+    prefs_at = (
+        ui_theme.carregar_preferencias()
+        if caminho_prefs is None
+        else ui_theme.carregar_preferencias(caminho_prefs)
+    )
+    if tema_novo != ui_theme.normalizar_tema(prefs_at.get("theme")):
+        prefs_at["theme"] = tema_novo
+        if caminho_prefs is None:
+            ui_theme.salvar_preferencias(prefs_at)
+        else:
+            ui_theme.salvar_preferencias(prefs_at, caminho_prefs)
+
+
+def _ao_recarregar_addons() -> None:
+    """Limpa caches de importação dos add-ons antes da reexecução natural do Streamlit."""
+    _carregar_addons_cacheado.clear()
+    _carregar_suite_cacheada.clear()
+
+
+def _ao_instalar_addons(
+    *,
+    estado: Optional[MutableMapping[str, Any]] = None,
+    pasta_addons: Optional[Path] = None,
+    limpar_cache: bool = True,
+) -> Tuple[List[str], List[str]]:
+    """Valida e grava add-ons enviados via sidebar antes do ciclo de renderização."""
+    alvo = st.session_state if estado is None else estado
+    destino_dir = ADDONS_DIR if pasta_addons is None else Path(pasta_addons)
+    destino_dir.mkdir(parents=True, exist_ok=True)
+    novos_arquivos = alvo.get("glb_addon_uploader") or []
+    sobrescrever = bool(alvo.get("glb_addon_overwrite", True))
+
+    instalados: List[str] = []
+    falhas: List[str] = []
+    for arq in novos_arquivos:
+        stem_limpo = re.sub(r"[^\w\-]", "_", Path(arq.name).stem).lstrip("_")
+        if not stem_limpo:
+            stem_limpo = "addon_custom"
+        nome_final = f"{stem_limpo}.py"
+        destino = destino_dir / nome_final
+
+        if destino.exists() and not sobrescrever:
+            falhas.append(f"`{nome_final}` já existe (marque a opção de sobrescrever).")
+            continue
+
+        valido, resultado = validar_codigo_addon(arq.getvalue(), nome_final)
+        if not valido:
+            falhas.append(resultado)
+            continue
+
+        destino.write_text(resultado, encoding="utf-8")
+        alvo[_chave_visibilidade_addon(stem_limpo)] = True
+        instalados.append(nome_final)
+
+    if instalados:
+        alvo["msg_addon_sucesso"] = (
+            f"Add-on(s) instalado(s) com sucesso: {', '.join(instalados)}"
+        )
+        if limpar_cache:
+            _ao_recarregar_addons()
+    if falhas:
+        alvo["msg_addon_erro"] = "\n\n".join(falhas)
+    return instalados, falhas
+
+
+def _ao_alternar_community_addon(
+    filename: str,
+    stem: str,
+    chave_toggle: str,
+    *,
+    estado: Optional[MutableMapping[str, Any]] = None,
+    caminho_prefs: Optional[Path] = None,
+) -> None:
+    """Persiste ativação/desativação de add-on comunitário antes de `main()` recarregar abas."""
+    alvo = st.session_state if estado is None else estado
+    ativo = bool(alvo.get(chave_toggle, False))
+    prefs_at = (
+        ui_theme.carregar_preferencias()
+        if caminho_prefs is None
+        else ui_theme.carregar_preferencias(caminho_prefs)
+    )
+    novas_prefs = alternar_community_addon_prefs(prefs_at, filename, ativo)
+    if novas_prefs != prefs_at:
+        if caminho_prefs is None:
+            ui_theme.salvar_preferencias(novas_prefs)
+        else:
+            ui_theme.salvar_preferencias(novas_prefs, caminho_prefs)
+    if ativo:
+        alvo[_chave_visibilidade_addon(stem)] = True
+
+
 def render_sidebar_global(
     addons_ativos: List[Dict[str, Any]],
     erros_addons: List[Dict[str, str]],
@@ -662,17 +761,15 @@ def render_sidebar_global(
 
     ui_theme.render_cabecalho_sidebar(APP_ICON_PATH)
 
-    tema_sel = st.sidebar.selectbox(
+    if st.session_state.get("glb_ui_theme") not in ui_theme.TEMAS_VALIDOS:
+        st.session_state["glb_ui_theme"] = tema_atual
+    st.sidebar.selectbox(
         "🎨 Tema da Interface",
         options=list(ui_theme.TEMAS_VALIDOS),
         format_func=lambda k: ui_theme.ROTULOS_TEMAS.get(k, k),
-        index=list(ui_theme.TEMAS_VALIDOS).index(tema_atual),
         key="glb_ui_theme",
+        on_change=_ao_trocar_tema,
     )
-    if tema_sel != tema_atual:
-        prefs_atuais["theme"] = tema_sel
-        ui_theme.salvar_preferencias(prefs_atuais)
-        st.rerun()
 
     st.sidebar.markdown("---")
     st.sidebar.title("⚙️ Padrão Gráfico (Origin)")
@@ -847,37 +944,12 @@ def render_sidebar_global(
         )
 
         if novos_arquivos:
-            if st.button("📥 Validar e Instalar Add-on(s)", use_container_width=True, key="btn_instalar_addon"):
-                instalados = []
-                falhas = []
-                for arq in novos_arquivos:
-                    stem_limpo = re.sub(r"[^\w\-]", "_", Path(arq.name).stem).lstrip("_")
-                    if not stem_limpo:
-                        stem_limpo = "addon_custom"
-                    nome_final = f"{stem_limpo}.py"
-                    destino = ADDONS_DIR / nome_final
-
-                    if destino.exists() and not sobrescrever:
-                        falhas.append(f"`{nome_final}` já existe (marque a opção de sobrescrever).")
-                        continue
-
-                    valido, resultado = validar_codigo_addon(arq.getvalue(), nome_final)
-                    if not valido:
-                        falhas.append(resultado)
-                        continue
-
-                    destino.write_text(resultado, encoding="utf-8")
-                    st.session_state[_chave_visibilidade_addon(stem_limpo)] = True
-                    instalados.append(nome_final)
-
-                if instalados:
-                    st.session_state["msg_addon_sucesso"] = (
-                        f"Add-on(s) instalado(s) com sucesso: {', '.join(instalados)}"
-                    )
-                if falhas:
-                    st.session_state["msg_addon_erro"] = "\n\n".join(falhas)
-                if instalados:
-                    st.rerun()
+            st.button(
+                "📥 Validar e Instalar Add-on(s)",
+                use_container_width=True,
+                key="btn_instalar_addon",
+                on_click=_ao_instalar_addons,
+            )
 
         if "msg_addon_sucesso" in st.session_state:
             st.success(st.session_state.pop("msg_addon_sucesso"))
@@ -888,10 +960,12 @@ def render_sidebar_global(
             "Recarga automática: os módulos só são reimportados quando algum arquivo de "
             "`addons/` ou `core/` é editado. Use o botão abaixo para forçar a recarga."
         )
-        if st.button("🔄 Recarregar Pasta addons/", use_container_width=True, key="btn_reload_addons"):
-            _carregar_addons_cacheado.clear()
-            _carregar_suite_cacheada.clear()
-            st.rerun()
+        st.button(
+            "🔄 Recarregar Pasta addons/",
+            use_container_width=True,
+            key="btn_reload_addons",
+            on_click=_ao_recarregar_addons,
+        )
 
         if erros_addons:
             st.warning(f"{len(erros_addons)} módulo(s) com falha de importação:")
@@ -919,18 +993,16 @@ def render_sidebar_global(
 
                 habilitado_pref = ca["filename"] in habilitados_comm or ca["stem"] in habilitados_comm
                 ordem_fmt = int(ca["order"]) if float(ca["order"]).is_integer() else ca["order"]
-                novo_estado = st.toggle(
+                chave_tog = _chave_toggle_comunidade(ca["filename"])
+                if chave_tog not in st.session_state:
+                    st.session_state[chave_tog] = bool(habilitado_pref)
+                st.toggle(
                     f"{ca['icon']} {ca['title']}",
-                    value=habilitado_pref,
-                    key=_chave_toggle_comunidade(ca["filename"]),
+                    key=chave_tog,
+                    on_change=_ao_alternar_community_addon,
+                    args=(ca["filename"], ca["stem"], chave_tog),
                     help=f"community_addons/{ca['filename']} | ORDER = {ordem_fmt}",
                 )
-                if bool(novo_estado) != bool(habilitado_pref):
-                    novas_prefs = alternar_community_addon_prefs(prefs_atuais, ca["filename"], bool(novo_estado))
-                    ui_theme.salvar_preferencias(novas_prefs)
-                    if novo_estado:
-                        st.session_state[_chave_visibilidade_addon(ca["stem"])] = True
-                    st.rerun()
 
         if erros_comm_lista:
             st.warning(f"{len(erros_comm_lista)} módulo(s) comunitário(s) com erro:")

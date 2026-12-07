@@ -490,3 +490,144 @@ class TestExportacaoXlsxConsolidado:
             assert ws.cell(row=2, column=col_nan).value is None
         finally:
             R.limpar(tudo=True)
+
+
+class TestCallbacksSemRerunRelatorio:
+    def test_ast_relatorio_sem_st_rerun_e_camada1_mais_batch_specs_livres_de_st(self):
+        import ast
+        import importlib
+        import inspect
+
+        caminho_rel = Path(rel.__file__)
+        tree_rel = ast.parse(caminho_rel.read_text(encoding="utf-8"), filename=str(caminho_rel))
+        reruns_ou_sidebar = [
+            (node.attr, node.lineno)
+            for node in ast.walk(tree_rel)
+            if isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "st"
+            and node.attr in ("rerun", "sidebar")
+        ]
+        assert reruns_ou_sidebar == [], (
+            f"addon_relatorio_consolidado.py não deve usar st.rerun/st.sidebar: {reruns_ou_sidebar}"
+        )
+
+        for nome_fn in (
+            "_validar_codigo_extensao",
+            "_carregar_extensoes",
+            "colunas_numericas_correlacao",
+            "parear_metricas_correlacao",
+            "calcular_correlacao_xy",
+            "montar_tabela_pares_correlacao",
+            "plotar_correlacao_xy",
+            "openpyxl_disponivel",
+            "montar_tabela_auditoria",
+            "gerar_relatorio_xlsx",
+            "_chave_corr_opcoes",
+            "_formatar_kpi_valor",
+            "_formatar_df_exibicao",
+        ):
+            fn = getattr(rel, nome_fn)
+            tree_fn = ast.parse(inspect.getsource(fn))
+            hits = [
+                n.attr
+                for n in ast.walk(tree_fn)
+                if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "st"
+            ]
+            assert hits == [], f"addon_relatorio_consolidado.{nome_fn} referenciou st.*: {hits}"
+
+        # Garantia adicional: get_batch_spec() e callbacks dos add-ons analíticos oficiais livres de st.*
+        import app as app_mod
+
+        for info in app_mod._importar_addons(RAIZ_PROJETO / "addons")[0]:
+            mod = info["module"]
+            if not hasattr(mod, "get_batch_spec"):
+                continue
+            spec = mod.get_batch_spec()
+            fns = [
+                mod.get_batch_spec,
+                spec.parsear,
+                spec.calcular,
+                spec.gerar_saida,
+                spec.gerar_figura_grupo,
+                spec.preparar_subs_exibicao,
+                spec.exportar_zip_extra,
+            ]
+            for fn in [f for f in fns if callable(f)]:
+                tree_fn = ast.parse(inspect.getsource(fn))
+                hits = [
+                    n.attr
+                    for n in ast.walk(tree_fn)
+                    if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "st"
+                ]
+                assert hits == [], f"{info['filename']}.{fn.__name__} referenciou st.*: {hits}"
+
+    def test_callbacks_relatorio_sincroniza_importa_renomeia_e_limpa_sem_rerun(self, monkeypatch):
+        monkeypatch.setattr(
+            rel.st,
+            "rerun",
+            lambda *a, **kw: (_ for _ in ()).throw(AssertionError("st.rerun não deve ser chamado")),
+        )
+        R.limpar(tudo=True)
+        try:
+            R.registrar("S1", R.TEC_IV, {"sigma": 1.0}, origem="addon_iv_dc")
+            estado: dict = {"rel_versao_vista": 0, "rel_filt_amostras": ["S1", "Fantasma"]}
+
+            rel._ao_sincronizar_relatorio(estado=estado)
+            assert estado["rel_versao_vista"] == R.versao()
+            assert estado["rel_filt_amostras"] == ["S1"]
+
+            # Renomear atualiza registro, versão vista e filtros
+            estado["rel_ren_orig"] = "S1"
+            estado["rel_ren_novo"] = "S1_Renomeada"
+            rel._ao_renomear_amostra_relatorio(estado=estado)
+            assert R.obter("S1_Renomeada", R.TEC_IV) is not None
+            assert R.obter("S1", R.TEC_IV) is None
+            assert estado["rel_versao_vista"] == R.versao()
+            assert estado["rel_ren_orig"] == "S1_Renomeada"
+            assert estado["rel_filt_amostras"] == ["S1_Renomeada"]
+
+            # Erro de renomeação capturado em _rel_msg_ren_err sem rerun
+            estado["rel_ren_novo"] = "   "
+            rel._ao_renomear_amostra_relatorio(estado=estado)
+            assert "_rel_msg_ren_err" in estado
+
+            # Importação JSON (erro e sucesso)
+            estado["rel_up_json"] = types.SimpleNamespace(getvalue=lambda: b"{json_invalido")
+            estado["rel_modo_imp"] = "Mesclar com registros atuais"
+            rel._ao_importar_json_relatorio(estado=estado)
+            assert "_rel_msg_imp_err" in estado and "_rel_msg_imp_ok" not in estado
+
+            payload = json.dumps(
+                {
+                    "schema": R.SCHEMA,
+                    "registros": [
+                        {"amostra": "S2", "tecnica": R.TEC_UVVIS, "metricas": {"Eg": 1.9}}
+                    ],
+                }
+            ).encode("utf-8")
+            estado["rel_up_json"] = types.SimpleNamespace(getvalue=lambda: payload)
+            estado["rel_modo_imp"] = "Substituir sessão inteira"
+            rel._ao_importar_json_relatorio(estado=estado)
+            assert "_rel_msg_imp_ok" in estado and "_rel_msg_imp_err" not in estado
+            assert estado["rel_versao_vista"] == R.versao()
+            assert R.amostras() == ["S2"]
+            # Filtro obsoleto de S1_Renomeada deve ter sido podado
+            assert estado["rel_filt_amostras"] == []
+
+            # Limpar tudo reseta registro e limpa chaves órfãs
+            rel._ao_limpar_registros_relatorio(estado=estado)
+            assert R.total() == 0
+            assert estado["rel_versao_vista"] == R.versao()
+            for k_rm in (
+                "rel_filt_amostras",
+                "rel_filt_tecnicas",
+                "rel_ren_orig",
+                "rel_ren_novo",
+                "_rel_msg_imp_ok",
+                "_rel_msg_imp_err",
+                "_rel_msg_ren_err",
+            ):
+                assert k_rm not in estado
+        finally:
+            R.limpar(tudo=True)

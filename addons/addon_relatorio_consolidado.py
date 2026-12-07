@@ -21,7 +21,7 @@ import re
 import traceback
 import zlib
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, MutableMapping, Optional, Sequence, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -782,6 +782,100 @@ def _formatar_df_exibicao(df: pd.DataFrame, usar_virgula: bool) -> pd.DataFrame:
 # ==============================================================================
 # INTERFACE PRINCIPAL DO RELATÓRIO CONSOLIDADO
 # ==============================================================================
+def _sanitizar_filtros_relatorio(alvo: MutableMapping[str, Any]) -> None:
+    """Remove seleções obsoletas de filtros e de renomeação após mutações no registro."""
+    amostras_validas = set(res.amostras())
+    tecnicas_validas = set(res.tecnicas())
+
+    filt_am = alvo.get("rel_filt_amostras")
+    if isinstance(filt_am, list):
+        alvo["rel_filt_amostras"] = [a for a in filt_am if a in amostras_validas]
+
+    filt_tec = alvo.get("rel_filt_tecnicas")
+    if isinstance(filt_tec, list):
+        alvo["rel_filt_tecnicas"] = [t for t in filt_tec if t in tecnicas_validas]
+
+    ren_orig = alvo.get("rel_ren_orig")
+    if ren_orig is not None and ren_orig not in amostras_validas:
+        alvo.pop("rel_ren_orig", None)
+        alvo.pop("rel_ren_novo", None)
+
+
+def _ao_sincronizar_relatorio(*, estado: Optional[MutableMapping[str, Any]] = None) -> None:
+    """Atualiza a versão vista do registro central dentro do ciclo do fragmento."""
+    alvo = st.session_state if estado is None else estado
+    alvo["rel_versao_vista"] = res.versao()
+    _sanitizar_filtros_relatorio(alvo)
+
+
+def _ao_importar_json_relatorio(*, estado: Optional[MutableMapping[str, Any]] = None) -> None:
+    """Importa JSON de sessão via callback antes da renderização do fragmento."""
+    alvo = st.session_state if estado is None else estado
+    arq_json = alvo.get("rel_up_json")
+    if arq_json is None:
+        return
+    modo_imp = str(alvo.get("rel_modo_imp", ""))
+    try:
+        cont = res.importar_json(
+            arq_json.getvalue(),
+            substituir_tudo=modo_imp.startswith("Substituir"),
+        )
+        alvo["rel_versao_vista"] = res.versao()
+        _sanitizar_filtros_relatorio(alvo)
+        alvo.pop("_rel_msg_imp_err", None)
+        alvo["_rel_msg_imp_ok"] = (
+            f"Importação concluída: {cont['novo']} novo(s), "
+            f"{cont['atualizado']} atualizado(s), {cont['inalterado']} inalterado(s)."
+        )
+    except ValueError as exc:
+        alvo.pop("_rel_msg_imp_ok", None)
+        alvo["_rel_msg_imp_err"] = f"Falha ao importar JSON: {exc}"
+
+
+def _ao_renomear_amostra_relatorio(*, estado: Optional[MutableMapping[str, Any]] = None) -> None:
+    """Renomeia amostra canônica e atualiza versão/filtros antes da renderização."""
+    alvo = st.session_state if estado is None else estado
+    am_orig = str(alvo.get("rel_ren_orig") or "").strip()
+    am_novo = str(alvo.get("rel_ren_novo") or "").strip()
+    if not am_orig:
+        return
+    try:
+        n_ren = res.renomear_amostra(am_orig, am_novo)
+        alvo.pop("_rel_msg_ren_err", None)
+        if n_ren > 0:
+            alvo["rel_versao_vista"] = res.versao()
+            alvo["rel_ren_orig"] = am_novo
+            alvo["rel_ren_novo"] = am_novo
+            filt_am = alvo.get("rel_filt_amostras")
+            if isinstance(filt_am, list):
+                nova_lista: List[str] = []
+                for item in filt_am:
+                    nome_item = am_novo if item == am_orig else item
+                    if nome_item not in nova_lista:
+                        nova_lista.append(nome_item)
+                alvo["rel_filt_amostras"] = nova_lista
+            _sanitizar_filtros_relatorio(alvo)
+    except ValueError as exc:
+        alvo["_rel_msg_ren_err"] = str(exc)
+
+
+def _ao_limpar_registros_relatorio(*, estado: Optional[MutableMapping[str, Any]] = None) -> None:
+    """Limpa todo o registro central e remove chaves órfãs do relatório antes da renderização."""
+    alvo = st.session_state if estado is None else estado
+    res.limpar(tudo=True)
+    alvo["rel_versao_vista"] = res.versao()
+    for chave_limpar in (
+        "rel_filt_amostras",
+        "rel_filt_tecnicas",
+        "rel_ren_orig",
+        "rel_ren_novo",
+        "_rel_msg_imp_ok",
+        "_rel_msg_imp_err",
+        "_rel_msg_ren_err",
+    ):
+        alvo.pop(chave_limpar, None)
+
+
 def render(cfg_plot: dict) -> None:
     usar_virgula = bool(cfg_plot.get("usar_virgula", True))
     cabecalho_secao("Relatório Consolidado por Amostra & Extensões de Pesquisa")
@@ -796,9 +890,12 @@ def render(cfg_plot: dict) -> None:
     c_top3.metric("Registros Totais", res.total())
     with c_top4:
         st.write("")
-        if st.button("🔄 Sincronizar Dados das Abas", use_container_width=True, key="rel_btn_sync"):
-            st.session_state["rel_versao_vista"] = res.versao()
-            st.rerun()
+        st.button(
+            "🔄 Sincronizar Dados das Abas",
+            use_container_width=True,
+            key="rel_btn_sync",
+            on_click=_ao_sincronizar_relatorio,
+        )
 
     if res.mudou_desde(ver_vista):
         st.info(
@@ -840,40 +937,43 @@ def render(cfg_plot: dict) -> None:
                 horizontal=True,
                 key="rel_modo_imp",
             )
-            if arq_json is not None and st.button("📤 Importar JSON", use_container_width=True, key="rel_btn_imp"):
-                try:
-                    cont = res.importar_json(
-                        arq_json.getvalue(),
-                        substituir_tudo=modo_imp.startswith("Substituir"),
-                    )
-                    st.session_state["rel_versao_vista"] = res.versao()
-                    st.success(
-                        f"Importação concluída: {cont['novo']} novo(s), "
-                        f"{cont['atualizado']} atualizado(s), {cont['inalterado']} inalterado(s)."
-                    )
-                    st.rerun()
-                except ValueError as exc:
-                    st.error(f"Falha ao importar JSON: {exc}")
+            if arq_json is not None:
+                st.button(
+                    "📤 Importar JSON",
+                    use_container_width=True,
+                    key="rel_btn_imp",
+                    on_click=_ao_importar_json_relatorio,
+                )
+            if "_rel_msg_imp_ok" in st.session_state:
+                st.success(st.session_state.pop("_rel_msg_imp_ok"))
+            if "_rel_msg_imp_err" in st.session_state:
+                st.error(st.session_state.pop("_rel_msg_imp_err"))
 
         with cj3:
             if res.amostras():
+                _sanitizar_filtros_relatorio(st.session_state)
                 st.markdown("**Renomear Amostra:**")
                 am_orig = st.selectbox("Amostra atual", res.amostras(), key="rel_ren_orig")
-                am_novo = st.text_input("Novo nome (unifica técnicas)", value=am_orig, key="rel_ren_novo")
-                if st.button("✏️ Renomear", use_container_width=True, key="rel_btn_ren"):
-                    try:
-                        n_ren = res.renomear_amostra(am_orig, am_novo)
-                        if n_ren > 0:
-                            st.session_state["rel_versao_vista"] = res.versao()
-                            st.rerun()
-                    except ValueError as exc:
-                        st.error(str(exc))
+                if "rel_ren_novo" not in st.session_state:
+                    st.session_state["rel_ren_novo"] = am_orig
+                st.text_input("Novo nome (unifica técnicas)", key="rel_ren_novo")
+                st.button(
+                    "✏️ Renomear",
+                    use_container_width=True,
+                    key="rel_btn_ren",
+                    on_click=_ao_renomear_amostra_relatorio,
+                )
+                if "_rel_msg_ren_err" in st.session_state:
+                    st.error(st.session_state.pop("_rel_msg_ren_err"))
 
             st.markdown("---")
-            if st.button("🗑️ Limpar Todos os Registros", use_container_width=True, disabled=(res.total() == 0), key="rel_btn_clear"):
-                res.limpar(tudo=True)
-                st.session_state["rel_versao_vista"] = res.versao()
-                st.rerun()
+            st.button(
+                "🗑️ Limpar Todos os Registros",
+                use_container_width=True,
+                disabled=(res.total() == 0),
+                key="rel_btn_clear",
+                on_click=_ao_limpar_registros_relatorio,
+            )
 
     if res.total() == 0:
         msg_sem_dados(
@@ -884,6 +984,7 @@ def render(cfg_plot: dict) -> None:
 
     # 3. Filtros Globais do Relatório
     st.markdown("### 🔎 Filtros do Relatório")
+    _sanitizar_filtros_relatorio(st.session_state)
     f1, f2, f3 = st.columns([1.4, 1.4, 0.8])
     todas_amostras = res.amostras()
     todas_tecnicas = res.tecnicas()
@@ -1168,8 +1269,6 @@ def render(cfg_plot: dict) -> None:
                     st.success(f"Extensão(ões) instalada(s): {', '.join(ok_list)}")
                 if err_list:
                     st.error("\n\n".join(err_list))
-                if ok_list:
-                    st.rerun()
 
     extensoes_ativas, erros_ext = _carregar_extensoes(EXTENSIONS_DIR)
 
