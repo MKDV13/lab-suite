@@ -205,7 +205,10 @@ def analisar_beer_lambert(
     residuos = a_ord - a_fit
     ss_res = float(np.sum(residuos ** 2))
     ss_tot = float(np.sum((a_ord - np.mean(a_ord)) ** 2))
-    r2 = 1.0 - (ss_res / ss_tot) if ss_tot > 0.0 else 1.0
+    if ss_tot > 1e-30:
+        r2 = 1.0 - (ss_res / ss_tot)
+    else:
+        r2 = 1.0 if ss_res <= 1e-30 else 0.0
     rmse = float(np.sqrt(np.mean(residuos ** 2)))
 
     return {

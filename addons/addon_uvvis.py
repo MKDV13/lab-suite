@@ -337,6 +337,27 @@ def _extrair_espectros_tabela_nomeada(
     return espectros if espectros else None
 
 
+_RE_DEC_VIRGULA_UV = re.compile(r"^[+-]?(?:\d*,\d+(?:[eE][+-]?\d+)?|\d{1,3}(?:\.\d{3})+,\d+)$")
+_RE_DEC_PONTO_UV = re.compile(r"^[+-]?(?:\d*\.\d+(?:[eE][+-]?\d+)?|\d{1,3}(?:,\d{3})+\.\d+)$")
+
+
+def _inferir_decimal_tabela_uvvis(df_tab: pd.DataFrame) -> str:
+    """Infere o separador decimal dominante ('.' ou ',') a partir das primeiras linhas."""
+    n_virgs = 0
+    n_pts = 0
+    amostra = df_tab.head(30)
+    for j in range(amostra.shape[1]):
+        for val in amostra.iloc[:, j]:
+            tok = str(val).strip()
+            if not tok:
+                continue
+            if _RE_DEC_VIRGULA_UV.match(tok):
+                n_virgs += 1
+            elif _RE_DEC_PONTO_UV.match(tok):
+                n_pts += 1
+    return "," if n_virgs > n_pts else "."
+
+
 def _tentar_tabela_uvvis_cabecalho_explicito(
     conteudo_bytes: bytes,
     *,
@@ -346,8 +367,10 @@ def _tentar_tabela_uvvis_cabecalho_explicito(
     opts = opcoes or OpcoesParser()
     texto, enc_usado = decodificar_bytes_seguro(conteudo_bytes, opts.encoding)
     linhas = texto.splitlines()
-    if 0 < opts.skip_extra < len(linhas):
+    if opts.skip_extra > 0:
         linhas_proc = linhas[opts.skip_extra:]
+        if not linhas_proc:
+            return None
     else:
         linhas_proc = linhas
 
@@ -388,11 +411,12 @@ def _tentar_tabela_uvvis_cabecalho_explicito(
                 nome_arquivo=nome_arquivo,
             )
             if esp_cand:
+                dec_efetivo = dec_cand if dec_cand != "auto" else _inferir_decimal_tabela_uvvis(df_cand)
                 meta_cand = ResultadoLeituraTabela(
                     df=df_cand,
                     encoding_usado=enc_usado,
                     sep_usado=sep_cand,
-                    decimal_usado=dec_cand if dec_cand != "auto" else ",",
+                    decimal_usado=dec_efetivo,
                     linha_inicio_dados=idx_h + 1 + opts.skip_extra,
                     tem_cabecalho=True,
                     linhas_brutas_topo=linhas[:15],
@@ -580,6 +604,19 @@ def extrair_metricas_vibronicas_uvvis(
     }
 
 
+def _espessura_nm_valida_uv(espessura_nm: Any) -> Optional[float]:
+    """Retorna espessura em nm finita e > 0, ou None se ausente/inválida."""
+    if espessura_nm is None or isinstance(espessura_nm, bool):
+        return None
+    try:
+        d_val = float(espessura_nm)
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(d_val) or d_val <= 0.0:
+        return None
+    return d_val
+
+
 def converter_para_tauc_uvvis(
     wl_arr: np.ndarray,
     abs_arr: np.ndarray,
@@ -588,6 +625,15 @@ def converter_para_tauc_uvvis(
     espessura_nm: Optional[float] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Converte (λ, Absorbância) em eixos de Tauc ((α·hν)^γ ou (A·hν)^γ) ordenados por hν crescente."""
+    if isinstance(gamma_exp, bool):
+        raise ValueError("O expoente de Tauc (gamma_exp) deve ser finito e positivo.")
+    try:
+        g_val = float(gamma_exp)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("O expoente de Tauc (gamma_exp) deve ser finito e positivo.") from exc
+    if not np.isfinite(g_val) or g_val <= 0.0:
+        raise ValueError("O expoente de Tauc (gamma_exp) deve ser finito e positivo.")
+
     wl = np.asarray(wl_arr, dtype=float)
     ab = np.asarray(abs_arr, dtype=float)
     mask = np.isfinite(wl) & np.isfinite(ab) & (wl > 0.0)
@@ -600,15 +646,18 @@ def converter_para_tauc_uvvis(
     ord_e = np.argsort(e_ev, kind="mergesort")
     e_ord = e_ev[ord_e]
     a_pos = np.maximum(0.0, ab[ord_e])
+    d_nm = _espessura_nm_valida_uv(espessura_nm)
 
-    if espessura_nm is not None and float(espessura_nm) > 0.0:
-        d_cm = float(espessura_nm) * 1e-7
-        alpha = (2.302585093 * a_pos) / d_cm
-        base = alpha if np.isclose(gamma_exp, 1.0) else (alpha * e_ord)
-    else:
-        base = a_pos if np.isclose(gamma_exp, 1.0) else (a_pos * e_ord)
+    with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+        if d_nm is not None:
+            d_cm = d_nm * 1e-7
+            alpha = (2.302585093 * a_pos) / d_cm
+            base = alpha if np.isclose(g_val, 1.0) else (alpha * e_ord)
+        else:
+            base = a_pos if np.isclose(g_val, 1.0) else (a_pos * e_ord)
 
-    y_tauc = np.power(base, float(gamma_exp))
+        y_tauc = np.power(base, g_val)
+
     mask_y = np.isfinite(e_ord) & np.isfinite(y_tauc)
     return e_ord[mask_y], y_tauc[mask_y]
 
@@ -1204,14 +1253,14 @@ def _uv_lote_calcular_arquivo(arq: Any, params: Dict[str, Any]) -> List[Any]:
 
     usar_esp = params.get("usar_espessura")
     esp_raw = params.get("espessura_nm")
-    if usar_esp is False:
-        esp_nm: Optional[float] = None
-    elif esp_raw is not None and float(esp_raw) > 0.0:
-        esp_nm = float(esp_raw)
-    else:
-        esp_nm = None
+    esp_nm: Optional[float] = None if usar_esp is False else _espessura_nm_valida_uv(esp_raw)
 
-    wl_min, wl_max = float(params.get("wl_min", 350.0)), float(params.get("wl_max", 900.0))
+    wl_min_raw = float(params.get("wl_min", 350.0))
+    wl_max_raw = float(params.get("wl_max", 900.0))
+    if np.isfinite(wl_min_raw) and np.isfinite(wl_max_raw):
+        wl_min, wl_max = min(wl_min_raw, wl_max_raw), max(wl_min_raw, wl_max_raw)
+    else:
+        wl_min, wl_max = wl_min_raw, wl_max_raw
     wl_00, wl_01, ep = float(params.get("wl_00", 605.0)), float(params.get("wl_01", 555.0)), float(params.get("ep_ev", 0.180))
     leitura_a0 = str(params.get("leitura_a0", "exato"))
     subtrair_offset = bool(params.get("subtrair_offset", False))

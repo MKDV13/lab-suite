@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 tests/test_auditoria_bloco5.py
-Testes de regressão para os itens 1 a 7 (Críticos e Altos) da auditoria técnica
+Testes de regressão para os itens 1 a 10 da auditoria técnica
 do Bloco 5 (`core/uvvis_core.py` e `addons/addon_uvvis.py`).
 """
 
@@ -11,6 +11,7 @@ import ast
 import inspect
 import math
 import sys
+import warnings
 from pathlib import Path
 from unittest.mock import patch
 
@@ -375,3 +376,125 @@ class TestItem7PodaEstadoUVEMultiselectVazio:
         store["uv_bl_unid"] = "mg/mL"
         uv._podar_estado_uv(est, limpar_series=True, store=store)
         assert store == {}
+
+
+class TestItem8BeerLambertR2Constante:
+    def test_forcar_origem_curva_constante_com_erro_retorna_r2_zero(self):
+        c = np.array([1.0, 2.0, 3.0])
+        a_const = np.array([0.5, 0.5, 0.5])
+
+        res_orig = uvc.analisar_beer_lambert(c, a_const, forcar_origem=True)
+        assert res_orig["rmse"] > 0.1
+        assert res_orig["r2"] == pytest.approx(0.0, abs=1e-12)
+
+        # Quando há erro zero (absorbância toda nula pela origem), R2 permanece 1.0
+        res_zero = uvc.analisar_beer_lambert(c, np.zeros_like(c), forcar_origem=True)
+        assert res_zero["rmse"] == pytest.approx(0.0, abs=1e-15)
+        assert res_zero["r2"] == pytest.approx(1.0, abs=1e-12)
+
+        # Com intercepto livre, reta constante ajusta perfeitamente (ss_res == 0 -> R2 == 1.0)
+        res_livre = uvc.analisar_beer_lambert(c, a_const, forcar_origem=False)
+        assert res_livre["rmse"] == pytest.approx(0.0, abs=1e-12)
+        assert res_livre["r2"] == pytest.approx(1.0, abs=1e-12)
+
+
+class TestItem9ValidacaoTaucELoteFaixa:
+    def test_espessura_invalida_nao_zera_tauc_e_gamma_invalido_e_rejeitado_sem_warning(self):
+        wl = np.linspace(380.0, 700.0, 25)
+        ab = np.linspace(0.8, 0.05, 25)
+
+        e_ref, y_ref = uv.converter_para_tauc_uvvis(wl, ab, gamma_exp=2.0, espessura_nm=None)
+        for esp_bad in (float("inf"), float("-inf"), float("nan"), -50.0, 0.0, "invalida", True):
+            e_b, y_b = uv.converter_para_tauc_uvvis(wl, ab, gamma_exp=2.0, espessura_nm=esp_bad)  # type: ignore[arg-type]
+            assert np.allclose(e_b, e_ref)
+            assert np.allclose(y_b, y_ref)
+
+        with warnings.catch_warnings(record=True) as wrec:
+            warnings.simplefilter("always")
+            for gamma_bad in (0.0, -1.0, float("nan"), float("inf"), True):
+                with pytest.raises(ValueError, match="gamma_exp"):
+                    uv.converter_para_tauc_uvvis(wl, ab, gamma_exp=gamma_bad)  # type: ignore[arg-type]
+
+            # Overflow em potência extrema não deve emitir RuntimeWarning nem retornar não-finitos
+            e_ov, y_ov = uv.converter_para_tauc_uvvis(wl, ab, gamma_exp=500.0, espessura_nm=1e-3)
+            assert np.all(np.isfinite(e_ov))
+            assert np.all(np.isfinite(y_ov))
+
+        runtime_warns = [w for w in wrec if issubclass(w.category, RuntimeWarning)]
+        assert runtime_warns == []
+
+    def test_lote_ignora_espessura_infinita_e_normaliza_wl_min_maior_que_wl_max(self):
+        wl = np.linspace(400.0, 750.0, 60)
+        e_ev = uv.HC_EV_NM / wl
+        ab = np.where(e_ev > 2.0, 0.6 * np.sqrt(np.maximum(0.0, e_ev - 2.0)), 0.01)
+        linhas_csv = ["Wavelength (nm),Abs"] + [f"{w:.2f},{a:.5f}" for w, a in zip(wl, ab)]
+        conteudo = "\n".join(linhas_csv).encode("utf-8")
+
+        parsed = uv._uv_lote_parsear(conteudo, "filme_tauc.csv", OpcoesParser(), dict(uv.UV_PARAMETROS))
+        arq = ArquivoParseado(nome="filme_tauc.csv", dados=parsed)
+
+        params_ref = dict(uv.UV_PARAMETROS)
+        params_ref.update({"usar_espessura": True, "espessura_nm": None, "wl_min": 400.0, "wl_max": 750.0})
+        subs_ref = uv._uv_lote_calcular_arquivo(arq, params_ref)
+
+        params_edge = dict(uv.UV_PARAMETROS)
+        params_edge.update({"usar_espessura": True, "espessura_nm": float("inf"), "wl_min": 750.0, "wl_max": 400.0})
+        subs_edge = uv._uv_lote_calcular_arquivo(arq, params_edge)
+
+        assert len(subs_ref) == 1
+        assert len(subs_edge) == 1
+        assert subs_edge[0].meta["espessura_nm"] is None
+        assert subs_edge[0].meta["janela_lambda_nm"] == [400.0, 750.0]
+        assert np.allclose(subs_edge[0].dados["y_tauc"], subs_ref[0].dados["y_tauc"])
+        assert subs_edge[0].metricas["Eg"] == pytest.approx(subs_ref[0].metricas["Eg"], rel=1e-9)
+
+
+class TestItem10TabelaExplicitaSkipEDecimal:
+    def test_skip_extra_maior_ou_igual_len_retorna_none_e_grava_decimal_efetivo(self):
+        csv_ponto_pv = (
+            "Wavelength (nm);Abs\n"
+            "400.0;0.10\n"
+            "500.0;0.80\n"
+            "600.0;0.40\n"
+            "700.0;0.05\n"
+        ).encode("utf-8")
+
+        n_linhas = len(csv_ponto_pv.decode("utf-8").splitlines())
+        assert uv._tentar_tabela_uvvis_cabecalho_explicito(
+            csv_ponto_pv, nome_arquivo="ponto.csv", opcoes=OpcoesParser(skip_extra=n_linhas)
+        ) is None
+        assert uv._tentar_tabela_uvvis_cabecalho_explicito(
+            csv_ponto_pv, nome_arquivo="ponto.csv", opcoes=OpcoesParser(skip_extra=n_linhas + 5)
+        ) is None
+
+        res_pv = uv._tentar_tabela_uvvis_cabecalho_explicito(
+            csv_ponto_pv, nome_arquivo="ponto.csv", opcoes=OpcoesParser()
+        )
+        assert res_pv is not None
+        esps_pv, meta_pv = res_pv
+        assert meta_pv.sep_usado == ";"
+        assert meta_pv.decimal_usado == "."
+        assert esps_pv[0]["df"]["abs"].tolist() == pytest.approx([0.10, 0.80, 0.40, 0.05])
+
+        csv_ponto_tab = csv_ponto_pv.replace(b";", b"\t")
+        res_tab = uv._tentar_tabela_uvvis_cabecalho_explicito(
+            csv_ponto_tab, nome_arquivo="ponto_tab.txt", opcoes=OpcoesParser()
+        )
+        assert res_tab is not None
+        assert res_tab[1].sep_usado == "\t"
+        assert res_tab[1].decimal_usado == "."
+
+        csv_virgula_pv = (
+            "Wavelength (nm);Abs\n"
+            "400,0;0,10\n"
+            "500,0;0,80\n"
+            "600,0;0,40\n"
+            "700,0;0,05\n"
+        ).encode("utf-8")
+        res_v = uv._tentar_tabela_uvvis_cabecalho_explicito(
+            csv_virgula_pv, nome_arquivo="virgula.csv", opcoes=OpcoesParser()
+        )
+        assert res_v is not None
+        assert res_v[1].decimal_usado == ","
+        assert res_v[0][0]["df"]["abs"].tolist() == pytest.approx([0.10, 0.80, 0.40, 0.05])
+
