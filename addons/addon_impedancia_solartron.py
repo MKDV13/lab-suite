@@ -221,6 +221,8 @@ class EspectroImpedanciaCarregado:
 
 def _escala_capacitancia_header(nome_col: str) -> float:
     low = str(nome_col or "")
+    if re.search(r"(?<![a-zA-Z])ff(?![a-zA-Z])", low, re.IGNORECASE):
+        return 1e-15
     if re.search(r"(?<![a-zA-Z])pf(?![a-zA-Z])", low, re.IGNORECASE):
         return 1e-12
     if re.search(r"(?<![a-zA-Z])nf(?![a-zA-Z])", low, re.IGNORECASE):
@@ -522,6 +524,17 @@ def calcular_grandezas_impedancia(
     return out
 
 
+def _gerar_avisos_qualidade(n_ind: int, n_zre: int, n_ruido: int) -> Tuple[str, ...]:
+    avisos: List[str] = []
+    if n_ind > 0:
+        avisos.append(f"{n_ind} ponto(s) no quadrante indutivo (-Z'' ≤ 0).")
+    if n_zre > 0:
+        avisos.append(f"{n_zre} ponto(s) com parte real não positiva (Z' ≤ 0).")
+    if n_ruido > 0:
+        avisos.append(f"{n_ruido} ponto(s) com desvio/ruído extremo detectado.")
+    return tuple(avisos)
+
+
 def avaliar_qualidade_espectro(df: pd.DataFrame) -> Tuple[pd.DataFrame, DiagnosticoQualidadeEIS]:
     """
     Avalia pontos de qualidade duvidosa ou artefatos sem remover dados brutos:
@@ -568,13 +581,7 @@ def avaliar_qualidade_espectro(df: pd.DataFrame) -> Tuple[pd.DataFrame, Diagnost
     n_duv = int(np.sum(flag_duv))
     frac = (100.0 * n_duv / n) if n > 0 else 0.0
 
-    avisos: List[str] = []
-    if n_ind > 0:
-        avisos.append(f"{n_ind} ponto(s) no quadrante indutivo (-Z'' ≤ 0).")
-    if n_zre > 0:
-        avisos.append(f"{n_zre} ponto(s) com parte real não positiva (Z' ≤ 0).")
-    if n_ruido > 0:
-        avisos.append(f"{n_ruido} ponto(s) com desvio/ruído extremo detectado.")
+    avisos = _gerar_avisos_qualidade(n_ind, n_zre, n_ruido)
 
     diag = DiagnosticoQualidadeEIS(
         n_total=n,
@@ -583,7 +590,7 @@ def avaliar_qualidade_espectro(df: pd.DataFrame) -> Tuple[pd.DataFrame, Diagnost
         n_ruido_extremo=n_ruido,
         n_duvidosos=n_duv,
         frac_duvidosos_pct=frac,
-        avisos=tuple(avisos),
+        avisos=avisos,
     )
     return out, diag
 
@@ -1332,6 +1339,10 @@ def recortar_espectro_por_frequencia(
     n_duv = int(df_rec["flag_qualidade_duvidosa"].sum()) if "flag_qualidade_duvidosa" in df_rec.columns else 0
     frac_duv = (100.0 * n_duv / n_total) if n_total > 0 else 0.0
 
+    avisos_qual_rec = _gerar_avisos_qualidade(n_ind, n_zre, n_rui)
+    avisos_qual_antigos = set(espectro.qualidade.avisos)
+    avisos_rec = [av for av in espectro.avisos if av not in avisos_qual_antigos] + list(avisos_qual_rec)
+
     qual_rec = DiagnosticoQualidadeEIS(
         n_total=n_total,
         n_indutivos=n_ind,
@@ -1339,7 +1350,7 @@ def recortar_espectro_por_frequencia(
         n_ruido_extremo=n_rui,
         n_duvidosos=n_duv,
         frac_duvidosos_pct=frac_duv,
-        avisos=espectro.qualidade.avisos,
+        avisos=avisos_qual_rec,
     )
     return EspectroImpedanciaCarregado(
         nome_arquivo=espectro.nome_arquivo,
@@ -1350,7 +1361,7 @@ def recortar_espectro_por_frequencia(
         colunas_mapeadas=dict(espectro.colunas_mapeadas),
         sinal_zim_invertido=espectro.sinal_zim_invertido,
         qualidade=qual_rec,
-        avisos=list(espectro.avisos),
+        avisos=avisos_rec,
     )
 
 
@@ -1575,17 +1586,21 @@ def plotar_nyquist_impedancia(
             )
 
             if marcar_decadas and len(f_p) >= 3:
-                f_pos = f_p[np.isfinite(f_p) & (f_p > 0.0)]
+                mask_f_pos = np.isfinite(f_p) & (f_p > 0.0)
+                f_pos = f_p[mask_f_pos]
                 if len(f_pos) >= 3:
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        lf_p = np.where(mask_f_pos, np.log10(np.where(mask_f_pos, f_p, 1.0)), np.nan)
                     decs_int = range(
                         int(np.ceil(np.log10(float(np.min(f_pos))))),
                         int(np.floor(np.log10(float(np.max(f_pos))))) + 1,
                     )
                     for d_exp in decs_int:
                         alvo_f = 10.0 ** d_exp
-                        idx_d = int(np.argmin(np.abs(np.log10(np.maximum(f_p, 1e-30)) - d_exp)))
+                        dist_dec = np.where(mask_f_pos, np.abs(lf_p - d_exp), np.inf)
+                        idx_d = int(np.argmin(dist_dec))
                         if (
-                            abs(np.log10(max(f_p[idx_d], 1e-30)) - d_exp) <= 0.15
+                            dist_dec[idx_d] <= 0.15
                             and np.isfinite(x[idx_d])
                             and np.isfinite(y[idx_d])
                         ):
@@ -1643,10 +1658,11 @@ def plotar_nyquist_impedancia(
                 ax.axhline(0.0, color="black", lw=0.75, ls="--", zorder=1)
         else:
             vals_x_all = np.concatenate([s["df"][col_x].to_numpy(dtype=float) / escala for s in series])
-            if not (exibir_cauda_indutiva and np.any(vals_x_all < 0.0)):
+            if not (exibir_cauda_indutiva and np.any(vals_x_all < 0.0)) and float(ax.get_xlim()[1]) > 0.0:
                 ax.set_xlim(left=0.0)
             if not exibir_cauda_indutiva:
-                ax.set_ylim(bottom=0.0)
+                if float(ax.get_ylim()[1]) > 0.0:
+                    ax.set_ylim(bottom=0.0)
             else:
                 ax.axhline(0.0, color="black", lw=0.75, ls="--", zorder=1)
 
@@ -1849,15 +1865,15 @@ def plotar_bode_impedancia(
                     if not handles_esq:
                         ax1.set_ylim(0.0, 1.0)
                     else:
-                        y1_min_atual = float(ax1.get_ylim()[0])
-                        if y1_min_atual >= 0.0:
+                        y1_min_atual, y1_max_atual = ax1.get_ylim()
+                        if float(y1_min_atual) >= 0.0 and float(y1_max_atual) > 0.0:
                             ax1.set_ylim(bottom=0.0)
-                    if not exibir_cauda_indutiva:
+                    if not exibir_cauda_indutiva and float(ax2.get_ylim()[1]) > 0.0:
                         ax2.set_ylim(bottom=0.0)
             else:
                 if str(modo_escala).strip().lower() == "manual" and z_min_manual > 0.0 and z_max_manual > z_min_manual:
                     ax1.set_ylim(float(z_min_manual), float(z_max_manual))
-                if not exibir_cauda_indutiva:
+                if not exibir_cauda_indutiva and float(ax2.get_ylim()[1]) > 0.0:
                     ax2.set_ylim(bottom=0.0)
         else:
             ylabel1 = f"|Z| ({unid_str})"
@@ -1870,7 +1886,7 @@ def plotar_bode_impedancia(
                     ax1.set_ylim(float(z_min_manual), z_hi)
                 elif not handles_esq:
                     ax1.set_ylim(0.0, 1.0)
-                else:
+                elif float(ax1.get_ylim()[1]) > 0.0:
                     ax1.set_ylim(bottom=0.0)
             elif str(modo_escala).strip().lower() == "manual" and z_min_manual > 0.0 and z_max_manual > z_min_manual:
                 ax1.set_ylim(float(z_min_manual), float(z_max_manual))
@@ -2288,25 +2304,31 @@ def construir_pacote_zip_impedancia(
     avisos: Optional[Sequence[str]] = None,
 ) -> bytes:
     """Empacota resumo, comparativo, admitância, espectros completos, figuras e `MANIFEST.json` em `.zip`."""
-    tabelas: Dict[str, pd.DataFrame] = {
-        "tabelas/resumo_impedancia_solartron.csv": df_resumo,
-    }
-    if df_comparacao is not None and not df_comparacao.empty:
-        tabelas["tabelas/comparacao_condicoes.csv"] = df_comparacao
-    if df_admitancia is not None and not df_admitancia.empty:
-        tabelas["tabelas/resumo_admitancia.csv"] = df_admitancia
+    try:
+        tabelas: Dict[str, pd.DataFrame] = {
+            "tabelas/resumo_impedancia_solartron.csv": df_resumo,
+        }
+        if df_comparacao is not None and not df_comparacao.empty:
+            tabelas["tabelas/comparacao_condicoes.csv"] = df_comparacao
+        if df_admitancia is not None and not df_admitancia.empty:
+            tabelas["tabelas/resumo_admitancia.csv"] = df_admitancia
 
-    nomes_usados: set[str] = set()
-    for item in espectros_proc:
-        nome_safe = nome_seguro_arquivo(str(item["label"]))
-        caminho_csv = f"dados/espectro_{nome_safe}.csv"
-        if caminho_csv in nomes_usados:
-            k = 2
-            while f"dados/espectro_{nome_safe}_{k}.csv" in nomes_usados:
-                k += 1
-            caminho_csv = f"dados/espectro_{nome_safe}_{k}.csv"
-        nomes_usados.add(caminho_csv)
-        tabelas[caminho_csv] = item["df"]
+        nomes_usados: set[str] = set()
+        for item in espectros_proc:
+            nome_safe = nome_seguro_arquivo(str(item["label"]))
+            caminho_csv = f"dados/espectro_{nome_safe}.csv"
+            if caminho_csv.casefold() in nomes_usados:
+                k = 2
+                while f"dados/espectro_{nome_safe}_{k}.csv".casefold() in nomes_usados:
+                    k += 1
+                caminho_csv = f"dados/espectro_{nome_safe}_{k}.csv"
+            nomes_usados.add(caminho_csv.casefold())
+            tabelas[caminho_csv] = item["df"]
+    except Exception:
+        for fig_aberta in (figuras or {}).values():
+            if fig_aberta is not None:
+                plt.close(fig_aberta)
+        raise
 
     return exportar_resultados_zip(
         cfg_plot,
@@ -2428,8 +2450,9 @@ def _imp_lote_calcular_um(arq: Any, params: Dict[str, Any]) -> List[Any]:
         "area_cm2": geom.area_cm2,
         "espessura_nm": geom.espessura_nm,
     }
+    df_lote = calcular_grandezas_impedancia(esp_uso.df, geometria=geom)
     dados = {
-        "df": esp_uso.df,
+        "df": df_lote,
         "arquivo": arq.nome,
         "aspecto_1_1": bool(params.get("aspecto_1_1", True)),
         "marcar_duvidosos": bool(params.get("marcar_duvidosos", True)),
@@ -2542,6 +2565,8 @@ def _imp_lote_figura_grupo(
     rotulos_custom: Optional[Dict[str, str]] = None,
     titulo_custom: Optional[str] = None,
 ) -> Figure:
+    if not series:
+        raise ValueError("Nenhuma série disponível para gerar figura de grupo de impedância.")
     from core.lote import rotulo_serie_grupo  # noqa: PLC0415
 
     series_plot = [
@@ -2971,6 +2996,9 @@ def _podar_estado_impsol(
     tags_ativas: Optional[set[str]] = None,
     chave_slider_ativa: Optional[str] = None,
     rotulos_ativos: Optional[Sequence[str]] = None,
+    sig_banda_ativa: Optional[str] = None,
+    colunas_resumo_ativas: Optional[Sequence[str]] = None,
+    preservar_meta_editor: bool = False,
     limpar_tudo: bool = False,
     store: Optional[MutableMapping[str, Any]] = None,
 ) -> int:
@@ -2981,11 +3009,16 @@ def _podar_estado_impsol(
     pref_mk = f"{estado.key('curva_mk')}_"
     pref_ed = f"{estado.key('meta_editor')}_"
     pref_sl = f"{estado.key('freq_slider')}_"
+    pref_bf = f"{estado.key('f_bf')}_"
+    pref_mf = f"{estado.key('f_mf')}_"
+    pref_af = f"{estado.key('f_af')}_"
+    pref_nyq_area = f"{estado.key('nyq_area')}_"
     key_ref = estado.key("ref_comp_lbl")
+    key_res_ord = estado.key("res_ord")
 
     if limpar_tudo:
         removidas += limpar_estado_controle_series(estado.key("series"), estado=alvo)
-        for k_fixa in (estado.key("cache_zip"), estado.key("zip_cache"), key_ref):
+        for k_fixa in (estado.key("cache_zip"), estado.key("zip_cache"), key_ref, key_res_ord):
             if k_fixa in alvo:
                 del alvo[k_fixa]
                 removidas += 1
@@ -2995,12 +3028,20 @@ def _podar_estado_impsol(
             if (
                 k.startswith(pref_on)
                 or k.startswith(pref_mk)
-                or k.startswith(pref_ed)
+                or (not preservar_meta_editor and k.startswith(pref_ed))
                 or k.startswith(pref_sl)
+                or k.startswith(pref_bf)
+                or k.startswith(pref_mf)
+                or k.startswith(pref_af)
+                or k.startswith(pref_nyq_area)
             ):
                 del alvo[k]
                 removidas += 1
         return removidas
+
+    chave_bf_at = estado.key("f_bf", sig_banda_ativa) if sig_banda_ativa is not None else None
+    chave_mf_at = estado.key("f_mf", sig_banda_ativa) if sig_banda_ativa is not None else None
+    chave_af_at = estado.key("f_af", sig_banda_ativa) if sig_banda_ativa is not None else None
 
     for k in list(alvo.keys()):
         if not isinstance(k, str):
@@ -3016,9 +3057,21 @@ def _podar_estado_impsol(
         elif chave_slider_ativa is not None and k.startswith(pref_sl) and k != chave_slider_ativa:
             del alvo[k]
             removidas += 1
+        elif chave_bf_at is not None and k.startswith(pref_bf) and k != chave_bf_at:
+            del alvo[k]
+            removidas += 1
+        elif chave_mf_at is not None and k.startswith(pref_mf) and k != chave_mf_at:
+            del alvo[k]
+            removidas += 1
+        elif chave_af_at is not None and k.startswith(pref_af) and k != chave_af_at:
+            del alvo[k]
+            removidas += 1
 
     if rotulos_ativos is not None and key_ref in alvo and alvo.get(key_ref) not in rotulos_ativos:
         del alvo[key_ref]
+        removidas += 1
+    if colunas_resumo_ativas is not None and key_res_ord in alvo and alvo.get(key_res_ord) not in colunas_resumo_ativas:
+        del alvo[key_res_ord]
         removidas += 1
     return removidas
 
@@ -3171,8 +3224,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         if ok
     ]
     if not pares_ativos:
-        estado.pop("cache_zip", None)
-        limpar_estado_controle_series(estado.key("series"))
+        _podar_estado_impsol(estado, limpar_tudo=True, preservar_meta_editor=True)
         publicar_espectros_eis_ui(_ID_SHARE_IMPSOL, f"{ICON} {TITLE}", [])
         msg_sem_dados("Ative ao menos um espectro na tabela de metadados acima.")
         return
@@ -3230,7 +3282,8 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         cfg_efetivo,
         estado.key("series"),
     )
-    chave_slider_imp = estado.key("freq_slider", f"{log_min:.2f}_{log_max:.2f}") if log_max > log_min else None
+    sig_banda = f"{log_min:.2f}_{log_max:.2f}"
+    chave_slider_imp = estado.key("freq_slider", sig_banda) if log_max > log_min else None
     tags_ativas_imp = {
         mapa_itens_imp[serie_cfg["nome_original"]][2]
         for serie_cfg in cfg_series_imp
@@ -3239,6 +3292,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         estado,
         tags_ativas=tags_ativas_imp,
         chave_slider_ativa=chave_slider_imp,
+        sig_banda_ativa=sig_banda,
     )
 
     pares_ordenados: List[Tuple[EspectroImpedanciaCarregado, MetadadosArquivo]] = []
@@ -3327,7 +3381,6 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     f_bf_sug = float(np.clip(f_bf_sug, 1e-7, 1e12))
     f_mf_sug = float(np.clip(f_mf_sug, 1e-7, 1e12))
     f_af_sug = float(np.clip(f_af_sug, 1e-7, 1e12))
-    sig_banda = f"{log_min:.2f}_{log_max:.2f}"
 
     with st.expander("🎯 Frequências de Referência (Baixa / Média / Alta)", expanded=False):
         fr1, fr2, fr3 = st.columns(3)
@@ -3597,6 +3650,9 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         opts["res_grupos"] = list(grupos_sel)
         df_resumo_cols = filtrar_e_ordenar_resumo_impedancia(df_resumo_num, grupos_ativos=grupos_sel)
         cols_ord_disp = list(df_resumo_cols.columns)
+        _podar_estado_impsol(estado, colunas_resumo_ativas=cols_ord_disp)
+        if opts.get("res_ord") not in cols_ord_disp:
+            opts["res_ord"] = cols_ord_disp[0] if cols_ord_disp else ""
         idx_res_ord = cols_ord_disp.index(opts["res_ord"]) if opts["res_ord"] in cols_ord_disp else 0
         col_ord_res = str(
             r2.selectbox(

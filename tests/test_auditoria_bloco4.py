@@ -5,9 +5,11 @@ Testes de regressão para os itens 1 a 7 da auditoria técnica do Bloco 4
 (`addons/addon_impedancia_solartron.py`).
 """
 
+import io
 import math
 import sys
 import warnings
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -391,3 +393,268 @@ class TestItem7SanitizacaoEscalares:
             )
             assert g_esp_inv.area_cm2 == pytest.approx(0.5)
             assert g_esp_inv.espessura_nm is None
+
+
+class TestItem8InversaoEixosNyquistEBode:
+    def test_nyquist_e_bode_nao_invertem_eixos_quando_todos_pontos_negativos(self):
+        cfg = _cfg_teste()
+        df_ind = imp.calcular_grandezas_impedancia(
+            pd.DataFrame(
+                {
+                    "Freq": [1000.0, 100.0, 10.0],
+                    "Z_real": [100.0, 200.0, 300.0],
+                    "Z_imag": [900.0, 950.0, 1000.0],
+                }
+            )
+        )
+        fig_n = imp.plotar_nyquist_impedancia(
+            [{"label": "Ind", "df": df_ind}],
+            cfg,
+            modo_escala="auto_independente",
+            exibir_cauda_indutiva=False,
+        )
+        ax_n = fig_n.axes[0]
+        assert not ax_n.yaxis_inverted()
+        assert not ax_n.xaxis_inverted()
+        plt.close(fig_n)
+
+        df_zre_neg = imp.calcular_grandezas_impedancia(
+            pd.DataFrame(
+                {
+                    "Freq": [1000.0, 100.0, 10.0],
+                    "Z_real": [-100.0, -200.0, -300.0],
+                    "Z_imag": [-50.0, -80.0, -100.0],
+                }
+            )
+        )
+        fig_nx = imp.plotar_nyquist_impedancia(
+            [{"label": "ZreNeg", "df": df_zre_neg}],
+            cfg,
+            modo_escala="auto_independente",
+            exibir_cauda_indutiva=False,
+        )
+        assert not fig_nx.axes[0].xaxis_inverted()
+        assert not fig_nx.axes[0].yaxis_inverted()
+        plt.close(fig_nx)
+
+        for log_y1 in (False, True):
+            fig_b = imp.plotar_bode_impedancia(
+                [{"label": "Ind", "df": df_ind}],
+                cfg,
+                modo="re_im",
+                log_y_principal=log_y1,
+                modo_escala="auto_independente",
+                exibir_cauda_indutiva=False,
+            )
+            ax1_b, ax2_b = fig_b.axes[0], fig_b.axes[1]
+            assert not ax1_b.yaxis_inverted()
+            assert not ax2_b.yaxis_inverted()
+            plt.close(fig_b)
+
+        fig_bmf = imp.plotar_bode_impedancia(
+            [{"label": "ZreNeg", "df": df_zre_neg}],
+            cfg,
+            modo="modulo_fase",
+            log_y_principal=False,
+            modo_escala="auto_independente",
+        )
+        assert not fig_bmf.axes[0].yaxis_inverted()
+        plt.close(fig_bmf)
+        assert len(plt.get_fignums()) == 0
+
+
+class TestItem9PodaEstadoESanitizacaoResOrd:
+    def test_poda_bandas_freq_res_ord_nyq_area_e_preservar_meta_editor(self):
+        store = {}
+        est = namespace_estado("impsol", store=store)
+        k_bf_old, k_mf_old, k_af_old = est.key("f_bf", "0.00_5.00"), est.key("f_mf", "0.00_5.00"), est.key("f_af", "0.00_5.00")
+        k_bf_new, k_mf_new, k_af_new = est.key("f_bf", "1.00_4.00"), est.key("f_mf", "1.00_4.00"), est.key("f_af", "1.00_4.00")
+        k_sl_old, k_sl_new = est.key("freq_slider", "0.00_5.00"), est.key("freq_slider", "1.00_4.00")
+        store.update(
+            {
+                k_bf_old: 1.0,
+                k_mf_old: 100.0,
+                k_af_old: 10000.0,
+                k_bf_new: 10.0,
+                k_mf_new: 100.0,
+                k_af_new: 1000.0,
+                "impsol_nyq_area_com_area": True,
+                "impsol_nyq_area_sem_area": False,
+                "impsol_res_ord": "eps_real_MF",
+                "impsol_ref_comp_lbl": "Antigo",
+                "impsol_curva_on_keep": True,
+                "impsol_curva_on_old": False,
+                "impsol_curva_mk_keep": "o",
+                "impsol_curva_mk_old": "s",
+                k_sl_new: (1.0, 4.0),
+                k_sl_old: (0.0, 5.0),
+                "impsol_meta_editor_abc123": "editor_keep",
+                "impsol_sinal_zim": "auto",
+            }
+        )
+
+        # Poda seletiva: preserva banda ativa 1.00_4.00 e remove res_ord quando fora das colunas
+        removidas = imp._podar_estado_impsol(
+            est,
+            tags_ativas={"keep"},
+            chave_slider_ativa=k_sl_new,
+            rotulos_ativos=["Novo"],
+            sig_banda_ativa="1.00_4.00",
+            colunas_resumo_ativas=["Rotulo", "R_HF_Ohm"],
+            store=store,
+        )
+        assert removidas == 8
+        assert k_bf_new in store and k_mf_new in store and k_af_new in store
+        assert k_bf_old not in store and k_mf_old not in store and k_af_old not in store
+        assert "impsol_res_ord" not in store
+
+        # Quando res_ord está presente nas colunas ativas, não é removida
+        store["impsol_res_ord"] = "R_HF_Ohm"
+        imp._podar_estado_impsol(est, colunas_resumo_ativas=["Rotulo", "R_HF_Ohm"], store=store)
+        assert store["impsol_res_ord"] == "R_HF_Ohm"
+
+        # limpar_tudo com preservar_meta_editor=True preserva meta_editor e remove o resto das chaves dinâmicas
+        imp._podar_estado_impsol(est, limpar_tudo=True, preservar_meta_editor=True, store=store)
+        assert "impsol_meta_editor_abc123" in store
+        assert k_bf_new not in store
+        assert "impsol_nyq_area_com_area" not in store
+        assert "impsol_nyq_area_sem_area" not in store
+        assert "impsol_res_ord" not in store
+        assert store["impsol_sinal_zim"] == "auto"
+
+        # limpar_tudo padrão também remove meta_editor_*
+        imp._podar_estado_impsol(est, limpar_tudo=True, store=store)
+        assert "impsol_meta_editor_abc123" not in store
+
+
+class TestItem10ZipFechamentoSeguroEColisaoCaseInsensitive:
+    def test_fecha_figuras_em_erro_e_evita_colisao_case_insensitive_no_zip(self):
+        cfg = _cfg_teste()
+        fig_aberta = plt.figure()
+        with pytest.raises(KeyError):
+            imp.construir_pacote_zip_impedancia(
+                cfg,
+                df_resumo=pd.DataFrame([{"Rotulo": "A"}]),
+                df_comparacao=None,
+                espectros_proc=[{"sem_label": 1}],
+                figuras={"figuras/nyquist": fig_aberta},
+            )
+        assert len(plt.get_fignums()) == 0
+
+        df = _simular_rc()
+        zip_bytes = imp.construir_pacote_zip_impedancia(
+            cfg,
+            df_resumo=pd.DataFrame([{"Rotulo": "Sample A"}, {"Rotulo": "sample a"}]),
+            df_comparacao=None,
+            espectros_proc=[
+                {"label": "Sample A", "df": df},
+                {"label": "sample a", "df": df.head(4)},
+            ],
+            figuras={},
+        )
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+            dados_files = [n for n in zf.namelist() if n.startswith("dados/")]
+            assert len(dados_files) == 2
+            assert len({n.casefold() for n in dados_files}) == 2
+
+
+class TestItem11AvisosPosRecorteFrequencia:
+    def test_recorte_regera_avisos_de_qualidade_preservando_avisos_de_leitura(self):
+        df = _simular_rc(freqs=np.logspace(5, 0, 21))
+        # Injeta 2 pontos indutivos apenas em alta frequência (1e5 e ~5.6e4 Hz)
+        df_mod = df.copy()
+        df_mod.loc[0, "Z_imag"] = 50.0
+        df_mod.loc[1, "Z_imag"] = 30.0
+        df_mod = imp.calcular_grandezas_impedancia(df_mod)
+        df_mod, qual = imp.avaliar_qualidade_espectro(df_mod)
+        aviso_leitura = "Sinal de 'Z''' invertido automaticamente para manter -Z'' > 0."
+        esp = imp.EspectroImpedanciaCarregado(
+            nome_arquivo="ind_recorte.csv",
+            df=df_mod,
+            metadados=MetadadosArquivo(arquivo="ind_recorte.csv", amostra="A1"),
+            metadados_cabecalho={},
+            leitura_meta=ResultadoLeituraTabela(df=pd.DataFrame()),
+            colunas_mapeadas={},
+            sinal_zim_invertido=True,
+            qualidade=qual,
+            avisos=[aviso_leitura, *qual.avisos],
+        )
+
+        # Recorte exclui todos os pontos acima de 10 kHz -> zero pontos indutivos restantes
+        esp_limpo = imp.recortar_espectro_por_frequencia(esp, (0.0, 4.0))
+        assert esp_limpo is not None
+        assert esp_limpo.qualidade.n_indutivos == 0
+        assert esp_limpo.qualidade.avisos == ()
+        assert esp_limpo.avisos == [aviso_leitura]
+
+        # Recorte mantém exatamente 1 ponto indutivo (~5.6e4 Hz, log10 ≈ 4.75) e exclui 1e5 Hz
+        esp_um = imp.recortar_espectro_por_frequencia(esp, (0.0, 4.8))
+        assert esp_um is not None
+        assert esp_um.qualidade.n_indutivos == 1
+        assert "1 ponto(s) no quadrante indutivo (-Z'' ≤ 0)." in esp_um.qualidade.avisos
+        assert aviso_leitura in esp_um.avisos
+        assert "2 ponto(s) no quadrante indutivo (-Z'' ≤ 0)." not in esp_um.avisos
+
+
+class TestItem12DecadasNyquistComNaN:
+    def test_um_nan_em_freq_nao_suprime_anotacoes_de_decadas_no_nyquist(self):
+        cfg = _cfg_teste()
+        df_clean = _simular_rc(freqs=np.logspace(5, 0, 51))
+        df_nan = df_clean.copy()
+        df_nan.loc[0, "Freq"] = np.nan
+
+        fig_clean = imp.plotar_nyquist_impedancia([{"label": "Clean", "df": df_clean}], cfg, marcar_decadas=True)
+        n_clean = len(fig_clean.axes[0].texts)
+        plt.close(fig_clean)
+
+        fig_nan = imp.plotar_nyquist_impedancia([{"label": "NaNF", "df": df_nan}], cfg, marcar_decadas=True)
+        n_nan = len(fig_nan.axes[0].texts)
+        plt.close(fig_nan)
+
+        assert n_clean >= 5
+        assert n_nan >= 4
+        assert len(plt.get_fignums()) == 0
+
+
+class TestItem13PrefixoFfGrupoVazioEGeometriaLote:
+    def test_escala_ff_grupo_vazio_e_geometria_recalculada_no_lote(self):
+        from core.lote import ArquivoParseado
+
+        assert imp._escala_capacitancia_header("C' (fF)") == pytest.approx(1e-15)
+        assert imp._escala_capacitancia_header("Offset (F)") == pytest.approx(1.0)
+
+        with pytest.raises(ValueError, match="Nenhuma série"):
+            imp._imp_lote_figura_grupo([], "nyquist_imp", _cfg_teste())
+
+        # Parseado sem geometria, mas calculado no lote com área e espessura
+        freqs = np.logspace(5, 0, 21)
+        w = 2.0 * np.pi * freqs
+        z = 50.0 + 1000.0 / (1.0 + 1j * w * 1000.0 * 1e-6)
+        csv_bytes = "\n".join(["Freq,Z',Z''"] + [f"{f},{zi.real},{zi.imag}" for f, zi in zip(freqs, z)]).encode("utf-8")
+
+        esp_sem_geom = imp._imp_lote_parsear(csv_bytes, "S1.csv", OpcoesParser(), dict(imp.IMPEDANCIA_LOTE_PARAMETROS))
+        assert "eps_real" not in esp_sem_geom.df.columns
+        arq_parseado = ArquivoParseado(nome="S1.csv", dados=esp_sem_geom)
+
+        params_com_geom = {
+            **imp.IMPEDANCIA_LOTE_PARAMETROS,
+            "usar_area": True,
+            "area_cm2": 0.5,
+            "usar_espessura": True,
+            "espessura_nm": 100.0,
+        }
+        subs_com = imp._imp_lote_calcular_um(arq_parseado, params_com_geom)
+        df_sub_com = subs_com[0].dados["df"]
+        assert "C_esp_F_cm2" in df_sub_com.columns
+        assert "eps_real" in df_sub_com.columns
+        assert "sigma_ac_S_m" in df_sub_com.columns
+
+        # Parseado com geometria, mas calculado no lote sem geometria -> remove colunas obsoletas de dados["df"]
+        esp_com_geom = imp._imp_lote_parsear(csv_bytes, "S1.csv", OpcoesParser(), params_com_geom)
+        assert "eps_real" in esp_com_geom.df.columns
+        arq_com = ArquivoParseado(nome="S1.csv", dados=esp_com_geom)
+        subs_sem = imp._imp_lote_calcular_um(arq_com, dict(imp.IMPEDANCIA_LOTE_PARAMETROS))
+        df_sub_sem = subs_sem[0].dados["df"]
+        for col in imp._COLUNAS_AREA_IMPSOL + imp._COLUNAS_DIELETRICAS_IMPSOL:
+            assert col not in df_sub_sem.columns
+
