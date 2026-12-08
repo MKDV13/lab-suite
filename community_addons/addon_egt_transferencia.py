@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import io
+import json
 import math
 import re
 from dataclasses import dataclass, field, replace
@@ -47,7 +48,6 @@ from core.addon_utils import (
     exportar_resultados_zip,
     extrair_metadados_nome,
     ler_tabela_flexivel,
-    mapear_colunas_por_alias,
     namespace_estado,
     render_botao_exportacao_zip,
     seletor_preset_ui,
@@ -534,6 +534,129 @@ def _detectar_cabecalho_e_dataframe(linhas_brutas: Sequence[Sequence[Any]]) -> O
     return df if not df.empty else None
 
 
+_RE_UNIDADE_CORRENTE_DELIM = re.compile(r"(?:[\(\[/]\s*)(m|u|µ|μ|n|p)a(?:\s*[\)\]]|\s*$)", re.IGNORECASE)
+_RE_UNIDADE_CORRENTE_TOKEN = re.compile(r"(?:^|[\s_\-])(m|u|µ|μ|n|p)A(?:$|[\s_\-])")
+_FATOR_CORRENTE_A: Dict[str, float] = {
+    "m": 1e-3,
+    "u": 1e-6,
+    "µ": 1e-6,
+    "μ": 1e-6,
+    "n": 1e-9,
+    "p": 1e-12,
+}
+_RE_SUFIXO_UNIDADE_EGT = re.compile(r"\s*(?:\([^()]*\)|\[[^\[\]]*\])\s*$")
+
+
+def _escala_corrente_para_A(nome_coluna: Optional[str]) -> float:
+    """Detecta unidade de corrente no cabeçalho (`mA`, `µA`, `nA`, `pA`) e retorna fator para A."""
+    if not nome_coluna:
+        return 1.0
+    txt = str(nome_coluna).strip()
+    m = _RE_UNIDADE_CORRENTE_DELIM.search(txt)
+    if m:
+        pref = m.group(1)
+        return _FATOR_CORRENTE_A.get(pref, _FATOR_CORRENTE_A.get(pref.lower(), 1.0))
+    m_tok = _RE_UNIDADE_CORRENTE_TOKEN.search(txt)
+    if m_tok:
+        pref = m_tok.group(1)
+        return _FATOR_CORRENTE_A.get(pref, _FATOR_CORRENTE_A.get(pref.lower(), 1.0))
+    return 1.0
+
+
+def _norm_token_egt(texto: str) -> str:
+    return re.sub(r"[\s_\-\(\)\[\]\|]+", "", str(texto or "").strip().casefold())
+
+
+def _limpar_base_coluna_egt(nome_coluna: str) -> str:
+    sem_unid = _RE_SUFIXO_UNIDADE_EGT.sub("", str(nome_coluna or "").strip())
+    return re.sub(r"\s*\|.*$", "", sem_unid).strip()
+
+
+def _mapear_colunas_egt(colunas_numericas: Sequence[str]) -> Dict[str, Optional[str]]:
+    """
+    Mapeia `VGS`, `IDS`, `VDS` e `IGS` apenas sobre colunas numéricas, evitando falsos
+    positivos de aliases curtos (`Id`, `Ig`, `Vg`, `Vd`) em `PointID`/`SampleID`/`Signal`.
+    """
+    cols = [str(c) for c in colunas_numericas]
+    bases = {c: _limpar_base_coluna_egt(c) for c in cols}
+    bases_low = {c: bases[c].casefold() for c in cols}
+    bases_norm = {c: _norm_token_egt(bases[c]) for c in cols}
+    bases_tok = {c: re.sub(r"[_\-]+", " ", bases[c]).casefold() for c in cols}
+
+    usadas: set = set()
+    resultado: Dict[str, Optional[str]] = {papel: None for papel in ALIASES_EGT}
+
+    # Passada 1: igualdade exata (sem sufixo de unidade) — aliases específicos primeiro
+    for papel, candidatos in ALIASES_EGT.items():
+        cands_norm_long = [_norm_token_egt(a) for a in candidatos if len(_norm_token_egt(a)) >= 3]
+        cands_low_long = [str(a).strip().casefold() for a in candidatos if len(_norm_token_egt(a)) >= 3]
+        cands_norm_short = [_norm_token_egt(a) for a in candidatos if len(_norm_token_egt(a)) < 3]
+        cands_low_short = [str(a).strip().casefold() for a in candidatos if len(_norm_token_egt(a)) < 3]
+
+        encontrada: Optional[str] = None
+        for c in cols:
+            if c in usadas:
+                continue
+            if bases_low[c] in cands_low_long or bases_norm[c] in cands_norm_long:
+                encontrada = c
+                break
+        if encontrada is None:
+            for c in cols:
+                if c in usadas:
+                    continue
+                if bases_low[c] in cands_low_short or bases_norm[c] in cands_norm_short:
+                    encontrada = c
+                    break
+        if encontrada is not None:
+            usadas.add(encontrada)
+            resultado[papel] = encontrada
+
+    # Passada 2: aliases longos (>= 3 chars) com fronteira de token
+    for papel, candidatos in ALIASES_EGT.items():
+        if resultado[papel] is not None:
+            continue
+        cands_long = [str(a).strip() for a in candidatos if len(_norm_token_egt(a)) >= 3]
+        encontrada = None
+        for c in cols:
+            if c in usadas:
+                continue
+            tok_c = bases_tok[c]
+            for alias in cands_long:
+                alias_tok = re.sub(r"[_\-]+", " ", alias).casefold()
+                if re.search(rf"(?:^|[^a-z0-9]){re.escape(alias_tok)}(?:$|[^a-z0-9])", tok_c):
+                    encontrada = c
+                    break
+            if encontrada is not None:
+                break
+        if encontrada is not None:
+            usadas.add(encontrada)
+            resultado[papel] = encontrada
+
+    # Passada 3: aliases curtos de 2 caracteres somente como token inicial isolado
+    for papel, candidatos in ALIASES_EGT.items():
+        if resultado[papel] is not None:
+            continue
+        cands_short = [str(a).strip().casefold() for a in candidatos if len(_norm_token_egt(a)) < 3]
+        if not cands_short:
+            continue
+        encontrada = None
+        for c in cols:
+            if c in usadas:
+                continue
+            c_ini = c.strip().lstrip("|").strip().casefold()
+            for alias_s in cands_short:
+                if re.match(rf"^{re.escape(alias_s)}(?:$|[\s|\(\[\_/0-9\-])", c_ini):
+                    encontrada = c
+                    break
+            if encontrada is not None:
+                break
+        if encontrada is not None:
+            usadas.add(encontrada)
+            resultado[papel] = encontrada
+
+    return resultado
+
+
 def _padronizar_df_aba_egt(
     df_raw: pd.DataFrame,
     *,
@@ -568,19 +691,22 @@ def _padronizar_df_aba_egt(
     if len(cols_num) < 2:
         return None
 
-    mapa = mapear_colunas_por_alias(list(df_conv.columns), ALIASES_EGT)
+    mapa = _mapear_colunas_egt(cols_num)
     if mapa.get("VGS") is None or mapa.get("IDS") is None:
         return None
 
+    escala_ids = _escala_corrente_para_A(mapa["IDS"])
     df_out = pd.DataFrame()
     df_out["VGS"] = pd.to_numeric(df_conv[mapa["VGS"]], errors="coerce")
-    df_out["IDS"] = pd.to_numeric(df_conv[mapa["IDS"]], errors="coerce")
+    df_out["IDS"] = pd.to_numeric(df_conv[mapa["IDS"]], errors="coerce") * escala_ids
     if mapa.get("VDS") is not None:
         df_out["VDS"] = pd.to_numeric(df_conv[mapa["VDS"]], errors="coerce")
     if mapa.get("IGS") is not None:
-        df_out["IGS"] = pd.to_numeric(df_conv[mapa["IGS"]], errors="coerce")
+        escala_igs = _escala_corrente_para_A(mapa["IGS"])
+        df_out["IGS"] = pd.to_numeric(df_conv[mapa["IGS"]], errors="coerce") * escala_igs
 
-    df_out = df_out.dropna(subset=["VGS", "IDS"]).reset_index(drop=True)
+    mask_fin = np.isfinite(df_out["VGS"].to_numpy(dtype=float)) & np.isfinite(df_out["IDS"].to_numpy(dtype=float))
+    df_out = df_out.loc[mask_fin].reset_index(drop=True)
     if len(df_out) < 5:
         return None
 
@@ -821,8 +947,8 @@ def ler_arquivo_egt(
         conteudo_bytes,
         nome_arquivo=nome_limpo,
         opcoes=opcoes,
-        aliases_colunas=ALIASES_EGT,
-        colunas_obrigatorias=("VGS", "IDS"),
+        aliases_colunas=None,
+        colunas_obrigatorias=(),
         min_linhas=5,
         min_colunas_numericas=2,
     )
@@ -837,7 +963,11 @@ def ler_arquivo_egt(
         usar_virgula_rotulo=usar_virgula_rotulo,
     )
     if curva is None:
-        raise ValueError(f"Não foi possível extrair colunas VGS e IDS válidas de '{nome_limpo}'.")
+        cols_disp = ", ".join(map(str, tab.df.columns))
+        raise ValueError(
+            f"Não foi possível extrair colunas VGS e IDS válidas de '{nome_limpo}'. "
+            f"Colunas disponíveis: {cols_disp}."
+        )
 
     return ArquivoEGTCarregado(
         nome_arquivo=nome_limpo,
@@ -2409,9 +2539,10 @@ def plotar_auditoria_ajustes(
 
     # --- Subgráfico B: sqrt(|IDS|) x VGS (Vth) ---
     ax_b = axes[1]
+    escala_sqrt_ma = math.sqrt(1e3)
     ax_b.plot(
         ida.vgs_ord,
-        ida.sqrt_ids_ord * 1e3,
+        ida.sqrt_ids_ord * escala_sqrt_ma,
         linestyle="-",
         marker="o",
         markersize=max(3.0, ms * 0.75),
@@ -2423,7 +2554,7 @@ def plotar_auditoria_ajustes(
     if volta is not None:
         ax_b.plot(
             volta.vgs_ord,
-            volta.sqrt_ids_ord * 1e3,
+            volta.sqrt_ids_ord * escala_sqrt_ma,
             linestyle="--",
             marker="o",
             markersize=max(2.5, ms * 0.6),
@@ -2439,7 +2570,7 @@ def plotar_auditoria_ajustes(
         v_ext_lo = min(aj_v.vgs_min, aj_v.valor_parametro)
         v_ext_hi = max(aj_v.vgs_max, aj_v.valor_parametro)
         vx_ext = np.linspace(v_ext_lo, v_ext_hi, 50)
-        vy_ext = (aj_v.slope * vx_ext + aj_v.intercept) * 1e3
+        vy_ext = (aj_v.slope * vx_ext + aj_v.intercept) * escala_sqrt_ma
         ax_b.axvspan(aj_v.vgs_min, aj_v.vgs_max, color=cor_fit, alpha=0.12, zorder=1)
         ax_b.plot(vx_ext, vy_ext, linestyle="-", linewidth=max(2.0, lw * 1.4), color=cor_fit, label="Extrapolação $V_{th}$", zorder=6)
         ax_b.axhline(0.0, color="#666666", linestyle=":", linewidth=0.9, zorder=1)
@@ -3175,6 +3306,87 @@ def plotar_comparacao_figuras_merito(
     return fig
 
 
+def _slug_unico_egt(base: str, usados_ci: set) -> str:
+    """Gera identificador seguro de arquivo único (case-insensitive) dentro do pacote `.zip`."""
+    base_limpo = nome_seguro_arquivo(base)
+    cand = base_limpo
+    idx = 2
+    while cand.casefold() in usados_ci:
+        cand = f"{base_limpo}_{idx}"
+        idx += 1
+    usados_ci.add(cand.casefold())
+    return cand
+
+
+def _digest_curva_egt(curva: CurvaEGTCarregada) -> str:
+    """Digest determinístico do conteúdo numérico e identificação de uma curva EGT."""
+    h = hashlib.sha1()
+    h.update(f"{curva.arquivo}|{curva.amostra}|{curva.aba}|{curva.vds}".encode("utf-8"))
+    for col in ("VGS", "IDS", "IGS", "VDS"):
+        if col in curva.df.columns:
+            h.update(col.encode("ascii"))
+            arr = np.ascontiguousarray(
+                pd.to_numeric(curva.df[col], errors="coerce").to_numpy(dtype=np.float64)
+            )
+            h.update(arr.tobytes())
+    return h.hexdigest()[:12]
+
+
+def _assinatura_pacote_zip_egt(
+    resultados: Sequence[ResultadoCurvaEGT],
+    geometria_assinatura: Sequence[str],
+    *,
+    modo_trabalho: str,
+    tipo_canal: str,
+    preset_geo: str,
+    origem_geometria: str,
+    unidade_w: str,
+    unidade_l: str,
+    unidade_ci: str,
+    janela_ss: int,
+    r2_min_ss: float,
+    janela_vth: int,
+    r2_min_vth: float,
+    suavizar_gm: bool,
+    savgol_win: int,
+    ignorar_bordas_gm: int,
+    overrides_por_curva: Mapping[str, Any],
+    opts_plot: Mapping[str, Any],
+    cfg_efetivo: Mapping[str, Any],
+    opcoes_parser: Optional[OpcoesParser] = None,
+) -> str:
+    """Gera assinatura determinística completa para cache de exportação `.zip` do módulo EGT."""
+    payload = {
+        "curvas": [
+            (_digest_curva_egt(r.curva), str(r.curva.amostra), str(r.rotulo))
+            for r in resultados
+        ],
+        "geometria": list(geometria_assinatura),
+        "opcoes_parser": opcoes_parser.to_cache_tuple() if opcoes_parser is not None else None,
+        "extracao": [
+            str(modo_trabalho),
+            str(tipo_canal),
+            str(preset_geo),
+            str(origem_geometria),
+            str(unidade_w),
+            str(unidade_l),
+            str(unidade_ci),
+            int(janela_ss),
+            float(r2_min_ss),
+            int(janela_vth),
+            float(r2_min_vth),
+            bool(suavizar_gm),
+            int(savgol_win),
+            int(ignorar_bordas_gm),
+        ],
+        "overrides": {str(k): v for k, v in sorted(overrides_por_curva.items())},
+        "opts_plot": {str(k): opts_plot[k] for k in sorted(opts_plot)},
+        "cfg_efetivo": {str(k): cfg_efetivo[k] for k in sorted(cfg_efetivo)},
+    }
+    bruto = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha1(bruto.encode("utf-8")).hexdigest()[:12]
+
+
 def construir_pacote_zip_egt(
     resultados: Sequence[ResultadoCurvaEGT],
     df_resumo: pd.DataFrame,
@@ -3234,16 +3446,10 @@ def construir_pacote_zip_egt(
         )
 
     mostrar_volta_aud = mostrar_trechos != "ida"
-    nomes_usados: Dict[str, int] = {}
+    slugs_usados: set = set()
     geo_curvas_meta: List[Dict[str, Any]] = []
     for res in resultados:
-        base_nome = nome_seguro_arquivo(f"{res.curva.amostra}_{res.curva.aba}")
-        if base_nome in nomes_usados:
-            nomes_usados[base_nome] += 1
-            slug = f"{base_nome}_{nomes_usados[base_nome]}"
-        else:
-            nomes_usados[base_nome] = 1
-            slug = base_nome
+        slug = _slug_unico_egt(f"{res.curva.amostra}_{res.curva.aba}", slugs_usados)
 
         tabelas[f"dados/{slug}_tratada.csv"] = res.df_tratada
         figuras[f"figuras/auditoria_{slug}"] = plotar_auditoria_ajustes(
@@ -3712,7 +3918,7 @@ def _egt_lote_zip_extra(
     params: Mapping[str, Any],
 ) -> None:
     resultados: List[ResultadoCurvaEGT] = []
-    nomes_usados: Dict[str, int] = {}
+    slugs_usados: set = set()
     for amostra, subs in itens_subs:
         for sub in subs:
             res: ResultadoCurvaEGT = sub.dados["resultado"]
@@ -3724,10 +3930,7 @@ def _egt_lote_zip_extra(
             )
             resultados.append(res_aj)
             if not res_aj.df_tratada.empty:
-                base_slug = nome_seguro_arquivo(f"{amostra}_{res_aj.curva.aba}")
-                cont = nomes_usados.get(base_slug, 0) + 1
-                nomes_usados[base_slug] = cont
-                slug = base_slug if cont == 1 else f"{base_slug}_{cont}"
+                slug = _slug_unico_egt(f"{amostra}_{res_aj.curva.aba}", slugs_usados)
                 pacote.adicionar_csv(f"dados/egt/{slug}_tratada.csv", res_aj.df_tratada)
 
     if resultados:
@@ -4776,36 +4979,28 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             label="📊 Baixar Tabela Resumo (.CSV)",
         )
     with col_dl2:
-        assinatura_zip = hashlib.sha1(
-            "|".join(
-                [f"{r.curva.arquivo}:{r.curva.aba}:{r.rotulo}" for r in resultados]
-                + geometria_assinatura
-                + [
-                    modo_trabalho,
-                    tipo_canal,
-                    preset_geo,
-                    origem_geometria,
-                    unidade_w,
-                    unidade_l,
-                    unidade_ci,
-                    str(janela_ss),
-                    str(r2_min_ss),
-                    str(janela_vth),
-                    str(r2_min_vth),
-                    str(suavizar_gm),
-                    str(savgol_win),
-                    str(ignorar_bordas_gm),
-                    str(overrides_por_curva),
-                    str(opts_plot),
-                    str(cfg_efetivo.get("preset_id")),
-                    str(cfg_efetivo.get("palette_id")),
-                    str(cfg_efetivo.get("export_fmt")),
-                    str(cfg_efetivo.get("export_dpi")),
-                    str(cfg_efetivo.get("csv_br")),
-                    str(cfg_efetivo.get("usar_virgula")),
-                ]
-            ).encode("utf-8")
-        ).hexdigest()[:12]
+        assinatura_zip = _assinatura_pacote_zip_egt(
+            resultados,
+            geometria_assinatura,
+            modo_trabalho=modo_trabalho,
+            tipo_canal=tipo_canal,
+            preset_geo=preset_geo,
+            origem_geometria=origem_geometria,
+            unidade_w=unidade_w,
+            unidade_l=unidade_l,
+            unidade_ci=unidade_ci,
+            janela_ss=janela_ss,
+            r2_min_ss=r2_min_ss,
+            janela_vth=janela_vth,
+            r2_min_vth=r2_min_vth,
+            suavizar_gm=suavizar_gm,
+            savgol_win=savgol_win,
+            ignorar_bordas_gm=ignorar_bordas_gm,
+            overrides_por_curva=overrides_por_curva,
+            opts_plot=opts_plot,
+            cfg_efetivo=cfg_efetivo,
+            opcoes_parser=entrada.opcoes,
+        )
 
         render_botao_exportacao_zip(
             estado,

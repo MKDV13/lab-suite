@@ -617,12 +617,17 @@ def render_extensao(contexto: dict, cfg_plot: dict) -> None:
     m3.metric("Com Fotoresposta (I×t)", str(res_base["n_foto"]))
     m4.metric("Cruzadas (OPV + Foto)", str(res_base["n_cruzadas"]))
 
+    sem_cruzadas = res_base["n_cruzadas"] == 0
+    if sem_cruzadas and st.session_state.get("ext_opv_foto_apenas_cruzadas", False):
+        st.session_state["ext_opv_foto_apenas_cruzadas"] = False
+
     apenas_cruzadas = st.checkbox(
         "Mostrar apenas amostras com OPV e Fotoresposta (cruzamento completo)",
         value=False,
-        disabled=(res_base["n_cruzadas"] == 0),
+        disabled=sem_cruzadas,
         key="ext_opv_foto_apenas_cruzadas",
     )
+    apenas_cruzadas_efetivo = bool(apenas_cruzadas) and not sem_cruzadas
 
     res_exib = (
         calcular_metricas_opv_fotoresposta(
@@ -630,7 +635,7 @@ def render_extensao(contexto: dict, cfg_plot: dict) -> None:
             registros=registros,
             apenas_cruzadas=True,
         )
-        if apenas_cruzadas
+        if apenas_cruzadas_efetivo
         else res_base
     )
 
