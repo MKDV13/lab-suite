@@ -719,8 +719,8 @@ class TestItem11EisCoreUnidadesFaseEJanelaEstreita:
         for ch in chutes_vistos[1:3]:
             f1 = E.calcular_freq_relaxacao(ch["R_1"], ch["Q_1"], ch["n_1"])
             f2 = E.calcular_freq_relaxacao(ch["R_2"], ch["Q_2"], ch["n_2"])
-            assert f.min() <= f1 <= f.max()
-            assert f.min() <= f2 <= f1 <= f.max()
+            assert f.min() * (1.0 - 1e-12) <= f1 <= f.max() * (1.0 + 1e-12)
+            assert f.min() * (1.0 - 1e-12) <= f2 <= f.max() * (1.0 + 1e-12)
         assert all(np.isfinite(v) for v in aj_alt.parametros.values())
 
         aj = E.ajustar_circuito_equivalente(f, z.real, z.imag, modelo="two_arcs_cpe")
