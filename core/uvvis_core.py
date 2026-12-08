@@ -241,33 +241,37 @@ def plotar_derivada_uvvis(
         figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.4))),
         dpi=150,
     )
-    lw, _ms = estilo_serie_cfg(cfg_plot)
-    ax.axhline(0.0, color="#555555", linestyle="--", linewidth=0.9, zorder=1)
+    try:
+        lw, _ms = estilo_serie_cfg(cfg_plot)
+        ax.axhline(0.0, color="#555555", linestyle="--", linewidth=0.9, zorder=1)
 
-    for idx, item in enumerate(series_deriv):
-        cor = str(item.get("color") or cor_da_paleta(idx, cfg_plot))
-        ax.plot(
-            np.asarray(item["wl"], dtype=float),
-            np.asarray(item["da_dl"], dtype=float),
-            color=cor,
-            linewidth=lw,
-            label=str(item.get("label") or f"Espectro {idx + 1}"),
-            zorder=3 + idx,
+        for idx, item in enumerate(series_deriv):
+            cor = str(item.get("color") or cor_da_paleta(idx, cfg_plot))
+            ax.plot(
+                np.asarray(item["wl"], dtype=float),
+                np.asarray(item["da_dl"], dtype=float),
+                color=cor,
+                linewidth=lw,
+                label=str(item.get("label") or f"Espectro {idx + 1}"),
+                zorder=3 + idx,
+            )
+
+        if wl_min is not None and wl_max is not None and float(wl_max) > float(wl_min):
+            ax.set_xlim(float(wl_min), float(wl_max))
+
+        aplicar_estilo_figura(
+            fig,
+            ax,
+            cfg_plot,
+            xlabel="Comprimento de Onda, λ (nm)",
+            ylabel="Derivada Espectral, dA/dλ (nm⁻¹)",
+            titulo=titulo,
+            legenda_loc="best",
         )
-
-    if wl_min is not None and wl_max is not None and float(wl_max) > float(wl_min):
-        ax.set_xlim(float(wl_min), float(wl_max))
-
-    aplicar_estilo_figura(
-        fig,
-        ax,
-        cfg_plot,
-        xlabel="Comprimento de Onda, λ (nm)",
-        ylabel="Derivada Espectral, dA/dλ (nm⁻¹)",
-        titulo=titulo,
-        legenda_loc="best",
-    )
-    return fig
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise
 
 
 def plotar_beer_lambert(
@@ -288,54 +292,58 @@ def plotar_beer_lambert(
         figsize=(float(cfg_plot.get("fig_w", 7.4)), float(cfg_plot.get("fig_h", 5.2))),
         dpi=150,
     )
-    lw, ms = estilo_serie_cfg(cfg_plot)
-    cor_pts = cor_da_paleta(0, cfg_plot)
-    cor_fit = cor_da_paleta(1, cfg_plot)
+    try:
+        lw, ms = estilo_serie_cfg(cfg_plot)
+        cor_pts = cor_da_paleta(0, cfg_plot)
+        cor_fit = cor_da_paleta(1, cfg_plot)
 
-    ax.plot(
-        c_ord,
-        a_ord,
-        "o",
-        color=cor_pts,
-        markersize=max(4.5, ms * 1.1),
-        label=f"Pontos Experimentais ({wl_ref_label})",
-        zorder=4,
-    )
-    ax.plot(
-        c_ord,
-        a_fit,
-        "--",
-        color=cor_fit,
-        linewidth=max(1.4, lw),
-        label="Ajuste Linear Beer–Lambert",
-        zorder=5,
-    )
+        ax.plot(
+            c_ord,
+            a_ord,
+            "o",
+            color=cor_pts,
+            markersize=max(4.5, ms * 1.1),
+            label=f"Pontos Experimentais ({wl_ref_label})",
+            zorder=4,
+        )
+        ax.plot(
+            c_ord,
+            a_fit,
+            "--",
+            color=cor_fit,
+            linewidth=max(1.4, lw),
+            label="Ajuste Linear Beer–Lambert",
+            zorder=5,
+        )
 
-    unid_limpa = str(unidade_conc or "").strip()
-    xlabel = f"Concentração / Série ({unid_limpa})" if unid_limpa else "Valor da Série"
-    sinal_b = "+" if float(res_bl["intercept"]) >= 0 else "-"
-    txt_eq = (
-        f"A = {fmt_cientifico(float(res_bl['slope']), 2, None, usar_virgula)}·c "
-        f"{sinal_b} {fmt_num(abs(float(res_bl['intercept'])), 4, usar_virgula)}\n"
-        f"ε_eff = {fmt_cientifico(float(res_bl['eps_efetivo']), 2, None, usar_virgula)}\n"
-        f"R² = {fmt_num(float(res_bl['r2']), 4, usar_virgula)}"
-    )
-    ax.text(
-        0.05,
-        0.93,
-        txt_eq,
-        transform=ax.transAxes,
-        fontsize=max(8, int(cfg_plot.get("font_labels", 12)) - 1),
-        verticalalignment="top",
-    )
+        unid_limpa = str(unidade_conc or "").strip()
+        xlabel = f"Concentração / Série ({unid_limpa})" if unid_limpa else "Valor da Série"
+        sinal_b = "+" if float(res_bl["intercept"]) >= 0 else "-"
+        txt_eq = (
+            f"A = {fmt_cientifico(float(res_bl['slope']), 2, None, usar_virgula)}·c "
+            f"{sinal_b} {fmt_num(abs(float(res_bl['intercept'])), 4, usar_virgula)}\n"
+            f"ε_eff = {fmt_cientifico(float(res_bl['eps_efetivo']), 2, None, usar_virgula)}\n"
+            f"R² = {fmt_num(float(res_bl['r2']), 4, usar_virgula)}"
+        )
+        ax.text(
+            0.05,
+            0.93,
+            txt_eq,
+            transform=ax.transAxes,
+            fontsize=max(8, int(cfg_plot.get("font_labels", 12)) - 1),
+            verticalalignment="top",
+        )
 
-    aplicar_estilo_figura(
-        fig,
-        ax,
-        cfg_plot,
-        xlabel=xlabel,
-        ylabel="Absorbância, A (u.a.)",
-        titulo=titulo,
-        legenda_loc="lower right",
-    )
-    return fig
+        aplicar_estilo_figura(
+            fig,
+            ax,
+            cfg_plot,
+            xlabel=xlabel,
+            ylabel="Absorbância, A (u.a.)",
+            titulo=titulo,
+            legenda_loc="lower right",
+        )
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise
