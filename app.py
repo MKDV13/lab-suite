@@ -258,21 +258,37 @@ def validar_codigo_addon(conteudo_bytes: bytes, nome_arquivo: str) -> Tuple[bool
             f"O arquivo '{nome_arquivo}' não define a função obrigatória `def render(cfg_plot):`.",
         )
 
+    aliases_st = {"st", "streamlit"}
+    for node in ast.walk(arvore):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "streamlit":
+                    aliases_st.add(alias.asname or alias.name)
+                elif alias.name in ("streamlit.sidebar", "streamlit.rerun"):
+                    attr_bloq = alias.name.split(".", 1)[1]
+                    return (
+                        False,
+                        f"O arquivo '{nome_arquivo}' utiliza `st.{attr_bloq}`, proibido pelo contrato de add-ons (`AGENTS.md`).",
+                    )
+
     for node in ast.walk(arvore):
         if (
             isinstance(node, ast.Attribute)
             and isinstance(node.value, ast.Name)
-            and node.value.id == "st"
-            and node.attr == "sidebar"
-        ) or (
-            isinstance(node, ast.ImportFrom)
-            and node.module == "streamlit"
-            and any(alias.name == "sidebar" for alias in node.names)
+            and node.value.id in aliases_st
+            and node.attr in ("sidebar", "rerun")
         ):
             return (
                 False,
-                f"O arquivo '{nome_arquivo}' utiliza `st.sidebar`, proibido pelo contrato de add-ons (`AGENTS.md`).",
+                f"O arquivo '{nome_arquivo}' utiliza `st.{node.attr}`, proibido pelo contrato de add-ons (`AGENTS.md`).",
             )
+        if isinstance(node, ast.ImportFrom) and node.module == "streamlit":
+            for alias in node.names:
+                if alias.name in ("sidebar", "rerun"):
+                    return (
+                        False,
+                        f"O arquivo '{nome_arquivo}' utiliza `st.{alias.name}`, proibido pelo contrato de add-ons (`AGENTS.md`).",
+                    )
 
     return True, codigo_str
 
@@ -371,6 +387,7 @@ def _importar_addons(
 
             func_render = getattr(modulo, "render", None)
             if not callable(func_render):
+                sys.modules.pop(nome_modulo, None)
                 erros_importacao.append(
                     {
                         "arquivo": caminho_py.name,
@@ -395,6 +412,7 @@ def _importar_addons(
                 }
             )
         except Exception:
+            sys.modules.pop(nome_modulo, None)
             erros_importacao.append(
                 {
                     "arquivo": caminho_py.name,

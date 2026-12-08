@@ -107,11 +107,25 @@ def _validar_codigo_extensao(conteudo_bytes: bytes, nome_arquivo: str) -> Tuple[
     except SyntaxError as exc:
         return False, f"Erro de sintaxe na linha {exc.lineno}: {exc.msg}"
 
+    aliases_st = {"st", "streamlit"}
+    for node in ast.walk(arvore):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "streamlit":
+                    aliases_st.add(alias.asname or alias.name)
+                elif alias.name in ("streamlit.sidebar", "streamlit.rerun"):
+                    attr_bloq = alias.name.split(".", 1)[1]
+                    return (
+                        False,
+                        f"A extensão '{nome_arquivo}' utiliza `st.{attr_bloq}`, "
+                        "o que é proibido pela arquitetura do lab-suite.",
+                    )
+
     for node in ast.walk(arvore):
         if (
             isinstance(node, ast.Attribute)
             and isinstance(node.value, ast.Name)
-            and node.value.id == "st"
+            and node.value.id in aliases_st
             and node.attr in ("sidebar", "rerun")
         ):
             return (
@@ -176,6 +190,12 @@ def _carregar_extensoes(pasta: Path) -> Tuple[List[Dict[str, Any]], List[Dict[st
             continue
         nome_mod = f"report_extensions.{caminho_py.stem}"
         try:
+            conteudo_bytes = caminho_py.read_bytes()
+            valido_ast, msg_ast = _validar_codigo_extensao(conteudo_bytes, caminho_py.name)
+            if not valido_ast:
+                erros.append({"arquivo": caminho_py.name, "erro": msg_ast})
+                continue
+
             spec = importlib.util.spec_from_file_location(nome_mod, str(caminho_py))
             if spec is None or spec.loader is None:
                 erros.append({"arquivo": caminho_py.name, "erro": "Spec importlib inválida."})
@@ -953,6 +973,38 @@ def _ao_limpar_registros_relatorio(*, estado: Optional[MutableMapping[str, Any]]
     _podar_chaves_corr_orfas((), store=alvo)
 
 
+def _clonar_contexto_extensao(contexto: Mapping[str, Any]) -> Dict[str, Any]:
+    """Cria cópia isolada de `contexto_extensao` para impedir mutações entre extensões."""
+    copia: Dict[str, Any] = {}
+    for k, v in contexto.items():
+        if isinstance(v, pd.DataFrame):
+            copia[k] = v.copy(deep=True)
+        elif isinstance(v, list):
+            copia[k] = list(v)
+        elif isinstance(v, dict):
+            copia[k] = dict(v)
+        else:
+            copia[k] = v
+    return copia
+
+
+def _executar_extensao_isolada(
+    ext: Mapping[str, Any],
+    contexto_extensao: Mapping[str, Any],
+    cfg_plot: Mapping[str, Any],
+) -> None:
+    """Executa uma extensão com cópias isoladas e fecha figuras abertas caso haja exceção."""
+    figs_antes = set(plt.get_fignums())
+    try:
+        ext["render_fn"](_clonar_contexto_extensao(contexto_extensao), dict(cfg_plot))
+    except Exception as exc:
+        for fnum in set(plt.get_fignums()) - figs_antes:
+            plt.close(fnum)
+        st.error(f"Erro na execução da extensão `{ext['filename']}`: {exc}")
+        with st.expander("Ver traceback", expanded=False):
+            st.code(traceback.format_exc(), language="python")
+
+
 def render(cfg_plot: dict) -> None:
     usar_virgula = bool(cfg_plot.get("usar_virgula", True))
     cabecalho_secao("Relatório Consolidado por Amostra & Extensões de Pesquisa")
@@ -1382,9 +1434,4 @@ def render(cfg_plot: dict) -> None:
         with st.expander(f"🔬 {ext['title']} (`{ext['filename']}`)", expanded=True):
             if ext["description"]:
                 st.caption(ext["description"])
-            try:
-                ext["render_fn"](contexto_extensao, cfg_plot)
-            except Exception as exc:
-                st.error(f"Erro na execução da extensão `{ext['filename']}`: {exc}")
-                with st.expander("Ver traceback", expanded=False):
-                    st.code(traceback.format_exc(), language="python")
+            _executar_extensao_isolada(ext, contexto_extensao, cfg_plot)

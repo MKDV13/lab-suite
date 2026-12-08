@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """
 tests/test_auditoria_bloco6.py
-Testes de regressão para a Parte A (itens 1 a 4 — Críticos) da auditoria técnica
-do Bloco 6 (`community_addons/addon_egt_transferencia.py` e
-`report_extensions/metricas_opv_fotoresposta.py`).
+Testes de regressão para as Partes A e B (itens 1 a 8) da auditoria técnica
+do Bloco 6 (`community_addons/addon_egt_transferencia.py`,
+`report_extensions/metricas_opv_fotoresposta.py`,
+`addons/addon_relatorio_consolidado.py` e `app.py`).
 """
 
 from __future__ import annotations
@@ -27,7 +28,10 @@ RAIZ_PROJETO = Path(__file__).resolve().parents[1]
 if str(RAIZ_PROJETO) not in sys.path:
     sys.path.insert(0, str(RAIZ_PROJETO))
 
+import app as app_mod  # noqa: E402
+from addons import addon_relatorio_consolidado as rel  # noqa: E402
 from community_addons import addon_egt_transferencia as egt  # noqa: E402
+from core.addon_utils import namespace_estado  # noqa: E402
 from core.lote import SubResultado  # noqa: E402
 from core.parsers import OpcoesParser  # noqa: E402
 from core.presets_export import PacoteExportacaoZip  # noqa: E402
@@ -343,3 +347,258 @@ class TestItem4ResetCheckboxApenasCruzadas:
         assert checkbox_calls == [{"key": "ext_opv_foto_apenas_cruzadas", "value": False, "disabled": True}]
         assert len(df_renderizados) == 1
         assert list(df_renderizados[0]["Amostra"]) == ["A1", "A2"]
+
+
+class TestItem5RcParamsEFechamentoFigurasEGT:
+    def test_legenda_isolada_preserva_rcparams_e_excecoes_nao_vazam_figuras(self):
+        cfg = _cfg_teste()
+        c1 = _curva_quadratica_egt(arquivo="a.csv", amostra="A1", aba="Data", vds=0.5)
+        c2 = _curva_quadratica_egt(arquivo="b.csv", amostra="A2", aba="Data", vds=0.5)
+        r1 = egt.analisar_curva_egt(c1)
+        r2 = egt.analisar_curva_egt(c2)
+
+        plt.rcParams["font.family"] = ["sans-serif"]
+        plt.rcParams["mathtext.fontset"] = "dejavusans"
+        try:
+            cfg_serif = dict(cfg, font_family="serif")
+            fig_leg = egt.plotar_legenda_isolada([r1], cfg_serif)
+            plt.close(fig_leg)
+            assert plt.rcParams["font.family"] == ["sans-serif"]
+            assert plt.rcParams["mathtext.fontset"] == "dejavusans"
+        finally:
+            plt.rcParams["font.family"] = ["sans-serif"]
+            plt.rcParams["mathtext.fontset"] = "dejavusans"
+
+        # Exceção dentro de plotar_transferencia_double_y fecha a figura
+        with pytest.raises(ValueError):
+            egt.plotar_transferencia_double_y([r1], cfg, legenda_loc="posicao_invalida_xyz")
+        assert plt.get_fignums() == []
+
+        # Exceção no passo 3 de construir_pacote_zip_egt fecha as figuras 1 e 2 já criadas
+        df_res = egt.montar_tabela_resumo_egt([r1, r2], usar_virgula=False)
+        with pytest.raises(ValueError, match="modo_comparacao"):
+            egt.construir_pacote_zip_egt([r1, r2], df_res, cfg, opts_plot={"cmp_modo": "invalido"})
+        assert plt.get_fignums() == []
+
+        # Exceção em _egt_lote_figura_grupo após plotar_transferencia_double_y fecha a figura
+        sub1 = SubResultado(dados={"resultado": r1, "params": {}})
+        with patch.object(egt, "plotar_evolucao_vds", wraps=egt.plotar_evolucao_vds):
+            with pytest.raises(ValueError):
+                egt._egt_lote_figura_grupo([("A1", sub1)], "transferencia_double_y", {"font_labels": "nao_int"})  # type: ignore[dict-item]
+        assert plt.get_fignums() == []
+
+        # Exceção em adicionar_figura dentro de _egt_lote_zip_extra fecha fig_leg e fig_cmp
+        class _PacoteErro:
+            def __init__(self, fail_on: str):
+                self.fail_on = fail_on
+
+            def adicionar_csv(self, *args, **kwargs):
+                pass
+
+            def adicionar_figura(self, nome, fig, fechar=True):
+                if self.fail_on in nome:
+                    raise RuntimeError("falha simulada no zip")
+                if fechar:
+                    plt.close(fig)
+
+            def registrar_aviso(self, *args, **kwargs):
+                pass
+
+        itens_subs = [("A1", [SubResultado(dados={"resultado": r1})]), ("A2", [SubResultado(dados={"resultado": r2})])]
+        with pytest.raises(RuntimeError, match="falha simulada"):
+            egt._egt_lote_zip_extra(_PacoteErro("egt_legenda"), itens_subs, cfg, {})
+        assert plt.get_fignums() == []
+
+        with pytest.raises(RuntimeError, match="falha simulada"):
+            egt._egt_lote_zip_extra(_PacoteErro("egt_comparacao"), itens_subs, cfg, {})
+        assert plt.get_fignums() == []
+
+
+class TestItem6SanitizacaoMetricasEPolaridadeManual:
+    def test_omite_nao_finitos_no_registro_e_bloqueia_mobilidade_com_polaridade_invertida(self):
+        # 1) <3 VGS distintos gera gm_max = nan, e vds = nan -> ambos omitidos em _metricas_e_unidades_egt
+        df_2v = pd.DataFrame(
+            {
+                "VGS": [0.0, 0.0, 1.0, 1.0, 1.0],
+                "IDS": [1e-8, 1e-8, 1e-5, 1e-5, 1e-5],
+            }
+        )
+        c_2v = egt.CurvaEGTCarregada(arquivo="t.csv", amostra="T", aba="Data", vds=float("nan"), df=df_2v)
+        r_2v = egt.analisar_curva_egt(c_2v)
+        met, unid, _ = egt._metricas_e_unidades_egt(r_2v)
+        assert "gm_max_ida_uS" not in met
+        assert "VDS_V" not in met
+        assert set(unid.keys()).issubset(set(met.keys()))
+        for v in met.values():
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                assert math.isfinite(v)
+
+        # 2) Override manual sobre curva decrescente para tipo-n (dir_on * slope < 0)
+        vgs_dec = np.linspace(0.0, 2.0, 25)
+        ids_dec = 1e-3 * np.exp(-2.5 * vgs_dec)
+        c_inv = egt.CurvaEGTCarregada(
+            arquivo="inv.csv",
+            amostra="Inv",
+            aba="Data",
+            vds=0.5,
+            df=pd.DataFrame({"VGS": vgs_dec, "IDS": ids_dec}),
+        )
+        r_inv = egt.analisar_curva_egt(
+            c_inv,
+            tipo_canal="n",
+            faixa_ss_ida=(0.2, 1.8),
+            faixa_vth_ida=(0.2, 1.8),
+            w=30.0,
+            l=50.0,
+            unidade_w="mm",
+            unidade_l="µm",
+            ci=10.0,
+        )
+        assert r_inv.ida.ss_ajuste is not None
+        assert math.isnan(r_inv.ida.ss_ajuste.valor_parametro)
+        assert math.isnan(r_inv.ida.ss_ajuste.slope)
+        assert r_inv.ida.vth_ajuste is not None
+        assert math.isnan(r_inv.ida.vth_ajuste.valor_parametro)
+        assert math.isnan(r_inv.ida.vth_ajuste.slope)
+        assert r_inv.ida.mobilidade is None
+        assert any("polaridade" in av.lower() for av in r_inv.avisos)
+
+
+class TestItem7SlidersGradeEPodaEstadoEGT:
+    def test_sliders_vgs_constante_sanitizacao_assinatura_grade_e_poda_estado(self):
+        # 1) Slider com VGS constante (v_max <= v_min) retorna None e limpa chave obsoleta
+        store_sl = {"egt_ovr_ss_ida_rng_abc": (-1.0, 2.0)}
+        est = namespace_estado("egt", store=store_sl)
+        assert egt._sanitizar_intervalo_slider_egt(est, "ovr_ss_ida_rng_abc", 1.0, 1.0, (1.0, 1.0)) is None
+        assert not est.has("ovr_ss_ida_rng_abc")
+
+        # 2) Slider após troca de arquivo (intervalo antigo fora de [v_min, v_max]) é sanitizado
+        est.set("ovr_vth_ida_rng_abc", (-5.0, 1.5))
+        res_sl = egt._sanitizar_intervalo_slider_egt(est, "ovr_vth_ida_rng_abc", 0.0, 3.0, (0.5, 2.0))
+        assert res_sl == (0.5, 2.0)
+        assert est.get("ovr_vth_ida_rng_abc") == (0.0, 1.5)
+
+        # Intervalo salvo completamente fora do novo domínio reverte para default válido
+        est.set("ovr_vth_ida_rng_abc", (-5.0, -1.0))
+        egt._sanitizar_intervalo_slider_egt(est, "ovr_vth_ida_rng_abc", 0.0, 3.0, (0.5, 2.0))
+        assert est.get("ovr_vth_ida_rng_abc") == (0.5, 2.0)
+
+        # 3) Sanitização de células numéricas de W/L/Canais/Ci (sem OverflowError)
+        assert egt._sanitizar_canais_egt(float("inf")) == 1
+        assert egt._sanitizar_canais_egt(float("nan")) == 1
+        assert egt._sanitizar_canais_egt(True) == 1
+        assert egt._sanitizar_canais_egt(4.0) == 4
+        assert egt._sanitizar_celula_float_pos_egt(float("inf")) is None
+        assert egt._sanitizar_celula_float_pos_egt(-2.0) is None
+        assert egt._sanitizar_celula_float_pos_egt(15.0) == pytest.approx(15.0)
+
+        # 4) Assinatura da grade muda com dados, preset e unidades
+        c_base = _curva_quadratica_egt(arquivo="a.csv", amostra="A", aba="Data", vds=0.5)
+        df_alt = c_base.df.copy()
+        df_alt["IDS"] = df_alt["IDS"] * 3.0
+        c_alt = egt.CurvaEGTCarregada(arquivo="a.csv", amostra="A", aba="Data", vds=0.5, df=df_alt)
+
+        ag0 = egt._assinatura_grade_egt([c_base], preset_geo="personalizado", unidade_w="mm", unidade_l="µm", unidade_ci="µF/cm²")
+        assert egt._assinatura_grade_egt([c_alt], preset_geo="personalizado", unidade_w="mm", unidade_l="µm", unidade_ci="µF/cm²") != ag0
+        assert egt._assinatura_grade_egt([c_base], preset_geo="ossila_ito_ide", unidade_w="mm", unidade_l="µm", unidade_ci="µF/cm²") != ag0
+        assert egt._assinatura_grade_egt([c_base], preset_geo="personalizado", unidade_w="µm", unidade_l="µm", unidade_ci="µF/cm²") != ag0
+
+        # 5) Poda de chaves órfãs (grade_curvas_*, ovr_*) e cache_zip
+        store_poda = {
+            "egt_grade_curvas_comparacao_old": "x",
+            "egt_grade_curvas_comparacao_new": "y",
+            "egt_ovr_ss_ida_on_cidold": True,
+            "egt_ovr_ss_ida_rng_cidold": (0.1, 0.5),
+            "egt_ovr_ss_ida_on_cidativo": True,
+            "egt_ovr_ss_ida_rng_cidativo": (0.2, 0.8),
+            "egt_cache_zip": ("h", b"zip", "p.zip"),
+            "egt_modo": "Modo 1",
+        }
+        est_poda = namespace_estado("egt", store=store_poda)
+        egt._podar_estado_egt(
+            est_poda,
+            chave_grade_ativa="grade_curvas_comparacao_new",
+            cids_ativos=["cidativo"],
+            limpar_zip=True,
+            store=store_poda,
+        )
+        assert "egt_grade_curvas_comparacao_old" not in store_poda
+        assert "egt_grade_curvas_comparacao_new" in store_poda
+        assert "egt_ovr_ss_ida_on_cidold" not in store_poda
+        assert "egt_ovr_ss_ida_rng_cidold" not in store_poda
+        assert "egt_ovr_ss_ida_on_cidativo" in store_poda
+        assert "egt_cache_zip" not in store_poda
+        assert store_poda["egt_modo"] == "Modo 1"
+
+
+class TestItem8ValidacaoASTSysModulesEExtensoes:
+    def test_ast_bloqueia_alias_sidebar_rerun_limpa_sys_modules_e_isola_extensoes(self, tmp_path):
+        # 1) app.validar_codigo_addon bloqueia st.rerun() e alias import streamlit as s
+        for codigo in (
+            "import streamlit as st\ndef render(cfg):\n    st.rerun()\n",
+            "import streamlit as s\ndef render(cfg):\n    s.sidebar.write(1)\n",
+            "import streamlit as s\ndef render(cfg):\n    s.rerun()\n",
+            "from streamlit import rerun\ndef render(cfg):\n    rerun()\n",
+            "import streamlit.sidebar\ndef render(cfg):\n    pass\n",
+        ):
+            ok, msg = app_mod.validar_codigo_addon(codigo.encode("utf-8"), "addon_teste.py")
+            assert ok is False
+            assert "proibido" in msg.lower()
+
+        # 2) app._importar_addons remove módulo de sys.modules em erro de exec_module e em render ausente
+        pasta_mods = tmp_path / "mods_quebrados"
+        pasta_mods.mkdir()
+        (pasta_mods / "addon_boom.py").write_text("X = 1\nraise RuntimeError('falha')\n", encoding="utf-8")
+        (pasta_mods / "addon_sem_render.py").write_text("TITLE = 'X'\n", encoding="utf-8")
+
+        pref = "addons_tmp_bloco6_audit"
+        mods, errs = app_mod._importar_addons(pasta_mods, limpar_core=False, prefixo_modulo=pref)
+        assert mods == []
+        assert len(errs) == 2
+        assert f"{pref}.addon_boom" not in sys.modules
+        assert f"{pref}.addon_sem_render" not in sys.modules
+
+        # 3) _validar_codigo_extensao e _carregar_extensoes bloqueiam alias sidebar/rerun diretamente da pasta
+        pasta_ext = tmp_path / "exts"
+        pasta_ext.mkdir()
+        (pasta_ext / "ext_alias_bad.py").write_text(
+            "import streamlit as s\n\ndef render_extensao(contexto, cfg_plot):\n    s.sidebar.write('x')\n    s.rerun()\n",
+            encoding="utf-8",
+        )
+        exts_carregadas, errs_ext = rel._carregar_extensoes(pasta_ext)
+        assert exts_carregadas == []
+        assert len(errs_ext) == 1
+        assert "proibido" in errs_ext[0]["erro"].lower()
+
+        # 4) _clonar_contexto_extensao isola DataFrames/listas e _executar_extensao_isolada fecha figuras em exceção
+        df_orig = pd.DataFrame({"Amostra": ["A1"], "Val": [1.0]})
+        ctx_orig = {
+            "df_consolidado": df_orig,
+            "amostras": ["A1"],
+            "tecnicas": ["I×V"],
+        }
+        cfg_orig = _cfg_teste()
+
+        def _ext_mutadora_e_com_erro(ctx, cfg):
+            ctx["df_consolidado"].loc[0, "Val"] = 999.0
+            ctx["amostras"].append("INVADIDA")
+            cfg["fig_w"] = 99.0
+            plt.figure()
+            raise RuntimeError("erro proposital na extensao")
+
+        with (
+            patch.object(rel.st, "error"),
+            patch.object(rel.st, "expander"),
+            patch.object(rel.st, "code"),
+        ):
+            rel._executar_extensao_isolada(
+                {"filename": "ext_err.py", "render_fn": _ext_mutadora_e_com_erro},
+                ctx_orig,
+                cfg_orig,
+            )
+
+        assert float(df_orig.loc[0, "Val"]) == pytest.approx(1.0)
+        assert ctx_orig["amostras"] == ["A1"]
+        assert cfg_orig["fig_w"] == pytest.approx(6.4)
+        assert plt.get_fignums() == []
+
