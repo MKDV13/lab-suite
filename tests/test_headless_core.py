@@ -29,6 +29,7 @@ if str(RAIZ_PROJETO) not in sys.path:
 
 MODULOS_HEADLESS = [
     "core.estilo",
+    "core.upload_store",
     "core.parsers",
     "core.presets_export",
     "core.plotting",

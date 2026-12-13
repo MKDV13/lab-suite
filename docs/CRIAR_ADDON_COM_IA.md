@@ -15,7 +15,7 @@ O contexto ideal varia conforme o tipo de ferramenta de IA que você está usand
 | **Referência visual *(altamente recomendado)*** | **1 a 2 prints de gráficos prontos** (do Origin, Excel ou artigo científico). | **1 a 2 prints de gráficos prontos** (arrastados/anexados na conversa). | Faz a IA acertar de primeira escalas (`linear` vs. `log`), unidades, posição de legendas, agrupamento de curvas e formato dos eixos. |
 | **Fórmulas e cálculos *(opcional)*** | Foto de caderno, print de artigo ou explicação informal no texto. | Foto de caderno, print de artigo ou explicação informal no texto. | Evita ambiguidade em derivadas, normalizações, áreas ou definições físicas específicas do seu grupo. |
 
-> **Nota sobre planilhas Excel (`.xlsx`):** se enviar dados em `.xlsx`, avise a IA se o arquivo tem várias abas ou linhas de cabeçalho deslocadas. No `lab-suite`, a leitura nativa cobre `.csv`, `.txt`, `.tsv` e `.dat`; arquivos `.xlsx`/`.xls` funcionam quando o pacote opcional `openpyxl` está instalado no ambiente Python (caso contrário, basta exportar a planilha como `.csv`).
+> **Nota sobre planilhas Excel (`.xls` / `.xlsx`):** se enviar dados em planilhas Excel, avise a IA se o arquivo tem várias abas ou linhas de cabeçalho deslocadas. No `lab-suite`, a leitura nativa cobre `.csv`, `.txt`, `.tsv`, `.dat` e `.xls` (via `xlrd`, já incluso em `requirements.txt`); arquivos `.xlsx` funcionam quando o pacote opcional `openpyxl` está instalado no ambiente Python (caso contrário, basta exportar a planilha como `.csv`).
 
 ---
 
@@ -54,7 +54,7 @@ Quero criar um novo add-on para o `lab-suite` seguindo estritamente as regras do
 Antes de escrever código, leia `AGENTS.md`, `addons/_template_addon.py` e `community_addons/README.md` no repositório.
 
 Dados do novo módulo:
-- Nome na aba e ordem sugerida: `[ex.: Transistores Sustentáveis (OFET)]`, arquivo `[ex.: community_addons/addon_ofet_transistores.py — em snake_case, sem numeração fixa e sem _ inicial; se for apenas privado/local, use addons/addon_<nome>.py]`, `ORDER = [ex.: 70]`.
+- Nome na aba e ordem sugerida: `[ex.: Transistores Sustentáveis (OFET)]`, arquivo `[ex.: community_addons/addon_ofet_transistores.py — em snake_case, sem numeração fixa e sem _ inicial; se for apenas privado/local, use addons/addon_<nome>.py]`, `ORDER = [ex.: 90]`.
 
 1. O que é o experimento:
 [Explique brevemente a técnica, o equipamento e o tipo de amostra.]
@@ -72,8 +72,8 @@ Dados do novo módulo:
 [Informe se há cabeçalhos extras do equipamento, variações no nome das colunas, ida e volta na mesma tabela, ou padrões no nome do arquivo para inferir amostra/condição.]
 
 Requisitos técnicos e de entrega:
-- Baseie-se em `addons/_template_addon.py` e reutilize `core/addon_utils.py` e `core/presets_export.py`.
-- Separe funções puras de cálculo/plotagem da UI (`render(cfg_plot)`), sem `st.sidebar`, sem caminhos locais hardcoded e respeitando `cfg_plot`.
+- Baseie-se em `addons/_template_addon.py` e reutilize `core/addon_utils.py`, `core/ui.py` (`painel_entrada`/`uploader_arquivos`) e `core/presets_export.py`.
+- Separe funções puras de cálculo/plotagem da UI (`render(cfg_plot)`), sem `st.sidebar`, sem caminhos locais hardcoded, sem imports privados (`_...`) de `core/`, fechando figuras Matplotlib em `try...finally: plt.close(fig)` e respeitando `cfg_plot`.
 - Salve o módulo diretamente em `community_addons/addon_<nome>.py` (pronto para commitar em uma branch e abrir Pull Request), sem alterar `app.py`, `core/`, add-ons existentes em `addons/` nem `requirements.txt` sem necessidade.
 - Atualize a tabela-catálogo em `community_addons/README.md` (`Arquivo`, `Técnica / Área`, `Autor`, `Dependências Extras`, `Descrição`).
 - Escreva testes unitários das funções puras em `tests/test_<nome>.py` importando de `community_addons.addon_<nome>` e valide tudo com `.venv\Scripts\python.exe -m pytest tests -v`.
@@ -81,7 +81,7 @@ Requisitos técnicos e de entrega:
 
 ### Exemplo Breve Preenchido *(Transistores Sustentáveis / OFET)*
 
-> - **Aba / arquivo:** `Transistores (OFET)`, arquivo `community_addons/addon_ofet_transistores.py` *(nome descritivo em `snake_case`, sem numeração fixa e sem `_` inicial)*, `ORDER = 70`. Testes em `tests/test_ofet_transistores.py` importando de `community_addons.addon_ofet_transistores`, mais linha adicionada no catálogo de `community_addons/README.md`.
+> - **Aba / arquivo:** `Transistores (OFET)`, arquivo `community_addons/addon_ofet_transistores.py` *(nome descritivo em `snake_case`, sem numeração fixa e sem `_` inicial)*, `ORDER = 90`. Testes em `tests/test_ofet_transistores.py` importando de `community_addons.addon_ofet_transistores`, mais linha adicionada no catálogo de `community_addons/README.md`.
 > - **1. Experimento:** Caracterização elétrica de transistores orgânicos biodegradáveis (curvas de transferência $I_d \times V_g$ com varredura ida/volta e curvas de saída $I_d \times V_d$ em diferentes $V_g$).
 > - **2. Colunas:** `Vg` (V), `Vd` (V), `Id` (A) e `Ig` (A). Nos gráficos de transferência em escala log, plotar $|I_d|$ em A; na curva de saída, mostrar $I_d$ em µA.
 > - **3. Gráficos *(prints anexos)*:**
@@ -118,12 +118,13 @@ O `app.py` **não** carrega os módulos de `community_addons/` automaticamente a
 1. Inicie a aplicação:
    - **Windows:** dê dois cliques em `Iniciar_Suite.bat` (ou rode `.venv\Scripts\streamlit.exe run app.py`).
    - **Linux / macOS:** ative a `.venv` e rode `.venv/bin/streamlit run app.py`.
-2. Escolha uma das duas formas para carregar o add-on temporariamente na interface:
-   - **Opção 1 (pela interface):** na barra lateral esquerda, abra **🧩 Instalar / Gerenciar Add-ons**, selecione `community_addons/addon_<nome>.py` e clique em **📥 Validar e Instalar Add-on(s)**.
-   - **Opção 2 (cópia temporária manual):** copie `community_addons/addon_<nome>.py` para `addons/addon_<nome>.py` e clique em **🔄 Recarregar Pasta addons/** na barra lateral.
+2. Escolha uma das formas abaixo para carregar o add-on na interface:
+   - **Opção 1 (recomendada — sem copiar arquivos):** na barra lateral esquerda, abra **🌐 Biblioteca da Comunidade** e habilite o seu add-on diretamente a partir de `community_addons/`.
+   - **Opção 2 (instalador da interface):** em **🧩 Instalar / Gerenciar Add-ons**, selecione `community_addons/addon_<nome>.py` e clique em **📥 Validar e Instalar Add-on(s)**.
+   - **Opção 3 (cópia temporária manual):** copie `community_addons/addon_<nome>.py` para `addons/addon_<nome>.py` e clique em **🔄 Recarregar Pasta addons/** na barra lateral.
 3. Confirme que a nova aba aparece na posição definida por `ORDER`, teste com 2 ou 3 arquivos reais e confira os gráficos, presets visuais e o botão **📦 Gerar Pacote Consolidado (.ZIP)**.
 
-> **Importante antes do commit:** as duas opções acima criam uma cópia local em `addons/addon_<nome>.py` apenas para o teste interativo. Se você corrigir algo durante o teste, garanta que a versão final está salva em `community_addons/addon_<nome>.py` e **apague a cópia temporária de `addons/` antes de fazer o `git commit`**, mantendo versionado apenas o arquivo de `community_addons/`.
+> **Importante antes do commit:** se você usou as **Opções 2 ou 3**, elas criam uma cópia local em `addons/addon_<nome>.py` apenas para o teste interativo. Garanta que a versão final está salva em `community_addons/addon_<nome>.py` e **apague a cópia temporária de `addons/` antes de fazer o `git commit`**, mantendo versionado apenas o arquivo de `community_addons/`.
 
 ### Passo C — Rodar a validação automática (`pytest`)
 No terminal, dentro da pasta do repositório, execute:
@@ -138,7 +139,7 @@ No terminal, dentro da pasta do repositório, execute:
 
 *(Se o `pytest` ainda não estiver instalado na `.venv`, instale uma única vez antes com `.venv\Scripts\python.exe -m pip install -r requirements-dev.txt`.)*
 
-O teste [`tests/test_addon_contract.py`](../tests/test_addon_contract.py) valida automaticamente todos os arquivos de `addons/` e de `community_addons/` (e também roda automaticamente no GitHub Actions em todo Pull Request para `main`):
+O teste [`tests/test_addon_contract.py`](../tests/test_addon_contract.py) valida automaticamente todos os arquivos de `addons/` e de `community_addons/`, e [`tests/test_headless_core.py`](../tests/test_headless_core.py) bloqueia imports privados cruzados (`from core.<mod> import _...`) — ambos rodam no GitHub Actions em todo Pull Request para `main`:
 - se o módulo importa sem erros no `app.py`;
 - se `TITLE`, `ICON`, `ORDER` e `render(cfg_plot)` estão definidos com os tipos corretos;
 - se não há nenhuma chamada proibida a `st.sidebar`.

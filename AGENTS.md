@@ -8,16 +8,18 @@ Este arquivo define as regras inegociáveis para criar ou manter módulos na pla
 
 - `app.py`: carregador dinâmico (`_listar_arquivos_addons`, `_importar_addons`), ignora arquivos iniciados por `_`, ordena abas por `(ORDER, TITLE.lower(), filename)`, envolve cada `render(cfg_plot)` em `@st.fragment`, gerencia a barra lateral global (`render_sidebar_global`) e descarta `core` / `core.*` de `sys.modules` a cada reimportação.
 - `core/`: motor compartilhado da suíte:
-  - `core/addon_utils.py`: estado isolado, leitura tabular flexível, extração/edição de metadados, presets na UI, estilo OriginPro, tratamento de erros e exportação `.zip`.
-  - `core/presets_export.py`: presets visuais, paletas (incluindo Okabe-Ito e Paul Tol para daltonismo) e `PacoteExportacaoZip` / `empacotar_zip_em_memoria`.
-  - `core/ui.py` & `core/plotting.py`: componentes visuais (`painel_entrada`, `cabecalho_secao`, `linha_metricas`, `sessao_resultados`, `aplicar_estilo_origin`, `legenda_origin`, `botao_download_csv`, `botao_download_figura`, `fmt_num`, `fmt_cientifico`).
+  - `core/addon_utils.py`: estado isolado, leitura tabular flexível, metadados, presets na UI, estilo OriginPro e exportação `.zip`.
+  - `core/estilo.py` & `core/presets_export.py`: motor puro/headless de estilo OriginPro, formatação numérica, paletas acessíveis (Okabe-Ito, Paul Tol) e `PacoteExportacaoZip`.
+  - `core/ui.py` & `core/plotting.py`: `painel_entrada`, `uploader_arquivos`, `render_controle_series`, `cabecalho_secao`, `linha_metricas`, `sessao_resultados`, `botao_download_csv`/`figura` e `aplicar_estilo_origin`/`fmt_num`.
+  - `core/upload_store.py`: persistência headless em sessão para uploads (`_suite_uploads_sessao`) e parâmetros fixos (`_suite_params_sessao`) apenas com tipos primitivos.
   - `core/parsers.py`: detector multi-dialeto de tabelas científicas (`ler_arquivo_cientifico`, `OpcoesParser`).
-  - `core/resultados.py`, `core/lote.py`, `core/lote_tecnicas.py`: registro consolidado entre abas (`addon_relatorio_consolidado.py`) e processamento em lote (`addon_lote_amostras.py`). O motor de lote descobre as técnicas dinamicamente via `get_batch_spec()` nos add-ons ativos (`core/lote_tecnicas.py` atua apenas como fachada fina de descoberta em `addons/` e retrocompatibilidade).
-  - `core/eis_core.py`, `core/iv_core.py`: núcleos quantitativos puros (EIS e I×V DC universal).
-- `addons/`: módulos ativos carregados como abas sem numeração no nome do arquivo (`addon_iv_dc.py`, `addon_it_transiente.py`, `addon_eis_solartron.py`, `addon_zview_preditor.py`, `addon_uvvis.py`, `addon_eis_quantitativo.py`, `addon_impedancia_solartron.py` com `ORDER` `10`..`80`; `addon_lote_amostras.py` com `ORDER = 980`; `addon_relatorio_consolidado.py` com `ORDER = 990`) e template oficial `addons/_template_addon.py`.
-  - **Regra de nomenclatura:** novos módulos **não devem** usar numeração fixa no nome do arquivo (use apenas nome descritivo em `snake_case`, sem `_` inicial, ex.: `addon_ofet_transistores.py`), controlando a posição da aba exclusivamente por `ORDER` (faixa livre `70`–`970`).
-- `community_addons/`: biblioteca opcional de add-ons da comunidade (`community_addons/README.md`). **Não** é carregada automaticamente pelo `app.py` (o usuário instala sob demanda copiando para `addons/` ou pela barra lateral), mas é validada automaticamente por `tests/test_addon_contract.py`.
-- `tests/`: suíte `pytest` (`tests/test_addon_contract.py`, `tests/test_addon_utils.py`, `tests/test_presets_export.py`, `tests/test_eis_core.py`, `tests/test_iv_core.py`, `tests/test_parsers.py`).
+  - `core/resultados.py`, `core/eis_share.py`, `core/ui_theme.py`, `core/versao.py`, `core/lote.py`, `core/lote_tecnicas.py`: registro consolidado entre abas, compartilhamento EIS, temas/preferências e motor de lote dinâmico via `get_batch_spec()`.
+  - `core/eis_core.py`, `core/iv_core.py`, `core/it_core.py`, `core/uvvis_core.py`: núcleos quantitativos puros (EIS, I×V, I×t e UV-Vis).
+- `addons/`: módulos ativos carregados como abas sem numeração no arquivo (`addon_iv_dc.py`, `addon_it_transiente.py`, `addon_eis_solartron.py`, `addon_zview_preditor.py`, `addon_uvvis.py`, `addon_eis_quantitativo.py`, `addon_impedancia_solartron.py` com `ORDER` `10`–`80`; `addon_lote_amostras.py` `980`; `addon_relatorio_consolidado.py` `990`; `addon_montador_paineis.py` `995`) e `addons/_template_addon.py`.
+  - **Regra de nomenclatura:** novos módulos **não devem** usar numeração fixa no nome do arquivo (use `snake_case`, sem `_` inicial, ex.: `addon_ofet_transistores.py`), controlando a posição da aba por `ORDER` (faixa livre `90`–`970`; `70` é usado pelo EGT comunitário).
+- `community_addons/`: biblioteca opcional de add-ons da comunidade (`community_addons/README.md`), ativável pela barra lateral (**🌐 Biblioteca da Comunidade**) sem copiar para `addons/` e validada por `tests/test_addon_contract.py`.
+- `report_extensions/`: scripts opcionais acopláveis ao Relatório Consolidado (`addon_relatorio_consolidado.py`).
+- `tests/`: suíte `pytest` cobrindo contratos (`test_addon_contract.py`), pureza *headless* (`test_headless_core.py`), persistência (`test_persistencia_uploads.py`, `test_persistencia_parametros.py`), núcleos, parsers, lote e casos de borda.
 - `docs/`: `docs/CRIANDO_ADDONS.md` e `docs/CRIAR_ADDON_COM_IA.md`.
 - `.github/`: CI automatizado em `.github/workflows/tests.yml` (`push` e `pull_request` para `main`) e `.github/PULL_REQUEST_TEMPLATE.md`.
 
@@ -29,7 +31,7 @@ Todo módulo em `addons/addon_<tecnica>.py` ou `community_addons/addon_<tecnica>
 
 1. `TITLE`: `str` não vazia (ex.: `"7. Transistores (OFET)"`).
 2. `ICON`: `str` não vazia (ex.: `"🔌"`).
-3. `ORDER`: `int` ou `float` finito, **nunca `bool`** (ex.: `70`).
+3. `ORDER`: `int` ou `float` finito, **nunca `bool`** (ex.: `90`).
 4. `def render(cfg_plot: dict) -> None:` aceitando ao menos 1 parâmetro posicional (`cfg_plot`).
 
 **Ponto de partida obrigatório:** copie e adapte [`addons/_template_addon.py`](addons/_template_addon.py). Não invente uma estrutura paralela do zero.
@@ -48,19 +50,20 @@ Para que um add-on (oficial em `addons/` ou comunitário ativo em `community_add
 ## 3. Regras Inegociáveis e Proibições Estritas
 
 1. **PROIBIDO usar `st.sidebar` dentro de add-ons.**
-   - `tests/test_addon_contract.py` falha automaticamente via inspeção AST (`_usa_st_sidebar`) se qualquer arquivo em `addons/` referenciar `st.sidebar`.
+   - `tests/test_addon_contract.py` falha por AST (`_usa_st_sidebar`) em `addons/` e `community_addons/`; os validadores AST de `app.py` e `addon_relatorio_consolidado.py` também bloqueiam `st.rerun` e aliases de `streamlit`.
    - Controles específicos da técnica devem ficar dentro da própria aba (`st.expander`, `st.columns`, `st.tabs`).
 2. **PROIBIDO usar caminhos locais hardcoded.**
    - Nunca leia ou grave em `C:\...`, `/Users/...` ou diretórios locais fixos.
-   - Toda entrada deve vir de memória via `painel_entrada(...)` / `st.file_uploader` (`arq.getvalue()`), e toda exportação deve usar `io.BytesIO` + `st.download_button`.
+   - Use `painel_entrada(...)` ou `uploader_arquivos(...)` (`persistir=True`) para arquivos analíticos em memória (`arq.getvalue()`), e exporte via `io.BytesIO` + `st.download_button`.
 3. **PROIBIDO chamar `st.rerun()` desnecessariamente.**
    - Cada aba já roda isolada em `@st.fragment` criado pelo `app.py`. Chamar `st.rerun()` sem motivo quebra o fluxo reativo do fragmento.
 4. **PROIBIDO guardar instâncias de classes customizadas em `st.session_state` (ou retorná-las de `@st.cache_data`).**
-   - Como `app.py` remove `core` e `core.*` de `sys.modules` ao recarregar, instâncias antigas causam erros de tipo/pickle. Armazene apenas tipos primitivos, `bytes`, `dict`, `list`, `tuple` ou `pd.DataFrame` (padrão de `render_botao_exportacao_zip`).
+   - Como `app.py` remove `core` e `core.*` de `sys.modules` ao recarregar, armazene apenas primitivos, `bytes`, `dict`, `list`, `tuple` ou `pd.DataFrame` (`core/upload_store.py` instancia `ArquivoEmMemoria` apenas fora do `session_state`).
 5. **OBRIGATÓRIO fechar figuras Matplotlib.**
-   - Chame `plt.close(fig)` após `st.pyplot(fig)` e mantenha `fechar_figuras=True` / `fechar=True` nas exportações para evitar vazamento de memória.
+   - Use `try...finally: plt.close(fig)` após `st.pyplot(fig)`, `try...except: plt.close(fig); raise` em plotadores puros, `fig.tight_layout()` (nunca `plt.tight_layout()` global) e `fechar_figuras=True` nas exportações.
 6. **Não altere add-ons existentes, `app.py` nem `core/`** ao criar um add-on novo, a menos que o usuário peça explicitamente (ex.: integração em lote). Nunca mute `cfg_plot` in-place.
-7. **Dependências oficiais (`requirements.txt`):** `streamlit`, `numpy`, `pandas`, `matplotlib`, `scipy`. Não adicione pacotes fora disso sem solicitação explícita; note que `.xlsx`/`.xls` em `ler_tabela_flexivel` depende opcionalmente de `openpyxl` e já emite aviso claro se ausente.
+7. **Dependências oficiais (`requirements.txt`):** `streamlit`, `numpy`, `pandas`, `matplotlib`, `scipy`, `xlrd`. `.xls` usa `xlrd` nativamente; apenas `.xlsx` depende do `openpyxl` opcional (que emite aviso se ausente).
+8. **Pureza *headless* de `core/` e zero imports privados cruzados:** módulos científicos/estruturais de `core/` devem importar com `sys.modules["streamlit"] = None`, e `from core.<mod> import _...` entre módulos é proibido em todo o repositório (`tests/test_headless_core.py`).
 
 ---
 
@@ -108,10 +111,18 @@ Use os utilitários já existentes e testados do repositório:
 - Presets disponíveis: `sidebar_global`, `artigo_nature_okabe`, `artigo_duplo_tol`, `tese_abnt`, `apresentacao_slides`, `impressao_pb`.
 - Paletas disponíveis: `origin_classico`, `okabe_ito`, `tol_bright`, `tol_muted`, `grayscale_pub`.
 
-### `core/ui.py` & `core/plotting.py`
-- `painel_entrada(...)`, `cabecalho_secao(...)`, `linha_metricas(...)`, `msg_sem_dados(...)`, `msg_aviso(...)`, `msg_erro_leitura(...)`, `legenda_origin(...)`.
-- `aplicar_estilo_origin(...)`, `botao_download_csv(...)`, `botao_download_figura(...)`, `fmt_num(...)`, `fmt_cientifico(...)`.
-- Opcional: `with sessao_resultados("Tecnica", "id_addon", cfg_efetivo, estado.key("reg")) as coletor:` para publicar métricas escalares no `addon_relatorio_consolidado.py`.
+### `core/estilo.py`, `core/ui.py` & `core/plotting.py`
+- `core/estilo.py`: `aplicar_estilo_origin`, `legenda_origin`, `fmt_num`, `fmt_cientifico`, `formatar_eixo_freq_bode` (100% *headless*, reexportados em `plotting.py`).
+- `core/ui.py`: `painel_entrada(...)`, `uploader_arquivos(...)`, `render_controle_series(...)`, `cabecalho_secao(...)`, `linha_metricas(...)`, `msg_sem_dados(...)`, `msg_aviso(...)`, `msg_erro_leitura(...)`.
+- `core/plotting.py`: `botao_download_csv(...)`, `botao_download_figura(...)`.
+- Opcional: `with sessao_resultados("Tecnica", "id_addon", cfg_efetivo, estado.key("reg")) as coletor:` para publicar no `addon_relatorio_consolidado.py`.
+
+### `core/upload_store.py` (Persistência entre Abas)
+- **Uploads (`_suite_uploads_sessao`):** automático em `painel_entrada`/`uploader_arquivos` (`persistir=True`, tetos de **50 MB/slot** e **150 MB globais**, somente primitivos em sessão + `ArquivoEmMemoria` efêmero na resolução).
+- **Parâmetros fixos (`_suite_params_sessao`):** persista apenas geometria, constantes físicas, `OpcoesParser` e opções fechadas de método (nunca sliders de domínio, `data_editor` ou seletores dinâmicos de arquivos):
+  - **Padrão A (widgets com `value=`/`index=`):** nunca pré-escreva `st.session_state[key]`; leia/sanitize via `obter_indice_opcao_sessao` / `obter_numero_sessao` / `obter_bool_sessao`, passe em `value=`/`index=` e grave o retorno via `salvar_param_sessao`.
+  - **Padrão B (somente widgets sem `value=`/`index=`):** restaure com `restaurar_widgets_sem_default_sessao` apenas quando `key not in st.session_state`.
+  - **Preservação e modos:** não limpe parâmetros fixos em *Limpar arquivos* ou `_podar_estado_*`; em add-ons bimodais, espelhe `modo_trabalho` em chave não-widget (`modo_salvo`) antes do `st.radio`.
 
 ---
 
@@ -138,7 +149,7 @@ Antes de considerar qualquer novo add-on ou modificação concluída:
    # Linux / macOS:
    .venv/bin/python -m pytest tests -v
    ```
-3. Confirme que `tests/test_addon_contract.py` e todos os demais testes passam sem falhas antes de responder ao usuário.
+3. Confirme que `tests/test_addon_contract.py`, `tests/test_headless_core.py` e todos os demais testes passam sem falhas antes de responder ao usuário.
 
 ---
 

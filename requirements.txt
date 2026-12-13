@@ -3,7 +3,7 @@
 # O Iniciar_Suite.bat confere este arquivo a cada inicializacao do servidor.
 # Use apenas ">=" ou "==" nas linhas (o conferidor ignora outros operadores).
 
-streamlit>=1.37    # app.py usa st.fragment; addon_eis_solartron usa st.rerun(scope="app")
+streamlit>=1.37    # app.py usa @st.fragment para isolamento por aba
 numpy>=1.24
 pandas>=2.0
 matplotlib>=3.7

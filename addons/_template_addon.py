@@ -10,7 +10,7 @@ Para criar um novo módulo (ex.: transistores orgânicos, DSC, TGA, perfilometri
   2. Mantenha o contrato obrigatório no topo do arquivo:
        - TITLE (str): nome exibido na aba
        - ICON  (str): ícone curto da aba
-       - ORDER (int | float): ordem de exibição da aba (ex.: 70)
+       - ORDER (int | float): ordem de exibição da aba (faixa livre `90`–`970`)
        - render(cfg_plot: dict) -> None: função principal de entrada
   3. Separe a lógica científica/física (funções puras testáveis no `pytest` sem
      Streamlit) da camada de interface (`_render_corpo` / `render`), mantendo
@@ -129,34 +129,38 @@ def plotar_curvas_template(
         figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.5))),
         dpi=150,
     )
-    lw, ms = estilo_serie_cfg(cfg_plot)
-    marcadores = ("o", "s", "^", "D", "v", "P", "X")
+    try:
+        lw, ms = estilo_serie_cfg(cfg_plot)
+        marcadores = ("o", "s", "^", "D", "v", "P", "X")
 
-    for idx, (rotulo, df, col_x, col_y) in enumerate(curvas):
-        pares = df[[col_x, col_y]].apply(pd.to_numeric, errors="coerce").dropna()
-        ax.plot(
-            pares[col_x].to_numpy(dtype=float),
-            pares[col_y].to_numpy(dtype=float),
-            linestyle="-",
-            marker=marcadores[idx % len(marcadores)],
-            color=cor_da_paleta(idx, cfg_plot),
-            linewidth=lw,
-            markersize=ms,
-            label=rotulo,
-            zorder=3,
+        for idx, (rotulo, df, col_x, col_y) in enumerate(curvas):
+            pares = df[[col_x, col_y]].apply(pd.to_numeric, errors="coerce").dropna()
+            ax.plot(
+                pares[col_x].to_numpy(dtype=float),
+                pares[col_y].to_numpy(dtype=float),
+                linestyle="-",
+                marker=marcadores[idx % len(marcadores)],
+                color=cor_da_paleta(idx, cfg_plot),
+                linewidth=lw,
+                markersize=ms,
+                label=rotulo,
+                zorder=3,
+            )
+
+        aplicar_estilo_figura(
+            fig,
+            ax,
+            cfg_plot,
+            xlabel=xlabel,
+            ylabel=ylabel,
+            titulo=titulo,
+            legenda_loc="best",
         )
-
-    aplicar_estilo_figura(
-        fig,
-        ax,
-        cfg_plot,
-        xlabel=xlabel,
-        ylabel=ylabel,
-        titulo=titulo,
-        legenda_loc="best",
-    )
-    fig.patch.set_facecolor("white")
-    return fig
+        fig.patch.set_facecolor("white")
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise
 
 
 # ------------------------------------------------------------------------------
@@ -247,6 +251,9 @@ def _render_corpo(cfg_plot: dict) -> None:
     )
 
     # 1) Upload múltiplo + painel retrátil de override do parser
+    # `painel_entrada` ativa `persistir=True` por padrão (`core/upload_store.py`).
+    # Para parâmetros fixos (geometria/método), use Padrão A (`obter_numero_sessao`/`salvar_param_sessao`)
+    # preservando-os ao limpar arquivos; em add-ons bimodais, espelhe `modo_trabalho` em `modo_salvo`.
     entrada = painel_entrada(
         estado.prefixo,
         "Carregar arquivo(s) de medidas (.csv, .txt, .tsv, .dat)",
@@ -351,7 +358,10 @@ def _render_corpo(cfg_plot: dict) -> None:
         ylabel=col_y,
         titulo=f"{col_y} vs. {col_x}",
     )
-    st.pyplot(fig)
+    try:
+        st.pyplot(fig)
+    finally:
+        plt.close(fig)
     st.dataframe(
         df_resumo.assign(
             y_max=df_resumo["y_max"].map(lambda v: fmt_num(float(v), 4, usar_virgula)),
@@ -372,12 +382,29 @@ def _render_corpo(cfg_plot: dict) -> None:
             label="📊 Baixar Tabela Resumo (.CSV)",
         )
     with col_dl2:
-        assinatura_zip = hashlib.sha1(
-            "|".join(
-                [meta.arquivo + ":" + meta.amostra + ":" + meta.condicao for _, meta in pares_ativos]
-                + [col_x, col_y, str(cfg_efetivo.get("preset_id")), str(cfg_efetivo.get("palette_id")), str(cfg_efetivo.get("export_fmt")), str(cfg_efetivo.get("export_dpi")), str(cfg_efetivo.get("csv_br"))]
-            ).encode("utf-8")
-        ).hexdigest()[:12]
+        partes_assinatura = [
+            (
+                f"{meta.arquivo}:{meta.amostra}:{meta.condicao}:{meta.parametros_nome}:"
+                f"{hashlib.sha1(pd.util.hash_pandas_object(tab.df[[col_x, col_y]], index=False).to_numpy(dtype='uint64').tobytes()).hexdigest()[:12]}"
+            )
+            for tab, meta in pares_ativos
+        ] + [
+            col_x,
+            col_y,
+            repr(entrada.opcoes.to_cache_tuple()),
+            str(cfg_efetivo.get("preset_id")),
+            str(cfg_efetivo.get("palette_id")),
+            str(cfg_efetivo.get("export_fmt")),
+            str(cfg_efetivo.get("export_dpi")),
+            str(cfg_efetivo.get("csv_br")),
+            str(cfg_efetivo.get("usar_virgula")),
+            str(cfg_efetivo.get("fig_w")),
+            str(cfg_efetivo.get("fig_h")),
+            str(cfg_efetivo.get("font_family")),
+            str(cfg_efetivo.get("grid_style")),
+            str(cfg_efetivo.get("transparent_bg")),
+        ]
+        assinatura_zip = hashlib.sha1("|".join(partes_assinatura).encode("utf-8")).hexdigest()[:12]
 
         def _construir_pacote() -> bytes:
             df_dados = pd.concat(
@@ -406,8 +433,6 @@ def _render_corpo(cfg_plot: dict) -> None:
             assinatura=assinatura_zip,
             nome_arquivo="Pacote_Template.zip",
         )
-
-    plt.close(fig)
 
 
 def render(cfg_plot: dict) -> None:

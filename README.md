@@ -33,13 +33,14 @@ Para ativar um módulo da comunidade sem copiar arquivos para `addons/` (preserv
 
 ## Recursos transversais e arquitetura
 
-- **Publicação no padrão OriginPro (`core/plotting.py`, `core/presets_export.py`):** presets de dimensão para periódicos e projeção (`Padrão Lab Suite`, `Artigo — Coluna Simples (8,5 cm)`, `Artigo — Coluna Dupla (17,8 cm)`, `Slide 16:9`), paletas acessíveis a daltonismo (`origin_classico`, `okabe_ito`, `tol_bright`, `tol_muted`, `grayscale_pub`), legenda interna, externa (`fora_direita`, `fora_acima`, `fora_abaixo`) ou oculta com exportação de **legenda isolada**, exportação em `PNG`/`PDF`/`SVG`/`TIFF`, CSV internacional ou Excel BR (`;`/`,`) e envio direto de figuras para o **Montador de Painéis** (`➕ Painel`).
+- **Publicação no padrão OriginPro (`core/estilo.py`, `core/plotting.py`, `core/presets_export.py`):** presets de dimensão para periódicos e projeção (`Padrão Lab Suite`, `Artigo — Coluna Simples (8,5 cm)`, `Artigo — Coluna Dupla (17,8 cm)`, `Slide 16:9`), paletas acessíveis a daltonismo (`origin_classico`, `okabe_ito`, `tol_bright`, `tol_muted`, `grayscale_pub`), legenda interna, externa (`fora_direita`, `fora_acima`, `fora_abaixo`) ou oculta com exportação de **legenda isolada**, exportação em `PNG`/`PDF`/`SVG`/`TIFF`, CSV internacional ou Excel BR (`;`/`,`) e envio direto de figuras para o **Montador de Painéis** (`➕ Painel`).
 - **Controle reutilizável de séries e presets (`core/ui.py`):** ordenação, edição de rótulos, escolha de cores e salvamento/aplicação de presets de séries integrados nos 4 add-ons de impedância, UV-Vis, I × V e I × t, com limpeza automática de estado órfão ao remover ou substituir arquivos e cache de parsing na Camada 2.
+- **Persistência de sessão entre abas (`core/upload_store.py`, `core/ui.py`):** arquivos carregados (teto de 50 MB/slot e 150 MB globais, com botão **Limpar arquivos**), parâmetros fixos (geometria, constantes físicas, opções do parser e presets/métodos) e o modo de trabalho dos add-ons bimodais são preservados ao alternar entre abas armazenando apenas tipos primitivos no `session_state`.
 - **Compartilhamento opcional de espectros EIS (`core/eis_share.py`):** os 4 módulos de impedância (`addon_eis_solartron.py`, `addon_zview_preditor.py`, `addon_eis_quantitativo.py` e `addon_impedancia_solartron.py`) podem publicar e consumir espectros carregados entre si sob demanda, sem reupload.
 - **Interface, temas e persistência local (`app.py`, `core/ui_theme.py`, `core/versao.py`):** navegação *lazy* (renderiza apenas a aba selecionada em `@st.fragment`), 4 temas trocáveis (`Lab Dark`, `Preto Clássico`, `Lab Light` e `🇧🇷 Brasil`), persistência automática de tema, preferências gráficas e add-ons comunitários ativos em `.lab_suite_prefs.json`, e indicador de versão Git com verificação somente-leitura de atualizações na barra lateral.
 - **Separação rigorosa em duas camadas (`AGENTS.md`):**
-  - **Camada 1 (`core/*_core.py`, `core/lote.py`, `get_batch_spec()` e funções puras dos add-ons):** cálculos físicos/matemáticos, parsers e geração de figuras 100% livres de `st.*` e testáveis diretamente com `pytest`.
-  - **Camada 2 (`addons/addon_*.py`, `app.py`):** estado isolado via `namespace_estado(...)` (armazenando apenas primitivos, `bytes` ou `DataFrame`), **zero `st.sidebar`** dentro de add-ons, **zero `st.rerun()`** global (transições via callbacks/`on_change` e `@st.fragment`) e fechamento explícito de figuras Matplotlib (`plt.close(...)`).
+  - **Camada 1 (`core/*_core.py`, `core/estilo.py`, `core/upload_store.py`, `core/lote.py`, `get_batch_spec()` e funções puras dos add-ons):** cálculos físicos/matemáticos, parsers e geração de figuras 100% *headless* (executáveis sem Streamlit, validados por `tests/test_headless_core.py`), com robustez para casos de borda experimentais (EIS/dielétrica até `GΩ`–`TΩ`, polar `-Phase`/radianos e escalas `mHz`–`MHz`; I-V/I-t com `OFLO`/compliance e sugestão inteligente de grupo; UV-Vis com varredura $\lambda$ decrescente e pequenas leituras negativas).
+  - **Camada 2 (`addons/addon_*.py`, `app.py`):** estado isolado via `namespace_estado(...)` (armazenando apenas primitivos, `bytes` ou `DataFrame`), **zero `st.sidebar`** dentro de add-ons, **zero `st.rerun()`** global (transições via callbacks/`on_change` e `@st.fragment`) e fechamento seguro de figuras Matplotlib (`try...finally: plt.close(...)`).
 
 ---
 
@@ -96,11 +97,13 @@ lab-suite/
 ├── assets/icons/            # Ícones oficiais (.ico) do app e dos atalhos Windows
 ├── core/                    # Motor compartilhado em duas camadas:
 │   ├── addon_utils.py       #   Estado isolado, leitura tabular flexível, metadados, presets na UI e ZIP
+│   ├── estilo.py            #   Motor puro/headless de estilo OriginPro, formatação numérica e legendas
 │   ├── parsers.py           #   Detector multi-dialeto de arquivos científicos e Keithley
-│   ├── plotting.py          #   Estilo OriginPro, legendas externas/isoladas e galeria do Montador de Painéis
+│   ├── plotting.py          #   Exportação de figuras/CSVs, reexportação de estilo e galeria de Painéis
 │   ├── presets_export.py    #   Presets de periódicos, paletas acessíveis e empacotamento .zip em memória
 │   ├── ui.py                #   Componentes de UI, painel de entrada e render_controle_series (com presets)
 │   ├── ui_theme.py          #   Temas trocáveis e persistência local (.lab_suite_prefs.json)
+│   ├── upload_store.py      #   Persistência headless de uploads e parâmetros fixos entre abas
 │   ├── versao.py            #   Consulta somente-leitura de versão local e atualizações Git
 │   ├── iv_core.py           #   Núcleo puro de I × V DC (Sensores e OPVs)
 │   ├── it_core.py           #   Núcleo puro de I × t (Estabilidade, Dinâmica e Fotoresposta ON/OFF)
@@ -112,7 +115,7 @@ lab-suite/
 ├── addons/                  # 10 abas ativas carregadas na inicialização + addons/_template_addon.py
 ├── community_addons/        # Biblioteca opcional validada em CI, ativável pela barra lateral
 ├── report_extensions/       # Scripts de cálculo derivado acopláveis ao Relatório Consolidado
-├── tests/                   # Suíte pytest (24 arquivos: contratos, núcleos puros, UI/estado, lote, temas e scripts)
+├── tests/                   # Suíte pytest (contratos, núcleos puros/headless, persistência, casos de borda, lote, temas e scripts)
 ├── docs/                    # Guias de criação de add-ons (manual e com ajuda de IA)
 ├── Preparar_LabSuite.bat    # Preparador completo para Windows (chama Preparar_LabSuite.ps1)
 ├── Preparar_LabSuite.ps1    # Lógica PowerShell 5.1 de instalação/migração para Git + atalhos com ícones
@@ -142,5 +145,5 @@ Instale as dependências de desenvolvimento e rode a suíte completa:
 ### Criando add-ons, extensões e contribuindo
 
 - **Novo add-on:** comece copiando [`addons/_template_addon.py`](addons/_template_addon.py) e consulte [`docs/CRIANDO_ADDONS.md`](docs/CRIANDO_ADDONS.md) ou [`docs/CRIAR_ADDON_COM_IA.md`](docs/CRIAR_ADDON_COM_IA.md). Todo agente de código deve seguir estritamente [`AGENTS.md`](AGENTS.md) (arquitetura em duas camadas, zero `st.sidebar`, zero `st.rerun()` global, uso de `core/addon_utils.py`, `get_batch_spec()` puro quando participar do lote, fechamento de figuras Matplotlib e testes unitários).
-- **Extensão no Relatório Consolidado:** duplique e adapte [`report_extensions/exemplo_extensao_pesquisa.py`](report_extensions/exemplo_extensao_pesquisa.py).
+- **Extensão no Relatório Consolidado:** duplique e adapte [`report_extensions/exemplo_extensao_pesquisa.py`](report_extensions/exemplo_extensao_pesquisa.py) (veja também [`report_extensions/metricas_opv_fotoresposta.py`](report_extensions/metricas_opv_fotoresposta.py)).
 - **Pull Requests:** não faça commits diretos na `main`. Contribuições de novos add-ons devem ir em uma branch separada dentro de `community_addons/` (atualizando [`community_addons/README.md`](community_addons/README.md) e o checklist de [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md)). Todo push e Pull Request é validado pelo workflow [`.github/workflows/tests.yml`](.github/workflows/tests.yml).

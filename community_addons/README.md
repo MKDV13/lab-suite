@@ -8,12 +8,13 @@ Esta pasta reúne **add-ons opcionais criados pela comunidade** de Ciência de M
 
 ## Como Instalar um Add-on da Comunidade
 
-Escolha uma das duas formas abaixo:
+Escolha uma das formas abaixo:
 
-1. **Pela interface do `lab-suite` (recomendado):**
-   - Abra a aplicação e expanda **🧩 Instalar / Gerenciar Add-ons** na barra lateral esquerda.
-   - Selecione o arquivo `.py` desejado dentro de `community_addons/` e clique em **📥 Validar e Instalar Add-on(s)**.
-2. **Por cópia manual:**
+1. **Ativação direta na barra lateral (recomendado — sem copiar arquivos):**
+   - Abra a aplicação, expanda **🌐 Biblioteca da Comunidade** na barra lateral esquerda e ative o módulo desejado (preserva atualizações via Git).
+2. **Pelo instalador da interface:**
+   - Expanda **🧩 Instalar / Gerenciar Add-ons** na barra lateral, selecione o arquivo `.py` desejado dentro de `community_addons/` e clique em **📥 Validar e Instalar Add-on(s)**.
+3. **Por cópia manual:**
    - Copie o arquivo `.py` desejado de `community_addons/` para a pasta `addons/` (sem `_` no início do nome).
    - Inicie o `lab-suite` ou clique em **🔄 Recarregar Pasta addons/** na barra lateral.
 
@@ -25,7 +26,7 @@ Escolha uma das duas formas abaixo:
 
 | Arquivo | Técnica / Área | Autor | Dependências Extras | Descrição |
 | :--- | :--- | :--- | :--- | :--- |
-| [`addon_egt_transferencia.py`](addon_egt_transferencia.py) | Transistores de Porta Eletrolítica (EGTs) / Transferência | [@oOmoringa](https://github.com/oOmoringa) | `xlrd` | Leitura nativa de planilhas multi-aba (`.xls`) do Keithley 4200, plotagem Double-Y (IDS e IGS vs. VGS) com diferenciação Ida/Volta e legenda isolada para publicação no padrão Origin, segmentação Ida/Volta, análise de histerese, comparação de figuras de mérito (por curva ou média ± DP por amostra) e extração de Ion/Ioff, SS, Vth, mobilidade de saturação ($\mu_{\text{sat}}$ e $\mu C_i$) e gm,max. |
+| [`addon_egt_transferencia.py`](addon_egt_transferencia.py) | Transistores de Porta Eletrolítica (EGTs) / Transferência | [@oOmoringa](https://github.com/oOmoringa) | `xlrd` *(incluso no `requirements.txt`)* | Leitura nativa de planilhas multi-aba (`.xls`) do Keithley 4200, plotagem Double-Y (IDS e IGS vs. VGS) com diferenciação Ida/Volta e legenda isolada para publicação no padrão Origin, segmentação Ida/Volta, análise de histerese, comparação de figuras de mérito (por curva ou média ± DP por amostra) e extração de Ion/Ioff, SS, Vth, mobilidade de saturação ($\mu_{\text{sat}}$ e $\mu C_i$) e gm,max. |
 <!-- Adicione uma linha acima no seu Pull Request ao submeter um novo add-on -->
 
 ---
@@ -33,7 +34,7 @@ Escolha uma das duas formas abaixo:
 ## Como Contribuir com um Novo Add-on
 
 - **Sem commits diretos na `main`:** crie uma branch e envie sua contribuição via **Pull Request**.
-- Salve o novo módulo em **`community_addons/`** (e não diretamente em `addons/`) usando nome descritivo em `snake_case` **sem numeração fixa** e sem `_` inicial (ex.: `addon_ofet_transistores.py`, com `ORDER` na faixa livre `70`–`970`). Add-ons privados ou experimentais devem ficar apenas localmente na sua pasta `addons/`.
+- Salve o novo módulo em **`community_addons/`** (e não diretamente em `addons/`) usando nome descritivo em `snake_case` **sem numeração fixa** e sem `_` inicial (ex.: `addon_ofet_transistores.py`, com `ORDER` na faixa livre `90`–`970`). Add-ons privados ou experimentais devem ficar apenas localmente na sua pasta `addons/`.
 - Baseie-se em [`addons/_template_addon.py`](../addons/_template_addon.py) e siga as regras de [`AGENTS.md`](../AGENTS.md) (veja também [`docs/CRIAR_ADDON_COM_IA.md`](../docs/CRIAR_ADDON_COM_IA.md) e [`docs/CRIANDO_ADDONS.md`](../docs/CRIANDO_ADDONS.md)).
 - Atualize a tabela-catálogo acima com os dados do seu add-on.
 - Antes de abrir o Pull Request, valide tudo localmente:
