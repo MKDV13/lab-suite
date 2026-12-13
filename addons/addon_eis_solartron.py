@@ -48,6 +48,7 @@ from core.ui import (
     limpar_estado_controle_series,
     nova_figura_origin,
     render_controle_series,
+    uploader_arquivos,
 )
 
 TITLE = "Gráficos EIS (Bode & Nyquist)"
@@ -435,11 +436,12 @@ def render(cfg_plot: dict) -> None:
 
     st.subheader("Diagramas de Bode e Nyquist Multi-Curvas (Padrão Solartron / Origin)")
 
-    files_eis_plot = st.file_uploader(
+    files_eis_plot = uploader_arquivos(
+        "eis",
         "Carregar um ou mais arquivos de Impedância da Solartron (.z, .txt, .csv, .dat) — ex.: Antes, Exposto em umidade, Após exposição",
-        type=["z", "dat", "txt", "csv"],
-        accept_multiple_files=True,
-        key="eis_uploader_multi",
+        tipos=("z", "dat", "txt", "csv"),
+        multiplos=True,
+        key_uploader="eis_uploader_multi",
     )
 
     pacote_vinc, forcar_sync = render_seletor_vinculo_eis(

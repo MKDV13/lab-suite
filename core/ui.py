@@ -60,6 +60,14 @@ from core.plotting import (
     botao_download_figura,
 )
 from core.presets_export import PALETAS_CORES
+from core.upload_store import (
+    LIMITE_BYTES_SESSAO,
+    LIMITE_BYTES_SLOT,
+    chave_widget_uploader,
+    limpar_uploads_slot,
+    obter_revisao_slot,
+    resolver_uploads_slot,
+)
 
 _detectar_eixo_twinx = detectar_eixo_twinx
 _normalizar_cor_hex_serie = normalizar_cor_hex_serie
@@ -172,23 +180,78 @@ def uploader_arquivos(
     multiplos: bool = False,
     ajuda: Optional[str] = None,
     key_uploader: Optional[str] = None,
+    persistir: bool = True,
 ) -> List[ArquivoUpload]:
     """
     Só o uploader, já normalizado para LISTA (vazia se nada foi enviado). Use quando o painel de override do
     parser precisa ficar em outra posição da tela (ex.: Add-on 04); caso contrário prefira painel_entrada().
     """
+    slot_id = key_uploader or chave(key_prefix, "uploader")
+    if not persistir:
+        enviado = st.file_uploader(
+            rotulo,
+            type=list(tipos) if tipos is not None else None,
+            accept_multiple_files=multiplos,
+            help=ajuda,
+            key=slot_id,
+        )
+        if enviado is None:
+            return []
+        if isinstance(enviado, (list, tuple)):
+            return list(enviado)
+        return [enviado]
+
+    estado_sessao = st.session_state
+    rev_atual = obter_revisao_slot(estado_sessao, slot_id)
+    key_widget = chave_widget_uploader(slot_id, rev_atual)
+    estava_montado = key_widget in estado_sessao
+
     enviado = st.file_uploader(
         rotulo,
         type=list(tipos) if tipos is not None else None,
         accept_multiple_files=multiplos,
         help=ajuda,
-        key=key_uploader or chave(key_prefix, "uploader"),
+        key=key_widget,
     )
-    if enviado is None:
-        return []
-    if isinstance(enviado, (list, tuple)):
-        return list(enviado)
-    return [enviado]
+    res = resolver_uploads_slot(
+        estado_sessao,
+        slot_id,
+        enviado,
+        estava_montado=estava_montado,
+        multiplos=multiplos,
+    )
+
+    if res.excedeu_limite:
+        tam_mb = res.bytes_tentativa / (1024.0 * 1024.0)
+        lim_slot_mb = LIMITE_BYTES_SLOT / (1024.0 * 1024.0)
+        lim_sessao_mb = LIMITE_BYTES_SESSAO / (1024.0 * 1024.0)
+        st.warning(
+            f"Volume enviado ({tam_mb:.1f} MB) excede o limite de retenção em memória "
+            f"({lim_slot_mb:.0f} MB por aba / {lim_sessao_mb:.0f} MB na sessão). "
+            "Os arquivos serão processados agora, mas não serão mantidos ao trocar de aba."
+        )
+
+    if res.restaurados and res.arquivos:
+        nomes_exibir = [str(getattr(a, "name", "arquivo")) for a in res.arquivos[:4]]
+        suf_extra = f" (+{len(res.arquivos) - 4})" if len(res.arquivos) > 4 else ""
+        lista_nomes = ", ".join(nomes_exibir) + suf_extra
+        c_info, c_btn = st.columns([4.2, 1.0])
+        c_info.caption(
+            f"📎 {len(res.arquivos)} arquivo(s) mantido(s) na sessão: {lista_nomes}. "
+            "Enviar novos arquivos acima substitui os restaurados."
+        )
+
+        def _limpar_cb() -> None:
+            limpar_uploads_slot(st.session_state, slot_id, incrementar_rev=True)
+
+        c_btn.button(
+            "🗑️ Limpar arquivos",
+            key=f"__limpar_up_{slot_id}_r{res.rev}",
+            on_click=_limpar_cb,
+            use_container_width=True,
+        )
+
+    return res.arquivos
 
 
 def painel_entrada(
@@ -199,6 +262,7 @@ def painel_entrada(
     ajuda: Optional[str] = None,
     mostrar_override: bool = True,
     key_uploader: Optional[str] = None,
+    persistir: bool = True,
 ) -> EntradaArquivos:
     """
     Renderiza o bloco padrão de entrada de dados:
@@ -209,7 +273,15 @@ def painel_entrada(
     O `key_prefix` também alimenta as keys do painel de override (p_sep_<prefixo>, p_dec_<prefixo>, ...),
     idênticas às geradas por render_painel_override_parser().
     """
-    arquivos = uploader_arquivos(key_prefix, rotulo, tipos, multiplos, ajuda, key_uploader)
+    arquivos = uploader_arquivos(
+        key_prefix,
+        rotulo,
+        tipos,
+        multiplos,
+        ajuda,
+        key_uploader,
+        persistir=persistir,
+    )
 
     if mostrar_override:
         opcoes, slot_diag = render_painel_override_parser(key_prefix)

@@ -1944,7 +1944,10 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     )
 
     chave_modo_iv = estado.key("modo_trabalho")
-    if chave_modo_iv in st.session_state and st.session_state[chave_modo_iv] not in _MODOS_TRABALHO_IV:
+    modo_salvo_iv = estado.get("modo_salvo")
+    if chave_modo_iv not in st.session_state and modo_salvo_iv in _MODOS_TRABALHO_IV:
+        st.session_state[chave_modo_iv] = modo_salvo_iv
+    elif chave_modo_iv in st.session_state and st.session_state[chave_modo_iv] not in _MODOS_TRABALHO_IV:
         st.session_state[chave_modo_iv] = _MODO_SENSORES
 
     modo_sel = st.radio(
@@ -1957,6 +1960,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         args=(estado.prefixo,),
     )
     modo_trabalho = str(modo_sel) if modo_sel in _MODOS_TRABALHO_IV else _MODO_SENSORES
+    estado.set("modo_salvo", modo_trabalho)
 
     rotulo_uploader = (
         "Carregar arquivo(s) I × V de sensores (com ou sem extensão — .dat, .csv, .txt, .tsv, .xlsx)"

@@ -2347,7 +2347,10 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     )
 
     chave_modo_it = estado.key("modo_trabalho")
-    if chave_modo_it in st.session_state and st.session_state[chave_modo_it] not in _MODOS_TRABALHO_IT:
+    modo_salvo_it = estado.get("modo_salvo")
+    if chave_modo_it not in st.session_state and modo_salvo_it in _MODOS_TRABALHO_IT:
+        st.session_state[chave_modo_it] = modo_salvo_it
+    elif chave_modo_it in st.session_state and st.session_state[chave_modo_it] not in _MODOS_TRABALHO_IT:
         st.session_state[chave_modo_it] = _MODO_SENSORES_IT
 
     modo_sel = st.radio(
@@ -2360,6 +2363,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         args=(estado.prefixo,),
     )
     modo_trabalho = str(modo_sel) if modo_sel in _MODOS_TRABALHO_IT else _MODO_SENSORES_IT
+    estado.set("modo_salvo", modo_trabalho)
 
     rotulo_uploader_it = (
         "Carregar arquivo de corrente versus tempo da Keithley (com ou sem extensão)"

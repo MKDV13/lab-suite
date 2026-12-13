@@ -4687,16 +4687,26 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         icone=ICON,
     )
 
+    opcoes_modo_egt = [
+        "Modo 1 — Comparação entre Amostras / Arquivos",
+        "Modo 2 — Variação de VDS (Dedicado)",
+    ]
+    chave_modo_egt = estado.key("modo")
+    modo_salvo_egt = estado.get("modo_salvo")
+    if chave_modo_egt not in st.session_state and modo_salvo_egt in opcoes_modo_egt:
+        st.session_state[chave_modo_egt] = modo_salvo_egt
+    elif chave_modo_egt in st.session_state and st.session_state[chave_modo_egt] not in opcoes_modo_egt:
+        st.session_state[chave_modo_egt] = opcoes_modo_egt[0]
+
     modo_label = st.radio(
         "Modo de Trabalho",
-        options=[
-            "Modo 1 — Comparação entre Amostras / Arquivos",
-            "Modo 2 — Variação de VDS (Dedicado)",
-        ],
+        options=opcoes_modo_egt,
         horizontal=True,
-        key=estado.key("modo"),
+        key=chave_modo_egt,
     )
-    modo_trabalho = "variacao_vds" if modo_label.startswith("Modo 2") else "comparacao"
+    modo_label_str = str(modo_label) if modo_label in opcoes_modo_egt else opcoes_modo_egt[0]
+    estado.set("modo_salvo", modo_label_str)
+    modo_trabalho = "variacao_vds" if modo_label_str.startswith("Modo 2") else "comparacao"
     if estado.has("modo_prev") and estado.get("modo_prev") != modo_trabalho:
         _podar_estado_egt(estado, limpar_zip=True)
     estado.set("modo_prev", modo_trabalho)
