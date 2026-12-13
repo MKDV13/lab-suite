@@ -40,10 +40,15 @@ def _buscar_coluna_metrica(df: pd.DataFrame, padroes: list[str]) -> str | None:
 def _razao_segura(numerador: pd.Series, denominador: pd.Series) -> pd.Series:
     num = pd.to_numeric(numerador, errors="coerce")
     den = pd.to_numeric(denominador, errors="coerce")
-    valido = num.notna() & den.notna() & (den.abs() > 1e-15)
-    out = pd.Series(np.nan, index=num.index, dtype=float)
-    out[valido] = num[valido] / den[valido]
-    return out
+    num_arr = num.to_numpy(dtype=float)
+    den_arr = den.to_numpy(dtype=float)
+    valido = np.isfinite(num_arr) & np.isfinite(den_arr) & (np.abs(den_arr) > 1e-15)
+    out_arr = np.full(len(num_arr), np.nan, dtype=float)
+    if np.any(valido):
+        quoc = num_arr[valido] / den_arr[valido]
+        quoc = np.where(np.isfinite(quoc), quoc, np.nan)
+        out_arr[valido] = quoc
+    return pd.Series(out_arr, index=num.index, dtype=float)
 
 
 def _formatar_tabela(df: pd.DataFrame, usar_virgula: bool) -> pd.DataFrame:

@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """
 tests/test_auditoria_bloco6.py
-Testes de regressão para as Partes A e B (itens 1 a 8) da auditoria técnica
+Testes de regressão para as Partes A, B e C (itens 1 a 11) da auditoria técnica
 do Bloco 6 (`community_addons/addon_egt_transferencia.py`,
 `report_extensions/metricas_opv_fotoresposta.py`,
+`report_extensions/exemplo_extensao_pesquisa.py`,
 `addons/addon_relatorio_consolidado.py` e `app.py`).
 """
 
@@ -35,6 +36,7 @@ from core.addon_utils import namespace_estado  # noqa: E402
 from core.lote import SubResultado  # noqa: E402
 from core.parsers import OpcoesParser  # noqa: E402
 from core.presets_export import PacoteExportacaoZip  # noqa: E402
+from report_extensions import exemplo_extensao_pesquisa as ext_ex  # noqa: E402
 from report_extensions import metricas_opv_fotoresposta as ext_opv  # noqa: E402
 
 
@@ -601,4 +603,182 @@ class TestItem8ValidacaoASTSysModulesEExtensoes:
         assert ctx_orig["amostras"] == ["A1"]
         assert cfg_orig["fig_w"] == pytest.approx(6.4)
         assert plt.get_fignums() == []
+
+
+class TestItem9EvolucaoVdsMultiAmostraEFiltroVds:
+    def test_plotar_evolucao_vds_separa_series_por_amostra_sem_ziguezague(self):
+        # Curvas intercaladas entre duas amostras para garantir separação e ordenação individual por amostra
+        res_a2 = egt.analisar_curva_egt(
+            _curva_quadratica_egt(arquivo="a2.csv", amostra="Amostra_A", vds=0.6, k=1.2e-3, vth=0.45)
+        )
+        res_b1 = egt.analisar_curva_egt(
+            _curva_quadratica_egt(arquivo="b1.csv", amostra="Amostra_B", vds=0.2, k=0.8e-3, vth=0.65)
+        )
+        res_a1 = egt.analisar_curva_egt(
+            _curva_quadratica_egt(arquivo="a1.csv", amostra="Amostra_A", vds=0.2, k=0.7e-3, vth=0.40)
+        )
+        res_b2 = egt.analisar_curva_egt(
+            _curva_quadratica_egt(arquivo="b2.csv", amostra="Amostra_B", vds=0.6, k=1.5e-3, vth=0.70)
+        )
+
+        fig = egt.plotar_evolucao_vds([res_a2, res_b1, res_a1, res_b2], _cfg_teste())
+        try:
+            ax00 = fig.axes[0]
+            ax01 = fig.axes[1]
+            # 1 linha por amostra em Ion/Ioff e SS (não 1 polilinha zigue-zague conectando todas)
+            assert len(ax00.lines) == 2
+            assert len(ax01.lines) == 2
+            rotulos_00 = [ln.get_label() for ln in ax00.lines]
+            assert rotulos_00 == ["Amostra_A", "Amostra_B"]
+            for ln in ax00.lines + ax01.lines:
+                xs = np.asarray(ln.get_xdata(), dtype=float)
+                assert np.all(np.diff(xs) > 0.0)
+            assert ax00.get_legend() is not None
+            assert ax01.get_legend() is not None
+            assert fig._suptitle is not None
+            assert "Múltiplas Amostras" in fig._suptitle.get_text()
+        finally:
+            plt.close(fig)
+
+    def test_filtrar_resultados_por_vds_distingue_passos_em_mv(self):
+        r1 = egt.analisar_curva_egt(_curva_quadratica_egt(arquivo="v1.csv", amostra="A1", vds=0.001))
+        r2 = egt.analisar_curva_egt(_curva_quadratica_egt(arquivo="v2.csv", amostra="A1", vds=0.002))
+
+        sel_1 = egt.filtrar_resultados_por_vds([r1, r2], 0.001)
+        sel_2 = egt.filtrar_resultados_por_vds([r1, r2], 0.002)
+
+        assert [r.curva.arquivo for r in sel_1] == ["v1.csv"]
+        assert [r.curva.arquivo for r in sel_2] == ["v2.csv"]
+
+
+class TestItem10ContencaoVthESavgolGmFinito:
+    def test_auditoria_ajustes_contem_extrapolacao_vth_extrema_no_dominio(self):
+        from dataclasses import replace
+
+        res = egt.analisar_curva_egt(_curva_quadratica_egt(vds=0.5, k=1e-3, vth=0.5))
+        assert res.ida.vth_ajuste is not None
+        aj_extremo = replace(
+            res.ida.vth_ajuste,
+            slope=1e-7,
+            intercept=2.5e-3,
+            valor_parametro=-25000.0,
+        )
+        res_ext = replace(res, ida=replace(res.ida, vth_ajuste=aj_extremo))
+
+        fig = egt.plotar_auditoria_ajustes(res_ext, _cfg_teste())
+        try:
+            ax_b = fig.axes[1]
+            x_lo, x_hi = ax_b.get_xlim()
+            # Domínio real de VGS em _curva_quadratica_egt é [-0.5, 2.0] (span = 2.5 -> margem +-1.25 -> [-1.75, 3.25])
+            assert x_lo >= -3.0
+            assert x_hi <= 4.0
+        finally:
+            plt.close(fig)
+
+    def test_savgol_polyorder_negativo_nao_lanca_e_pico_gm_ignora_nan(self):
+        vgs = np.linspace(-0.5, 2.0, 25)
+        ids = np.where(vgs > 0.4, 1e-3 * (vgs - 0.4) ** 2, 1e-10)
+        df_ramo = pd.DataFrame({"VGS": vgs, "IDS": ids})
+
+        # 1) savgol_polyorder < 0 deve registrar aviso em vez de falhar com ValueError
+        ramo_poly_neg = egt.extrair_parametros_ramo(
+            df_ramo,
+            trecho="ida",
+            suavizar_gm=True,
+            savgol_window=7,
+            savgol_polyorder=-1,
+        )
+        assert np.isfinite(ramo_poly_neg.gm_max_uS)
+        assert any("polyorder" in av.lower() or "inválida" in av.lower() for av in ramo_poly_neg.avisos)
+
+        # 2) Se np.gradient devolver NaNs intercalados, escolhe maior ponto finito de gm_uS
+        grad_orig = np.gradient
+
+        def _grad_com_nans(y, *args, **kwargs):
+            out = grad_orig(y, *args, **kwargs)
+            out_mod = np.array(out, dtype=float, copy=True)
+            out_mod[0] = np.nan
+            out_mod[-1] = np.nan
+            out_mod[len(out_mod) // 2] = np.nan
+            return out_mod
+
+        with patch.object(egt.np, "gradient", side_effect=_grad_com_nans):
+            ramo_nan = egt.extrair_parametros_ramo(
+                df_ramo,
+                trecho="ida",
+                suavizar_gm=False,
+                ignorar_bordas_gm=0,
+            )
+        assert np.isfinite(ramo_nan.gm_max_uS)
+        assert np.isfinite(ramo_nan.vgs_gm_max)
+
+
+class TestItem11RazaoSeguraInfEEspelhoSessaoApp:
+    def test_razao_segura_rejeita_inf_e_minus_inf(self):
+        num = pd.Series([10.0, np.inf, -np.inf, 5.0, np.nan, 4.0])
+        den = pd.Series([2.0, 1.0, 2.0, 0.0, 3.0, np.inf])
+
+        out = ext_ex._razao_segura(num, den)
+        assert out.iloc[0] == pytest.approx(5.0)
+        assert pd.isna(out.iloc[1])
+        assert pd.isna(out.iloc[2])
+        assert pd.isna(out.iloc[3])
+        assert pd.isna(out.iloc[4])
+        assert pd.isna(out.iloc[5])
+
+    def test_espelho_sessao_prefs_preserva_toggle_comunitario_quando_disco_somente_leitura(self, monkeypatch, tmp_path):
+        from core import ui_theme
+
+        arq_prefs = tmp_path / ".lab_suite_prefs.json"
+        ui_theme.salvar_preferencias({"theme": "lab_dark", "enabled_community_addons": []}, arq_prefs)
+
+        # Simula sistema de arquivos somente leitura na gravação
+        monkeypatch.setattr(ui_theme, "salvar_preferencias", lambda *a, **kw: False)
+
+        estado = {}
+        chave_tog_1 = app_mod._chave_toggle_comunidade("addon_egt_transferencia.py")
+        estado[chave_tog_1] = True
+        app_mod._ao_alternar_community_addon(
+            "addon_egt_transferencia.py",
+            "addon_egt_transferencia",
+            chave_tog_1,
+            estado=estado,
+            caminho_prefs=arq_prefs,
+        )
+
+        # Disco continua vazio, mas sessão mantém espelho e emite aviso
+        assert ui_theme.carregar_preferencias(arq_prefs)["enabled_community_addons"] == []
+        assert app_mod._CHAVE_AVISO_PREFS in estado
+        assert estado[app_mod._CHAVE_PREFS_SESSAO]["enabled_community_addons"] == ["addon_egt_transferencia.py"]
+        assert app_mod._carregar_prefs_efetivas(estado, caminho_prefs=arq_prefs)[
+            "enabled_community_addons"
+        ] == ["addon_egt_transferencia.py"]
+
+        # Segunda alternância acumula sobre o espelho da sessão mesmo com disco intocado
+        chave_tog_2 = app_mod._chave_toggle_comunidade("addon_outro.py")
+        estado[chave_tog_2] = True
+        app_mod._ao_alternar_community_addon(
+            "addon_outro.py",
+            "addon_outro",
+            chave_tog_2,
+            estado=estado,
+            caminho_prefs=arq_prefs,
+        )
+        assert app_mod._carregar_prefs_efetivas(estado, caminho_prefs=arq_prefs)[
+            "enabled_community_addons"
+        ] == ["addon_egt_transferencia.py", "addon_outro.py"]
+
+        # Desativar um item reflete imediatamente no espelho da sessão
+        estado[chave_tog_1] = False
+        app_mod._ao_alternar_community_addon(
+            "addon_egt_transferencia.py",
+            "addon_egt_transferencia",
+            chave_tog_1,
+            estado=estado,
+            caminho_prefs=arq_prefs,
+        )
+        assert app_mod._carregar_prefs_efetivas(estado, caminho_prefs=arq_prefs)[
+            "enabled_community_addons"
+        ] == ["addon_outro.py"]
+
 

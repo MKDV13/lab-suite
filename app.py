@@ -57,7 +57,24 @@ _CHAVE_ULTIMA_ABA_VALIDA = "_glb_aba_ativa_ultima"
 _CHAVE_VERSAO_LOCAL = "_glb_versao_local"
 _CHAVE_STATUS_ATUALIZACAO = "_glb_status_atualizacao"
 _CHAVE_AVISO_PREFS = "_glb_aviso_prefs"
+_CHAVE_PREFS_SESSAO = "_glb_prefs_sessao"
 CHAVE_MODULOS_ATIVOS = "_suite_modulos_ativos"
+
+
+def _carregar_prefs_efetivas(
+    estado: Optional[Mapping[str, Any]] = None,
+    *,
+    caminho_prefs: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Carrega preferências do disco com fallback para o espelho de sessão em caso de falha de gravação."""
+    prefs_disco = (
+        ui_theme.carregar_preferencias()
+        if caminho_prefs is None
+        else ui_theme.carregar_preferencias(caminho_prefs)
+    )
+    if estado is not None and isinstance(estado.get(_CHAVE_PREFS_SESSAO), Mapping):
+        return ui_theme.sanitizar_preferencias(estado[_CHAVE_PREFS_SESSAO])
+    return prefs_disco
 
 
 def _chave_visibilidade_addon(stem: str) -> str:
@@ -702,8 +719,9 @@ def _registrar_status_prefs(ok: bool, alvo: MutableMapping[str, Any]) -> None:
 
 
 def _ao_restaurar_padrao_grafico() -> None:
-    prefs_atual = ui_theme.carregar_preferencias()
+    prefs_atual = _carregar_prefs_efetivas(st.session_state)
     prefs_resetadas = ui_theme.resetar_plot_prefs(prefs_atual)
+    st.session_state[_CHAVE_PREFS_SESSAO] = dict(prefs_resetadas)
     _registrar_status_prefs(ui_theme.salvar_preferencias(prefs_resetadas), st.session_state)
     _sincronizar_widgets_plot_prefs(
         st.session_state,
@@ -720,13 +738,10 @@ def _ao_trocar_tema(
     """Persiste o tema selecionado na sidebar antes do ciclo de renderização de `main()`."""
     alvo = st.session_state if estado is None else estado
     tema_novo = ui_theme.normalizar_tema(alvo.get("glb_ui_theme"))
-    prefs_at = (
-        ui_theme.carregar_preferencias()
-        if caminho_prefs is None
-        else ui_theme.carregar_preferencias(caminho_prefs)
-    )
+    prefs_at = _carregar_prefs_efetivas(alvo, caminho_prefs=caminho_prefs)
     if tema_novo != ui_theme.normalizar_tema(prefs_at.get("theme")):
         prefs_at["theme"] = tema_novo
+        alvo[_CHAVE_PREFS_SESSAO] = dict(prefs_at)
         ok = (
             ui_theme.salvar_preferencias(prefs_at)
             if caminho_prefs is None
@@ -808,12 +823,9 @@ def _ao_alternar_community_addon(
     """Persiste ativação/desativação de add-on comunitário antes de `main()` recarregar abas."""
     alvo = st.session_state if estado is None else estado
     ativo = bool(alvo.get(chave_toggle, False))
-    prefs_at = (
-        ui_theme.carregar_preferencias()
-        if caminho_prefs is None
-        else ui_theme.carregar_preferencias(caminho_prefs)
-    )
+    prefs_at = _carregar_prefs_efetivas(alvo, caminho_prefs=caminho_prefs)
     novas_prefs = alternar_community_addon_prefs(prefs_at, filename, ativo)
+    alvo[_CHAVE_PREFS_SESSAO] = dict(novas_prefs)
     if novas_prefs != prefs_at:
         ok = (
             ui_theme.salvar_preferencias(novas_prefs)
@@ -834,7 +846,7 @@ def render_sidebar_global(
     prefs: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Constrói a barra lateral global de tema, biblioteca comunitária, padrão OriginPro e instalador."""
-    prefs_atuais = ui_theme.sanitizar_preferencias(prefs) if prefs is not None else ui_theme.carregar_preferencias()
+    prefs_atuais = ui_theme.sanitizar_preferencias(prefs) if prefs is not None else _carregar_prefs_efetivas(st.session_state)
     tema_atual = ui_theme.normalizar_tema(prefs_atuais.get("theme"))
 
     ui_theme.render_cabecalho_sidebar(APP_ICON_PATH)
@@ -1072,7 +1084,7 @@ def render_sidebar_global(
                 habilitado_pref = ca["filename"] in habilitados_comm or ca["stem"] in habilitados_comm
                 ordem_fmt = int(ca["order"]) if float(ca["order"]).is_integer() else ca["order"]
                 chave_tog = _chave_toggle_comunidade(ca["filename"])
-                if chave_tog not in st.session_state:
+                if chave_tog not in st.session_state or _CHAVE_PREFS_SESSAO in st.session_state:
                     st.session_state[chave_tog] = bool(habilitado_pref)
                 st.toggle(
                     f"{ca['icon']} {ca['title']}",
@@ -1148,6 +1160,7 @@ def render_sidebar_global(
     }
     prefs_atualizadas, plot_mudou = ui_theme.atualizar_plot_prefs(prefs_atuais, novas_plot_prefs)
     if plot_mudou:
+        st.session_state[_CHAVE_PREFS_SESSAO] = dict(prefs_atualizadas)
         _registrar_status_prefs(ui_theme.salvar_preferencias(prefs_atualizadas), st.session_state)
 
     aviso_prefs = st.session_state.get(_CHAVE_AVISO_PREFS)
@@ -1181,7 +1194,7 @@ def render_sidebar_global(
 
 
 def main() -> None:
-    prefs = ui_theme.carregar_preferencias()
+    prefs = _carregar_prefs_efetivas(st.session_state)
     ui_theme.aplicar_tema(prefs["theme"])
 
     addons_oficiais, erros_oficiais, community_disponiveis, erros_comunidade = carregar_addons_suite(

@@ -1561,8 +1561,12 @@ def extrair_parametros_ramo(
                 win += 1
             win = min(win, len(abs_gm) if len(abs_gm) % 2 == 1 else len(abs_gm) - 1)
             poly = int(savgol_polyorder)
-            if win >= 3 and win > poly:
+            if win >= 3 and 0 <= poly < win:
                 abs_para_deriv = savgol_filter(abs_gm, window_length=win, polyorder=poly)
+            elif poly < 0 or poly >= win:
+                avisos.append(
+                    f"{trecho} (gm): ordem polinomial inválida para Savitzky-Golay (polyorder={poly}, janela={win})."
+                )
             else:
                 avisos.append(f"{trecho} (gm): pontos insuficientes para Savitzky-Golay (janela {savgol_window}).")
 
@@ -1570,12 +1574,21 @@ def extrair_parametros_ramo(
         b = max(0, int(ignorar_bordas_gm))
         if b > 0 and len(gm_uS) > 2 * b:
             fatia_gm = gm_uS[b:-b]
-            idx_local = int(np.argmax(fatia_gm))
-            idx_gm_max = b + idx_local
+            offset_b = b
         else:
-            idx_gm_max = int(np.argmax(gm_uS))
-        gm_max_uS = float(gm_uS[idx_gm_max])
-        vgs_gm_max = float(v_gm[idx_gm_max])
+            fatia_gm = gm_uS
+            offset_b = 0
+        mask_fin_gm = np.isfinite(fatia_gm)
+        if np.any(mask_fin_gm):
+            idxs_fin_gm = np.flatnonzero(mask_fin_gm)
+            idx_local = int(idxs_fin_gm[int(np.argmax(fatia_gm[mask_fin_gm]))])
+            idx_gm_max = offset_b + idx_local
+            gm_max_uS = float(gm_uS[idx_gm_max])
+            vgs_gm_max = float(v_gm[idx_gm_max])
+        else:
+            gm_max_uS = float("nan")
+            vgs_gm_max = float("nan")
+            avisos.append(f"{trecho} (gm): nenhum ponto finito encontrado para determinar o pico de gm.")
     else:
         gm_uS = np.full_like(v_gm, np.nan)
         gm_max_uS = float("nan")
@@ -2642,14 +2655,28 @@ def _preencher_auditoria_ajustes(
 
     if ida.vth_ajuste is not None and np.isfinite(ida.vth_ajuste.valor_parametro):
         aj_v = ida.vth_ajuste
-        v_ext_lo = min(aj_v.vgs_min, aj_v.valor_parametro)
-        v_ext_hi = max(aj_v.vgs_max, aj_v.valor_parametro)
+        v_dom_fin = ida.vgs_ord[np.isfinite(ida.vgs_ord)]
+        if len(v_dom_fin) > 0:
+            v_dom_min = float(np.min(v_dom_fin))
+            v_dom_max = float(np.max(v_dom_fin))
+        else:
+            v_dom_min = float(aj_v.vgs_min)
+            v_dom_max = float(aj_v.vgs_max)
+        span_dom = max(1e-6, v_dom_max - v_dom_min)
+        lim_lo = v_dom_min - 0.5 * span_dom
+        lim_hi = v_dom_max + 0.5 * span_dom
+        v_ext_lo = max(lim_lo, min(float(aj_v.vgs_min), float(aj_v.valor_parametro)))
+        v_ext_hi = min(lim_hi, max(float(aj_v.vgs_max), float(aj_v.valor_parametro)))
+        if v_ext_hi <= v_ext_lo:
+            v_ext_lo = float(aj_v.vgs_min)
+            v_ext_hi = float(aj_v.vgs_max)
         vx_ext = np.linspace(v_ext_lo, v_ext_hi, 50)
         vy_ext = (aj_v.slope * vx_ext + aj_v.intercept) * escala_sqrt_ma
         ax_b.axvspan(aj_v.vgs_min, aj_v.vgs_max, color=cor_fit, alpha=0.12, zorder=1)
         ax_b.plot(vx_ext, vy_ext, linestyle="-", linewidth=max(2.0, lw * 1.4), color=cor_fit, label="Extrapolação $V_{th}$", zorder=6)
         ax_b.axhline(0.0, color="#666666", linestyle=":", linewidth=0.9, zorder=1)
-        ax_b.scatter([aj_v.valor_parametro], [0.0], color=cor_fit, edgecolor="black", s=60, zorder=7)
+        if lim_lo <= float(aj_v.valor_parametro) <= lim_hi:
+            ax_b.scatter([aj_v.valor_parametro], [0.0], color=cor_fit, edgecolor="black", s=60, zorder=7)
         linhas_txt = [
             f"$V_{{th}}$ = {fmt_num(aj_v.valor_parametro, 3, usar_virgula)} V",
             f"$R^2$ = {fmt_num(aj_v.r2, 4, usar_virgula)}",
@@ -2737,6 +2764,39 @@ def _preencher_auditoria_ajustes(
     return fig
 
 
+def _series_evolucao_por_grupo(
+    grupo: Sequence[ResultadoCurvaEGT],
+) -> Dict[str, np.ndarray]:
+    """Extrai arrays ordenados por VDS para uma única amostra em `plotar_evolucao_vds`."""
+    ord_grp = sorted(grupo, key=lambda r: float(r.curva.vds))
+    return {
+        "vds": np.array([float(r.curva.vds) for r in ord_grp], dtype=float),
+        "ion_ioff": np.array([r.ida.ion_ioff for r in ord_grp], dtype=float),
+        "ss_ida": np.array(
+            [r.ida.ss_ajuste.valor_parametro if r.ida.ss_ajuste else np.nan for r in ord_grp],
+            dtype=float,
+        ),
+        "vth_ida": np.array(
+            [r.ida.vth_ajuste.valor_parametro if r.ida.vth_ajuste else np.nan for r in ord_grp],
+            dtype=float,
+        ),
+        "vth_volta": np.array(
+            [
+                r.volta.vth_ajuste.valor_parametro
+                if (r.volta and r.volta.vth_ajuste)
+                else np.nan
+                for r in ord_grp
+            ],
+            dtype=float,
+        ),
+        "gm_ida": np.array([r.ida.gm_max_uS for r in ord_grp], dtype=float),
+        "delta_vth_mv": np.array(
+            [r.histerese.delta_vth_mV if r.histerese else np.nan for r in ord_grp],
+            dtype=float,
+        ),
+    }
+
+
 def plotar_evolucao_vds(
     resultados: Sequence[ResultadoCurvaEGT],
     cfg_plot: Mapping[str, Any],
@@ -2748,14 +2808,15 @@ def plotar_evolucao_vds(
     if len(validos) < 2 or len(listar_vds_distintos(validos)) < 2:
         raise ValueError("São necessários pelo menos 2 valores distintos de VDS para plotar a evolução.")
 
-    validos = sorted(validos, key=lambda r: float(r.curva.vds))
-    vds = np.array([float(r.curva.vds) for r in validos], dtype=float)
-    ion_ioff = np.array([r.ida.ion_ioff for r in validos], dtype=float)
-    ss_ida = np.array([r.ida.ss_ajuste.valor_parametro if r.ida.ss_ajuste else np.nan for r in validos], dtype=float)
-    vth_ida = np.array([r.ida.vth_ajuste.valor_parametro if r.ida.vth_ajuste else np.nan for r in validos], dtype=float)
-    vth_volta = np.array([r.volta.vth_ajuste.valor_parametro if (r.volta and r.volta.vth_ajuste) else np.nan for r in validos], dtype=float)
-    gm_ida = np.array([r.ida.gm_max_uS for r in validos], dtype=float)
-    delta_vth_mv = np.array([r.histerese.delta_vth_mV if r.histerese else np.nan for r in validos], dtype=float)
+    grupos_dict: Dict[str, List[ResultadoCurvaEGT]] = {}
+    for r in validos:
+        am_nome = str(r.curva.amostra or r.rotulo or "Amostra").strip() or "Amostra"
+        grupos_dict.setdefault(am_nome, []).append(r)
+
+    grupos_series: List[Tuple[str, Dict[str, np.ndarray]]] = [
+        (am_nome, _series_evolucao_por_grupo(lista_r))
+        for am_nome, lista_r in grupos_dict.items()
+    ]
 
     larg = max(9.0, float(cfg_plot.get("fig_w", 7.8)) * 1.2)
     alt = max(6.8, float(cfg_plot.get("fig_h", 5.5)) * 1.2)
@@ -2764,14 +2825,7 @@ def plotar_evolucao_vds(
         return _preencher_evolucao_vds(
             fig,
             axes,
-            validos,
-            vds,
-            ion_ioff,
-            ss_ida,
-            vth_ida,
-            vth_volta,
-            gm_ida,
-            delta_vth_mv,
+            grupos_series,
             cfg_plot,
         )
     except Exception:
@@ -2782,14 +2836,7 @@ def plotar_evolucao_vds(
 def _preencher_evolucao_vds(
     fig: Figure,
     axes: Any,
-    validos: Sequence[ResultadoCurvaEGT],
-    vds: np.ndarray,
-    ion_ioff: np.ndarray,
-    ss_ida: np.ndarray,
-    vth_ida: np.ndarray,
-    vth_volta: np.ndarray,
-    gm_ida: np.ndarray,
-    delta_vth_mv: np.ndarray,
+    grupos_series: Sequence[Tuple[str, Dict[str, np.ndarray]]],
     cfg_plot: Mapping[str, Any],
 ) -> Figure:
     fig.patch.set_facecolor("white")
@@ -2798,53 +2845,166 @@ def _preencher_evolucao_vds(
 
     lw, ms = estilo_serie_cfg(cfg_plot)
     font_labels = int(cfg_plot.get("font_labels", 12))
-    c0 = cor_da_paleta(0, cfg_plot)
-    c1 = cor_da_paleta(1, cfg_plot)
-    c2 = cor_da_paleta(2, cfg_plot)
+    ax00, ax01, ax10, ax11 = axes[0, 0], axes[0, 1], axes[1, 0], axes[1, 1]
+    multi_amostra = len(grupos_series) > 1
+    tem_delta_global = any(
+        bool(np.any(np.isfinite(s["delta_vth_mv"]))) for _, s in grupos_series
+    )
+    ax11_r = ax11.twinx() if tem_delta_global else None
 
-    # 1) Ion/Ioff
-    ax00 = axes[0, 0]
-    m_io = np.isfinite(ion_ioff) & (ion_ioff > 0.0)
-    if np.any(m_io):
-        ax00.plot(vds[m_io], ion_ioff[m_io], "-o", color=c0, linewidth=lw, markersize=ms, label="Ida")
+    if not multi_amostra:
+        amostra_tit, s = grupos_series[0]
+        c0 = cor_da_paleta(0, cfg_plot)
+        c1 = cor_da_paleta(1, cfg_plot)
+        c2 = cor_da_paleta(2, cfg_plot)
+        vds = s["vds"]
+        ion_ioff = s["ion_ioff"]
+        ss_ida = s["ss_ida"]
+        vth_ida = s["vth_ida"]
+        vth_volta = s["vth_volta"]
+        gm_ida = s["gm_ida"]
+        delta_vth_mv = s["delta_vth_mv"]
+
+        m_io = np.isfinite(ion_ioff) & (ion_ioff > 0.0)
+        if np.any(m_io):
+            ax00.plot(vds[m_io], ion_ioff[m_io], "-o", color=c0, linewidth=lw, markersize=ms, label="Ida")
+
+        m_ss = np.isfinite(ss_ida)
+        if np.any(m_ss):
+            ax01.plot(vds[m_ss], ss_ida[m_ss], "-s", color=c1, linewidth=lw, markersize=ms, label="SS Ida")
+
+        m_vi = np.isfinite(vth_ida)
+        if np.any(m_vi):
+            ax10.plot(vds[m_vi], vth_ida[m_vi], "-o", color=c0, linewidth=lw, markersize=ms, label=r"$V_{th}$ Ida")
+        m_vv = np.isfinite(vth_volta)
+        if np.any(m_vv):
+            ax10.plot(vds[m_vv], vth_volta[m_vv], "--^", color=c2, linewidth=lw, markersize=ms, label=r"$V_{th}$ Volta")
+
+        m_gm = np.isfinite(gm_ida)
+        if np.any(m_gm):
+            ax11.plot(vds[m_gm], gm_ida[m_gm], "-D", color=c0, linewidth=lw, markersize=ms, label=r"$g_{m,\max}$ Ida")
+        m_dv = np.isfinite(delta_vth_mv)
+        if ax11_r is not None and np.any(m_dv):
+            ax11_r.plot(
+                vds[m_dv],
+                delta_vth_mv[m_dv],
+                ":o",
+                color=c1,
+                linewidth=max(1.2, lw * 0.9),
+                markersize=ms,
+                label=r"$\Delta V_{th}$",
+            )
+    else:
+        marcadores = ("o", "s", "^", "D", "v", "P", "X")
+        for idx_a, (am_nome, s) in enumerate(grupos_series):
+            cor = cor_da_paleta(idx_a, cfg_plot)
+            mk = marcadores[idx_a % len(marcadores)]
+            vds = s["vds"]
+            ion_ioff = s["ion_ioff"]
+            ss_ida = s["ss_ida"]
+            vth_ida = s["vth_ida"]
+            vth_volta = s["vth_volta"]
+            gm_ida = s["gm_ida"]
+            delta_vth_mv = s["delta_vth_mv"]
+
+            m_io = np.isfinite(ion_ioff) & (ion_ioff > 0.0)
+            if np.any(m_io):
+                ax00.plot(
+                    vds[m_io],
+                    ion_ioff[m_io],
+                    linestyle="-",
+                    marker=mk,
+                    color=cor,
+                    linewidth=lw,
+                    markersize=ms,
+                    label=am_nome,
+                )
+
+            m_ss = np.isfinite(ss_ida)
+            if np.any(m_ss):
+                ax01.plot(
+                    vds[m_ss],
+                    ss_ida[m_ss],
+                    linestyle="-",
+                    marker=mk,
+                    color=cor,
+                    linewidth=lw,
+                    markersize=ms,
+                    label=am_nome,
+                )
+
+            m_vi = np.isfinite(vth_ida)
+            if np.any(m_vi):
+                ax10.plot(
+                    vds[m_vi],
+                    vth_ida[m_vi],
+                    linestyle="-",
+                    marker=mk,
+                    color=cor,
+                    linewidth=lw,
+                    markersize=ms,
+                    label=f"{am_nome} (Ida)",
+                )
+            m_vv = np.isfinite(vth_volta)
+            if np.any(m_vv):
+                ax10.plot(
+                    vds[m_vv],
+                    vth_volta[m_vv],
+                    linestyle="--",
+                    marker=mk,
+                    color=cor,
+                    linewidth=lw,
+                    markersize=ms,
+                    label=f"{am_nome} (Volta)",
+                )
+
+            m_gm = np.isfinite(gm_ida)
+            if np.any(m_gm):
+                ax11.plot(
+                    vds[m_gm],
+                    gm_ida[m_gm],
+                    linestyle="-",
+                    marker=mk,
+                    color=cor,
+                    linewidth=lw,
+                    markersize=ms,
+                    label=am_nome,
+                )
+            m_dv = np.isfinite(delta_vth_mv)
+            if ax11_r is not None and np.any(m_dv):
+                ax11_r.plot(
+                    vds[m_dv],
+                    delta_vth_mv[m_dv],
+                    linestyle=":",
+                    marker=mk,
+                    color=cor,
+                    linewidth=max(1.2, lw * 0.9),
+                    markersize=ms,
+                    label=f"{am_nome} ($\\Delta V_{{th}}$)",
+                )
+
     ax00.set_xlabel(r"$V_{\mathrm{DS}}$ (V)", fontsize=font_labels)
     ax00.set_ylabel(r"$I_{\mathrm{on}} / I_{\mathrm{off}}$", fontsize=font_labels)
     aplicar_estilo_origin(ax00, dict(cfg_plot), log_x=False, log_y=True)
     _configurar_eixo_log_y(ax00, cfg_plot)
+    if multi_amostra and ax00.get_legend_handles_labels()[0]:
+        legenda_origin(ax00, dict(cfg_plot), loc="best")
 
-    # 2) SS
-    ax01 = axes[0, 1]
-    m_ss = np.isfinite(ss_ida)
-    if np.any(m_ss):
-        ax01.plot(vds[m_ss], ss_ida[m_ss], "-s", color=c1, linewidth=lw, markersize=ms, label="SS Ida")
     ax01.set_xlabel(r"$V_{\mathrm{DS}}$ (V)", fontsize=font_labels)
     ax01.set_ylabel("SS (mV/dec)", fontsize=font_labels)
     aplicar_estilo_origin(ax01, dict(cfg_plot), log_x=False, log_y=False)
+    if multi_amostra and ax01.get_legend_handles_labels()[0]:
+        legenda_origin(ax01, dict(cfg_plot), loc="best")
 
-    # 3) Vth Ida/Volta + ΔVth
-    ax10 = axes[1, 0]
-    m_vi = np.isfinite(vth_ida)
-    if np.any(m_vi):
-        ax10.plot(vds[m_vi], vth_ida[m_vi], "-o", color=c0, linewidth=lw, markersize=ms, label=r"$V_{th}$ Ida")
-    m_vv = np.isfinite(vth_volta)
-    if np.any(m_vv):
-        ax10.plot(vds[m_vv], vth_volta[m_vv], "--^", color=c2, linewidth=lw, markersize=ms, label=r"$V_{th}$ Volta")
     ax10.set_xlabel(r"$V_{\mathrm{DS}}$ (V)", fontsize=font_labels)
     ax10.set_ylabel(r"$V_{th}$ (V)", fontsize=font_labels)
     aplicar_estilo_origin(ax10, dict(cfg_plot), log_x=False, log_y=False)
-    legenda_origin(ax10, dict(cfg_plot), loc="best")
+    if ax10.get_legend_handles_labels()[0]:
+        legenda_origin(ax10, dict(cfg_plot), loc="best")
 
-    # 4) gm,max e ΔVth (eixo secundário se houver ΔVth)
-    ax11 = axes[1, 1]
-    m_gm = np.isfinite(gm_ida)
-    if np.any(m_gm):
-        ax11.plot(vds[m_gm], gm_ida[m_gm], "-D", color=c0, linewidth=lw, markersize=ms, label=r"$g_{m,\max}$ Ida")
     ax11.set_xlabel(r"$V_{\mathrm{DS}}$ (V)", fontsize=font_labels)
     ax11.set_ylabel(r"$g_{m,\max}$ ($\mu$S)", fontsize=font_labels)
-    m_dv = np.isfinite(delta_vth_mv)
-    if np.any(m_dv):
-        ax11_r = ax11.twinx()
-        ax11_r.plot(vds[m_dv], delta_vth_mv[m_dv], ":o", color=c1, linewidth=max(1.2, lw * 0.9), markersize=ms, label=r"$\Delta V_{th}$")
+    if ax11_r is not None:
         ax11_r.set_ylabel(r"$\Delta V_{th}$ (mV)", fontsize=font_labels)
         aplicar_estilo_origin(ax11, dict(cfg_plot), log_x=False, log_y=False, right_spine=False)
         ax11_r.tick_params(axis="y", direction=cfg_plot.get("tick_dir", "in"), labelsize=int(cfg_plot.get("font_ticks", 10)))
@@ -2855,9 +3015,21 @@ def _preencher_evolucao_vds(
             leg.get_frame().set_linewidth(0.9)
     else:
         aplicar_estilo_origin(ax11, dict(cfg_plot), log_x=False, log_y=False)
+        if multi_amostra and ax11.get_legend_handles_labels()[0]:
+            legenda_origin(ax11, dict(cfg_plot), loc="best")
 
-    amostra_tit = validos[0].curva.amostra
-    fig.suptitle(f"Evolução dos Parâmetros com $V_{{DS}}$ — {amostra_tit}", fontsize=font_labels + 1, fontweight="bold")
+    if not multi_amostra:
+        fig.suptitle(
+            f"Evolução dos Parâmetros com $V_{{DS}}$ — {grupos_series[0][0]}",
+            fontsize=font_labels + 1,
+            fontweight="bold",
+        )
+    else:
+        fig.suptitle(
+            "Evolução dos Parâmetros com $V_{DS}$ — Múltiplas Amostras",
+            fontsize=font_labels + 1,
+            fontweight="bold",
+        )
     fig.tight_layout()
     return fig
 
@@ -2910,7 +3082,7 @@ def filtrar_resultados_por_vds(
     filtrados: List[ResultadoCurvaEGT] = []
     for r in resultados:
         vk = _chave_vds(r.curva.vds)
-        if vk is not None and abs(vk - alvo) <= 1e-3:
+        if vk is not None and abs(vk - alvo) <= 5e-5:
             filtrados.append(r)
     return filtrados
 
