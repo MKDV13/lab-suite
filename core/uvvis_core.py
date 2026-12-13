@@ -31,7 +31,9 @@ _MODOS_NORMALIZACAO: Dict[str, str] = {
 
 _RE_VALOR_SERIE = re.compile(
     r"(?<![a-zA-Z0-9])"
-    r"(\d+(?:[.,]\d+)?)\s*"
+    r"(?<!\d[.,])"
+    r"(?<!\d[eE][+-])"
+    r"(\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?)\s*"
     r"(mg/mL|mg/L|µg/mL|ug/mL|mol/L|mmol/L|µmol/L|umol/L|µM|uM|mM|nM|M|ppm|ppb|µL|uL|mL|nm|%)"
     r"(?![a-zA-Z0-9])",
     flags=re.IGNORECASE,

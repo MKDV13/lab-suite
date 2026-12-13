@@ -163,6 +163,28 @@ class TestUVVisCoreAnalises:
         assert res_orig["intercept"] == pytest.approx(0.0)
         assert res_orig["slope"] == pytest.approx(0.25, rel=1e-9)
 
+    def test_inferir_valor_serie_notacao_cientifica_e_decimais(self):
+        casos_validos = [
+            ("1e-3 M", 1e-3, "M"),
+            ("2.5E-5 M", 2.5e-5, "M"),
+            ("1,5e-4 mol/L", 1.5e-4, "mol/L"),
+            ("1e+2 uM", 100.0, "uM"),
+            ("1e3 nM", 1000.0, "nM"),
+            ("Amostra-1e-3M", 1e-3, "M"),
+            ("0.5 mM", 0.5, "mM"),
+            ("12,5 mg/L", 12.5, "mg/L"),
+            ("50 ug/mL", 50.0, "ug/mL"),
+            ("Sample-10 mM", 10.0, "mM"),
+            ("Filme-100nm", 100.0, "nm"),
+        ]
+        for texto, val_esp, unid_esp in casos_validos:
+            val, unid = inferir_valor_serie_uvvis(texto)
+            assert val == pytest.approx(val_esp, rel=1e-12), f"Falha para '{texto}': {val}"
+            assert unid == unid_esp, f"Unidade inesperada para '{texto}': {unid}"
+
+        for texto_inv in ("A1e-3 M", "2.5e-3.1 M", "1e+500 M"):
+            assert inferir_valor_serie_uvvis(texto_inv) == (None, "")
+
     def test_plotagem_pura_derivada_e_beer_lambert(self):
         cfg = _cfg_teste()
         wl = np.linspace(450.0, 650.0, 101)
