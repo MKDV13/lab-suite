@@ -72,6 +72,30 @@ TEC_EIS = "EIS"
 TEC_EIS_EEC = "EIS-EEC"
 TEC_ZVIEW = "ZView"
 TEC_UVVIS = "UV-Vis"
+TEC_IMPEDANCIA = "Impedância-Solartron"
+TEC_EGT = "EGT-Transferência"
+
+# Mapeamento aditivo de equivalência para consulta/comparação auxiliar entre técnicas.
+# Nunca renomeia ou sobrescreve as chaves originais armazenadas nos registros, no ZView ou nas extensões.
+EQUIVALENCIAS_METRICAS: Dict[str, Tuple[str, ...]] = {
+    "R_s": ("R_s", "Rs"),
+    "R_1": ("R_1", "R1"),
+    "Q_1": ("Q_1", "CPE1-T"),
+    "n_1": ("n_1", "CPE1-P"),
+    "Q_2": ("Q_2", "CPE2-T"),
+    "n_2": ("n_2", "CPE2-P"),
+    "L_0": ("L_0", "L1"),
+    "R_ct": ("R_ct", "Rct"),
+}
+EQUIVALENCIAS_METRICAS_POR_TECNICA: Dict[str, Dict[str, Tuple[str, ...]]] = {
+    TEC_ZVIEW: {"R_2": ("R_2", "R2")},
+    TEC_EIS_EEC: {"R_2": ("R_2", "R2")},
+}
+ALIASES_METRICAS: Dict[str, str] = {
+    alias: canonico
+    for canonico, equivalentes in EQUIVALENCIAS_METRICAS.items()
+    for alias in equivalentes
+}
 
 # Status devolvidos por registrar()
 NOVO = "novo"
@@ -81,18 +105,24 @@ INALTERADO = "inalterado"
 Filtro = Union[str, Sequence[str], None]
 
 __all__ = [
+    "ALIASES_METRICAS",
     "ATUALIZADO",
     "CHAVE_ESTADO",
+    "EQUIVALENCIAS_METRICAS",
+    "EQUIVALENCIAS_METRICAS_POR_TECNICA",
     "INALTERADO",
     "NOVO",
     "Resultado",
     "SCHEMA",
+    "TEC_EGT",
     "TEC_EIS",
     "TEC_EIS_EEC",
+    "TEC_IMPEDANCIA",
     "TEC_IT",
     "TEC_IV",
     "TEC_UVVIS",
     "TEC_ZVIEW",
+    "aliases_metrica",
     "amostra_de_arquivo",
     "amostras",
     "existe",
@@ -101,7 +131,9 @@ __all__ = [
     "limpar",
     "listar",
     "mudou_desde",
+    "nome_canonico_metrica",
     "obter",
+    "obter_metrica_equivalente",
     "para_dataframe",
     "registrar",
     "registrar_lote",
@@ -113,6 +145,43 @@ __all__ = [
     "total",
     "versao",
 ]
+
+
+def nome_canonico_metrica(nome: str, *, tecnica: Optional[str] = None) -> str:
+    """Resolve o nome canônico auxiliar de uma métrica sem alterar chaves gravadas."""
+    chave = str(nome).strip()
+    if not chave:
+        return ""
+    if tecnica is not None:
+        tec = str(tecnica).strip()
+        grupos_tec = EQUIVALENCIAS_METRICAS_POR_TECNICA.get(tec)
+        if grupos_tec:
+            for canonico, equivalentes in grupos_tec.items():
+                if chave == canonico or chave in equivalentes:
+                    return canonico
+    return ALIASES_METRICAS.get(chave, chave)
+
+
+def aliases_metrica(nome: str, *, tecnica: Optional[str] = None) -> Tuple[str, ...]:
+    """Retorna tupla ordenada sem duplicatas de nomes equivalentes, começando por `nome`."""
+    chave = str(nome).strip()
+    if not chave:
+        return ()
+    grupo: Tuple[str, ...] = ()
+    if tecnica is not None:
+        tec = str(tecnica).strip()
+        grupos_tec = EQUIVALENCIAS_METRICAS_POR_TECNICA.get(tec, {})
+        for canonico, equivalentes in grupos_tec.items():
+            if chave == canonico or chave in equivalentes:
+                grupo = equivalentes
+                break
+    if not grupo:
+        canonico = ALIASES_METRICAS.get(chave)
+        if canonico is not None:
+            grupo = EQUIVALENCIAS_METRICAS.get(canonico, ())
+    if not grupo:
+        return (chave,)
+    return tuple(dict.fromkeys((chave, *grupo)))
 
 
 def amostra_de_arquivo(nome_arquivo: str) -> str:
@@ -153,6 +222,9 @@ class Resultado:
     def valor(self, nome: str, padrao: Any = None) -> Any:
         return self.metricas.get(nome, padrao)
 
+    def valor_equivalente(self, nome: str, padrao: Any = None) -> Any:
+        return obter_metrica_equivalente(self, nome, padrao=padrao)
+
     def rotulo(self, nome: str, incluir_unidade: bool = True) -> str:
         unidade = self.unidades.get(nome, "")
         return f"{nome} ({unidade})" if (incluir_unidade and unidade) else nome
@@ -170,6 +242,37 @@ class Resultado:
             "revisao": self.revisao,
             "alteracoes": {k: [v[0], v[1]] for k, v in self.alteracoes.items()},
         }
+
+
+def obter_metrica_equivalente(
+    fonte: Union[Resultado, Mapping[str, Any]],
+    nome: str,
+    padrao: Any = None,
+    *,
+    tecnica: Optional[str] = None,
+) -> Any:
+    """
+    Consulta uma métrica priorizando a chave exata original e recorrendo a aliases equivalentes
+    apenas quando a chave solicitada não está presente.
+    """
+    if isinstance(fonte, Resultado):
+        metricas = fonte.metricas
+        tec_efetiva = fonte.tecnica if tecnica is None else tecnica
+    elif isinstance(fonte, Mapping):
+        metricas = fonte
+        tec_efetiva = tecnica
+    else:
+        raise TypeError("fonte deve ser Resultado ou Mapping[str, Any].")
+
+    if nome in metricas:
+        return metricas[nome]
+    chave = str(nome).strip()
+    if not chave:
+        return padrao
+    for candidato in aliases_metrica(chave, tecnica=tec_efetiva):
+        if candidato in metricas:
+            return metricas[candidato]
+    return padrao
 
 
 def _visao(rec: Dict[str, Any]) -> Resultado:
