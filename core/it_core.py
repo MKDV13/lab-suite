@@ -21,7 +21,7 @@ import pandas as pd
 from matplotlib.figure import Figure
 from scipy.signal import find_peaks
 
-from core.addon_utils import aplicar_estilo_figura
+from core.estilo import aplicar_estilo_figura
 from core.parsers import ResultadoLeituraTabela, converter_serie_float
 from core.presets_export import cor_da_paleta, estilo_serie_cfg
 

@@ -31,26 +31,25 @@ import json
 import re
 import traceback
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterable, List, Mapping, MutableMapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, MutableMapping, Optional, Sequence, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import streamlit as st
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
+from core.estilo import aplicar_estilo_figura, aplicar_estilo_origin, legenda_origin
 from core.parsers import (
     OpcoesParser,
     ResultadoLeituraTabela,
-    _fundir_unidades_cabecalho,
-    _split_linha_candidato,
     converter_serie_float,
     decodificar_bytes_seguro,
     exibir_diagnostico_leitura,
+    fundir_unidades_cabecalho,
     ler_arquivo_cientifico,
+    split_linha_candidato,
 )
-from core.plotting import aplicar_estilo_origin
 from core.presets_export import (
     PALETAS_CORES,
     PRESETS_VISUALIZACAO,
@@ -58,7 +57,46 @@ from core.presets_export import (
     aplicar_preset_cfg,
     empacotar_zip_em_memoria,
 )
-from core.ui import EntradaArquivos, legenda_origin, msg_aviso, msg_erro_leitura
+
+if TYPE_CHECKING:
+    from core.ui import EntradaArquivos
+
+
+def _obter_streamlit() -> Any:
+    """Importa `streamlit` sob demanda, preservando hooks de teste atribuídos em `addon_utils.st`."""
+    hook = globals().get("st")
+    if hook is not None:
+        return hook
+    import streamlit as _st  # noqa: PLC0415
+
+    return _st
+
+
+def __getattr__(name: str) -> Any:
+    """Fornece `addon_utils.st` e `EntradaArquivos` sob demanda sem importar `streamlit` na carga."""
+    if name == "st":
+        import streamlit as _st  # noqa: PLC0415
+
+        return _st
+    if name == "EntradaArquivos":
+        from core.ui import EntradaArquivos  # noqa: PLC0415
+
+        return EntradaArquivos
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def msg_aviso(texto: str) -> None:
+    """Wrapper lazy de `core.ui.msg_aviso` para preservar import headless de `core.addon_utils`."""
+    from core.ui import msg_aviso as _msg_aviso  # noqa: PLC0415
+
+    _msg_aviso(texto)
+
+
+def msg_erro_leitura(nome_arquivo: str, exc: BaseException, contexto: str = "") -> None:
+    """Wrapper lazy de `core.ui.msg_erro_leitura` para preservar import headless de `core.addon_utils`."""
+    from core.ui import msg_erro_leitura as _msg_erro_leitura  # noqa: PLC0415
+
+    _msg_erro_leitura(nome_arquivo, exc, contexto=contexto)
 
 
 # ==============================================================================
@@ -84,7 +122,7 @@ class EstadoAddon:
 
     @property
     def _store(self) -> MutableMapping[str, Any]:
-        return self._store_custom if self._store_custom is not None else st.session_state
+        return self._store_custom if self._store_custom is not None else _obter_streamlit().session_state
 
     def key(self, *partes: Any) -> str:
         itens = [self.prefixo]
@@ -175,16 +213,16 @@ def _recuperar_nomes_cabecalho(
     if len(fatia) < 2:
         return cols_atual
 
-    toks_dados = _split_linha_candidato(fatia[1], res.sep_usado)
+    toks_dados = split_linha_candidato(fatia[1], res.sep_usado)
     if toks_dados and toks_dados[-1] == "":
         toks_dados = toks_dados[:-1]
     n_dados = len(toks_dados)
 
-    toks_hdr = _split_linha_candidato(fatia[0], res.sep_usado)
+    toks_hdr = split_linha_candidato(fatia[0], res.sep_usado)
     if toks_hdr and toks_hdr[-1] == "":
         toks_hdr = toks_hdr[:-1]
 
-    fundido = _fundir_unidades_cabecalho(toks_hdr, n_dados)
+    fundido = fundir_unidades_cabecalho(toks_hdr, n_dados)
     nomes_brutos: Optional[List[str]] = None
     if fundido is not None:
         nomes_brutos = fundido
@@ -194,10 +232,10 @@ def _recuperar_nomes_cabecalho(
         for sh in (",", ";", "\t", r"\s+"):
             if sh == res.sep_usado:
                 continue
-            th = _split_linha_candidato(fatia[0], sh)
+            th = split_linha_candidato(fatia[0], sh)
             if th and th[-1] == "":
                 th = th[:-1]
-            th_adj = _fundir_unidades_cabecalho(th, n_dados) or th
+            th_adj = fundir_unidades_cabecalho(th, n_dados) or th
             if len(th_adj) >= 2 and abs(len(th_adj) - n_dados) <= 2:
                 nomes_brutos = th_adj
                 break
@@ -307,7 +345,7 @@ def validar_colunas_tabela(
             )
 
 
-def _normalizar_colunas_numericas(df_bruto: pd.DataFrame, decimal: str) -> Tuple[pd.DataFrame, List[str]]:
+def normalizar_colunas_numericas(df_bruto: pd.DataFrame, decimal: str) -> Tuple[pd.DataFrame, List[str]]:
     df_out = pd.DataFrame(index=df_bruto.index)
     cols_num: List[str] = []
 
@@ -341,7 +379,10 @@ def _normalizar_colunas_numericas(df_bruto: pd.DataFrame, decimal: str) -> Tuple
     return df_out, cols_num
 
 
-def _tentar_leitura_mista(
+_normalizar_colunas_numericas = normalizar_colunas_numericas
+
+
+def tentar_leitura_mista(
     conteudo_bytes: bytes,
     opcoes: Optional[OpcoesParser],
 ) -> Optional[Tuple[pd.DataFrame, ResultadoLeituraTabela]]:
@@ -370,7 +411,7 @@ def _tentar_leitura_mista(
     for sep in seps:
         tokenizadas = []
         for idx, ln in linhas_uteis:
-            toks = _split_linha_candidato(ln, sep)
+            toks = split_linha_candidato(ln, sep)
             if toks and toks[-1] == "":
                 toks = toks[:-1]
             tokenizadas.append((idx, toks))
@@ -409,7 +450,7 @@ def _tentar_leitura_mista(
 
         df_cand = pd.DataFrame(linhas_dados, columns=cols, dtype=str)
         for dec in decs:
-            _, cols_num = _normalizar_colunas_numericas(df_cand, dec)
+            _, cols_num = normalizar_colunas_numericas(df_cand, dec)
             if not cols_num:
                 continue
             score = (len(cols_num), len(df_cand))
@@ -433,7 +474,10 @@ def _tentar_leitura_mista(
     return df_final, meta
 
 
-def _extrair_stem_e_extensao(nome_arquivo: str) -> Tuple[str, str]:
+_tentar_leitura_mista = tentar_leitura_mista
+
+
+def extrair_stem_e_extensao(nome_arquivo: str) -> Tuple[str, str]:
     """
     Separa `(stem, extensao_minuscula)` sem confundir pontos decimais ou versões
     em nomes de arquivos sem extensão (ex.: `'I-V P3HT - 0.5V - S1'` -> `ext == ''`).
@@ -445,6 +489,9 @@ def _extrair_stem_e_extensao(nome_arquivo: str) -> Tuple[str, str]:
     if ponto and base and 1 <= len(ext_cand) <= 5 and ext_cand.isalnum() and not ext_cand.isdigit():
         return base, ext_cand.casefold()
     return nome_limpo, ""
+
+
+_extrair_stem_e_extensao = extrair_stem_e_extensao
 
 
 def ler_tabela_flexivel(
@@ -849,8 +896,9 @@ def editar_metadados_ui(
         if isinstance(k, str) and k.startswith(pref_ed) and k != chave_ed:
             del estado._store[k]
 
-    with st.expander(titulo, expanded=expanded):
-        df_ed = st.data_editor(
+    st_mod = _obter_streamlit()
+    with st_mod.expander(titulo, expanded=expanded):
+        df_ed = st_mod.data_editor(
             df_in,
             key=chave_ed,
             hide_index=True,
@@ -858,11 +906,11 @@ def editar_metadados_ui(
             num_rows="fixed",
             disabled=desabilitadas,
             column_config={
-                "Ativo": st.column_config.CheckboxColumn("Ativo", default=True),
-                "Arquivo": st.column_config.TextColumn("Arquivo"),
-                "Amostra": st.column_config.TextColumn("Amostra"),
-                "Condição": st.column_config.TextColumn("Condição"),
-                "Parâmetros": st.column_config.TextColumn("Parâmetros"),
+                "Ativo": st_mod.column_config.CheckboxColumn("Ativo", default=True),
+                "Arquivo": st_mod.column_config.TextColumn("Arquivo"),
+                "Amostra": st_mod.column_config.TextColumn("Amostra"),
+                "Condição": st_mod.column_config.TextColumn("Condição"),
+                "Parâmetros": st_mod.column_config.TextColumn("Parâmetros"),
             },
         )
 
@@ -906,7 +954,8 @@ def seletor_preset_ui(
     Renderiza seletor compacto de Preset de Visualização/Exportação (e paleta
     para daltonismo) sem tocar em `st.sidebar` e devolve uma cópia efetiva de `cfg_plot`.
     """
-    alvo = container if container is not None else st
+    st_mod = _obter_streamlit()
+    alvo = container if container is not None else st_mod
     opcoes_presets = list(PRESETS_VISUALIZACAO.keys())
     if estado.has("preset_vis") and estado.get("preset_vis") not in PRESETS_VISUALIZACAO:
         estado.pop("preset_vis", None)
@@ -945,39 +994,6 @@ def seletor_preset_ui(
         pal_override = None if pal_sel == "_preset_" else pal_sel
 
     return aplicar_preset_cfg(cfg_plot, preset_id, palette_override=pal_override)
-
-
-def aplicar_estilo_figura(
-    fig: Figure,
-    ax: Axes,
-    cfg_plot: Mapping[str, Any],
-    *,
-    xlabel: str = "",
-    ylabel: str = "",
-    titulo: Optional[str] = None,
-    log_x: bool = False,
-    log_y: bool = False,
-    legenda_loc: Optional[str] = "best",
-    labelpad: int = 6,
-) -> Tuple[Figure, Axes]:
-    """Atalho único para aplicar estilo OriginPro, rótulos, título opcional e legenda."""
-    font_labels = int(cfg_plot.get("font_labels", 12))
-    font_family = str(cfg_plot.get("font_family", "sans-serif") or "sans-serif")
-    if log_x:
-        ax.set_xscale("log")
-    if log_y:
-        ax.set_yscale("log")
-    aplicar_estilo_origin(ax, dict(cfg_plot), log_x=log_x, log_y=log_y)
-    if xlabel:
-        ax.set_xlabel(xlabel, fontsize=font_labels, labelpad=labelpad, fontfamily=font_family)
-    if ylabel:
-        ax.set_ylabel(ylabel, fontsize=font_labels, labelpad=labelpad, fontfamily=font_family)
-    if titulo and str(titulo).strip():
-        ax.set_title(str(titulo).strip(), fontsize=font_labels, pad=8, fontfamily=font_family)
-    if legenda_loc:
-        legenda_origin(ax, dict(cfg_plot), loc=legenda_loc)
-    fig.tight_layout()
-    return fig, ax
 
 
 def exportar_resultados_zip(
@@ -1044,7 +1060,8 @@ def render_botao_exportacao_zip(
         estado.pop(chave_cache, None)
         cache = None
 
-    if st.button(label_gerar, key=estado.key("btn", key_sufixo), use_container_width=True):
+    st_mod = _obter_streamlit()
+    if st_mod.button(label_gerar, key=estado.key("btn", key_sufixo), use_container_width=True):
         zip_bytes = executar_com_aviso_ui(
             construtor_zip,
             contexto="geração do pacote .zip",
@@ -1055,7 +1072,7 @@ def render_botao_exportacao_zip(
             estado.set(chave_cache, cache)
 
     if cache:
-        st.download_button(
+        st_mod.download_button(
             label_baixar,
             data=cache[1],
             file_name=cache[2],
@@ -1087,10 +1104,11 @@ def executar_com_aviso_ui(
         msg_aviso(f"{prefixo}{exc}")
         return fallback
     except Exception as exc:  # noqa: BLE001
-        st.error(f"{prefixo}{type(exc).__name__}: {exc}")
+        st_mod = _obter_streamlit()
+        st_mod.error(f"{prefixo}{type(exc).__name__}: {exc}")
         if mostrar_detalhes:
-            with st.expander("🔍 Ver detalhes técnicos", expanded=False):
-                st.code(traceback.format_exc(), language="python")
+            with st_mod.expander("🔍 Ver detalhes técnicos", expanded=False):
+                st_mod.code(traceback.format_exc(), language="python")
         return fallback
 
 

@@ -31,30 +31,31 @@ from matplotlib.figure import Figure
 
 from core.addon_utils import (
     MetadadosArquivo,
-    _extrair_stem_e_extensao,
-    _tentar_leitura_mista,
     aplicar_estilo_figura,
     dict_para_meta_leitura,
     editar_metadados_ui,
     executar_com_aviso_ui,
     exportar_resultados_zip,
     extrair_metadados_nome,
+    extrair_stem_e_extensao,
     ler_tabela_flexivel,
     meta_leitura_para_dict,
     namespace_estado,
     render_botao_exportacao_zip,
     seletor_preset_ui,
+    tentar_leitura_mista,
 )
 from core.eis_core import (
-    _eh_coluna_freq,
-    _eh_coluna_phase,
-    _eh_coluna_zim,
-    _eh_coluna_zmod,
-    _eh_coluna_zre,
-    _escala_frequencia_header,
-    _escala_impedancia_header,
-    _recuperar_colunas_brutas,
+    eh_coluna_freq,
+    eh_coluna_phase,
+    eh_coluna_zim,
+    eh_coluna_zmod,
+    eh_coluna_zre,
+    escala_frequencia_header,
+    escala_impedancia_header,
+    recuperar_colunas_brutas,
 )
+from core.estilo import normalizar_cor_hex
 from core.eis_share import (
     aplicar_sincronia_series_se_necessario,
     arquivos_efemeros_do_pacote,
@@ -289,22 +290,22 @@ def mapear_colunas_impedancia(
 
     for col in cols_list:
         low = col.lower().strip()
-        if mapa["Freq"] is None and _eh_coluna_freq(col):
+        if mapa["Freq"] is None and eh_coluna_freq(col):
             mapa["Freq"] = col
             continue
 
         nao_z = _eh_coluna_nao_impedancia(col)
         if not nao_z:
-            if mapa["Z_imag"] is None and _eh_coluna_zim(col):
+            if mapa["Z_imag"] is None and eh_coluna_zim(col):
                 mapa["Z_imag"] = col
                 continue
-            if mapa["Z_real"] is None and _eh_coluna_zre(col):
+            if mapa["Z_real"] is None and eh_coluna_zre(col):
                 mapa["Z_real"] = col
                 continue
-            if mapa["Z_mod"] is None and _eh_coluna_zmod(col):
+            if mapa["Z_mod"] is None and eh_coluna_zmod(col):
                 mapa["Z_mod"] = col
                 continue
-            if mapa["Phase"] is None and _eh_coluna_phase(col):
+            if mapa["Phase"] is None and eh_coluna_phase(col):
                 mapa["Phase"] = col
                 continue
 
@@ -611,7 +612,7 @@ def ler_espectro_impedancia(
     if not conteudo_bytes or not conteudo_bytes.strip():
         raise ValueError(f"Arquivo '{nome_arquivo}' está vazio.")
 
-    _, ext = _extrair_stem_e_extensao(nome_arquivo)
+    _, ext = extrair_stem_e_extensao(nome_arquivo)
     opts = opcoes or OpcoesParser()
 
     res: ResultadoLeituraTabela
@@ -635,7 +636,7 @@ def ler_espectro_impedancia(
     def _carregar_via_mista() -> Optional[Tuple[pd.DataFrame, ResultadoLeituraTabela]]:
         if ext in ("xlsx", "xls"):
             return None
-        misto = _tentar_leitura_mista(conteudo_bytes, opts)
+        misto = tentar_leitura_mista(conteudo_bytes, opts)
         if misto is None:
             return None
         df_m, meta_m = misto
@@ -669,7 +670,7 @@ def ler_espectro_impedancia(
         df_txt = tab.df_bruto.copy()
         avisos.extend(tab.avisos)
         if res.encoding_usado != "excel":
-            cols_brutas = _recuperar_colunas_brutas(conteudo_bytes, res, opcoes)
+            cols_brutas = recuperar_colunas_brutas(conteudo_bytes, res, opcoes)
             if len(cols_brutas) == len(df_txt.columns):
                 df_txt.columns = cols_brutas
     except ValueError:
@@ -699,15 +700,15 @@ def ler_espectro_impedancia(
     if col_f is None:
         raise ValueError(f"Coluna de frequência (Hz) não identificada em '{nome_arquivo}'.")
 
-    freq_vals = df_num[col_f].to_numpy(dtype=float) * _escala_frequencia_header(col_f)
+    freq_vals = df_num[col_f].to_numpy(dtype=float) * escala_frequencia_header(col_f)
     sinal_invertido = False
 
     col_zr, col_zi = mapa["Z_real"], mapa["Z_imag"]
     col_mod, col_ph = mapa["Z_mod"], mapa["Phase"]
 
     if col_zr is not None and col_zi is not None:
-        zr_vals = df_num[col_zr].to_numpy(dtype=float) * _escala_impedancia_header(col_zr)
-        zi_vals = df_num[col_zi].to_numpy(dtype=float) * _escala_impedancia_header(col_zi)
+        zr_vals = df_num[col_zr].to_numpy(dtype=float) * escala_impedancia_header(col_zr)
+        zi_vals = df_num[col_zi].to_numpy(dtype=float) * escala_impedancia_header(col_zi)
         col_zi_low = col_zi.strip().lower()
         hdr_neg = col_zi_low.startswith("-") or "minus_z_imag" in col_zi_low or "neg_zim" in col_zi_low
         val_zi = zi_vals[np.isfinite(zi_vals)]
@@ -721,7 +722,7 @@ def ler_espectro_impedancia(
             if maioria_pos and not hdr_neg:
                 avisos.append(f"Sinal de '{col_zi}' invertido automaticamente para manter -Z'' > 0.")
     elif col_mod is not None and col_ph is not None:
-        mod_vals = df_num[col_mod].to_numpy(dtype=float) * _escala_impedancia_header(col_mod)
+        mod_vals = df_num[col_mod].to_numpy(dtype=float) * escala_impedancia_header(col_mod)
         ph_raw = df_num[col_ph].to_numpy(dtype=float)
         eh_rad = bool(re.search(r"\brad(?:ianos?|ians?)?\b", col_ph, re.IGNORECASE))
         rad_vals = ph_raw if eh_rad else np.deg2rad(ph_raw)
@@ -1283,11 +1284,7 @@ def resumo_admitancia_impedancia(
 
 def _normalizar_cor_hex(cor: Any, fallback: str = "#1F618D") -> str:
     """Garante uma string hexadecimal `#RRGGBB` válida para widgets e gráficos."""
-    txt = str(cor or "").strip()
-    if re.match(r"^#[0-9a-fA-F]{6}$", txt):
-        return txt.upper()
-    fb = str(fallback or "#1F618D").strip()
-    return fb.upper() if re.match(r"^#[0-9a-fA-F]{6}$", fb) else "#1F618D"
+    return normalizar_cor_hex(cor, fallback=fallback, maiusculas=True)
 
 
 def calcular_limites_log_frequencia(
@@ -1373,7 +1370,7 @@ def sugerir_rotulo_curva(meta: MetadadosArquivo, nome_arquivo: str) -> str:
         return f"{amostra} ({condicao})"
     if amostra:
         return amostra
-    stem, _ = _extrair_stem_e_extensao(str(nome_arquivo))
+    stem, _ = extrair_stem_e_extensao(str(nome_arquivo))
     return stem or str(nome_arquivo)
 
 

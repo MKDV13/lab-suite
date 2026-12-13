@@ -31,18 +31,20 @@ from matplotlib.lines import Line2D
 from scipy.optimize import least_squares
 from scipy.signal import find_peaks, savgol_filter
 
+from core.estilo import (
+    aplicar_estilo_origin,
+    formatar_eixo_freq_bode,
+    legenda_origin,
+    nova_figura_origin,
+)
 from core.parsers import (
     OpcoesParser,
     ResultadoLeituraTabela,
-    _fundir_unidades_cabecalho,
-    _split_linha_candidato,
     converter_serie_float,
     decodificar_bytes_seguro,
+    fundir_unidades_cabecalho,
     ler_arquivo_cientifico,
-)
-from core.plotting import (
-    aplicar_estilo_origin,
-    formatar_eixo_freq_bode,
+    split_linha_candidato,
 )
 from core.presets_export import (
     PALETAS_CORES,
@@ -54,7 +56,6 @@ from core.presets_export import (
     figura_para_bytes,
     nome_seguro_arquivo,
 )
-from core.ui import legenda_origin, nova_figura_origin
 
 
 # ==============================================================================
@@ -379,7 +380,7 @@ def _limpar_aspas_externas(texto: str) -> str:
     return s
 
 
-def _recuperar_colunas_brutas(
+def recuperar_colunas_brutas(
     conteudo_bytes: bytes,
     res: ResultadoLeituraTabela,
     opcoes: Optional[OpcoesParser],
@@ -403,16 +404,16 @@ def _recuperar_colunas_brutas(
         return cols_atual
 
     linha_hdr = fatia[0]
-    toks_dados = _split_linha_candidato(fatia[1], res.sep_usado)
+    toks_dados = split_linha_candidato(fatia[1], res.sep_usado)
     if toks_dados and toks_dados[-1] == "":
         toks_dados = toks_dados[:-1]
     n_dados = len(toks_dados)
 
-    toks_hdr = _split_linha_candidato(linha_hdr, res.sep_usado)
+    toks_hdr = split_linha_candidato(linha_hdr, res.sep_usado)
     if toks_hdr and toks_hdr[-1] == "":
         toks_hdr = toks_hdr[:-1]
 
-    fundido = _fundir_unidades_cabecalho(toks_hdr, n_dados)
+    fundido = fundir_unidades_cabecalho(toks_hdr, n_dados)
     nomes_brutos: Optional[List[str]] = None
     if fundido is not None:
         nomes_brutos = fundido
@@ -422,10 +423,10 @@ def _recuperar_colunas_brutas(
         for sh in (",", ";", "\t", r"\s+"):
             if sh == res.sep_usado:
                 continue
-            th = _split_linha_candidato(linha_hdr, sh)
+            th = split_linha_candidato(linha_hdr, sh)
             if th and th[-1] == "":
                 th = th[:-1]
-            th_adj = _fundir_unidades_cabecalho(th, n_dados) or th
+            th_adj = fundir_unidades_cabecalho(th, n_dados) or th
             if len(th_adj) >= 2 and abs(len(th_adj) - n_dados) <= 2:
                 nomes_brutos = th_adj
                 break
@@ -455,7 +456,7 @@ def _recuperar_colunas_brutas(
     return cols_atual
 
 
-def _escala_frequencia_header(nome_col: str) -> float:
+def escala_frequencia_header(nome_col: str) -> float:
     if re.search(r"(?<![a-zA-Z])ghz(?![a-zA-Z])", nome_col, re.IGNORECASE):
         return 1e9
     if re.search(r"(?<![a-zA-Z])MHz(?![a-zA-Z])", nome_col):
@@ -467,7 +468,7 @@ def _escala_frequencia_header(nome_col: str) -> float:
     return 1.0
 
 
-def _escala_impedancia_header(nome_col: str) -> float:
+def escala_impedancia_header(nome_col: str) -> float:
     if re.search(r"(?<![a-zA-Z])[gG](?:ohm|[ωΩ\u2126])(?![a-zA-Z])", nome_col, re.IGNORECASE):
         return 1e9
     if re.search(r"(?<![a-zA-Z])M(?:ohm|Ohm|OHM|[Ω\u2126])(?![a-zA-Z])", nome_col):
@@ -479,7 +480,7 @@ def _escala_impedancia_header(nome_col: str) -> float:
     return 1.0
 
 
-def _eh_coluna_zim(nome_col: str) -> bool:
+def eh_coluna_zim(nome_col: str) -> bool:
     low = nome_col.lower().strip()
     if "cap" in low:
         return False
@@ -504,9 +505,9 @@ def _eh_coluna_zim(nome_col: str) -> bool:
     )
 
 
-def _eh_coluna_zre(nome_col: str) -> bool:
+def eh_coluna_zre(nome_col: str) -> bool:
     low = nome_col.lower().strip()
-    if "cap" in low or _eh_coluna_zim(nome_col):
+    if "cap" in low or eh_coluna_zim(nome_col):
         return False
     if any(
         tok in low
@@ -516,25 +517,35 @@ def _eh_coluna_zre(nome_col: str) -> bool:
     return low in {"zr", "z_r"}
 
 
-def _eh_coluna_freq(nome_col: str) -> bool:
+def eh_coluna_freq(nome_col: str) -> bool:
     low = nome_col.lower().strip()
     if any(tok in low for tok in ("freq", "frequ", "hz")):
         return True
     return bool(re.match(r"^f(?:\s*[\(\[].*[\)\]])?$", low))
 
 
-def _eh_coluna_zmod(nome_col: str) -> bool:
+def eh_coluna_zmod(nome_col: str) -> bool:
     low = nome_col.lower().strip()
-    if _eh_coluna_zim(nome_col) or _eh_coluna_zre(nome_col):
+    if eh_coluna_zim(nome_col) or eh_coluna_zre(nome_col):
         return False
     if any(tok in low for tok in ("|z|", "zmod", "z_mod", "zmag", "z_mag", "abs(z)", "mod", "mag")):
         return True
     return low in {"z", "z (ohm)", "z (ω)", "impedance"}
 
 
-def _eh_coluna_phase(nome_col: str) -> bool:
+def eh_coluna_phase(nome_col: str) -> bool:
     low = nome_col.lower().strip()
     return any(tok in low for tok in ("phase", "theta", "fase", "phi", "ang", "θ"))
+
+
+_recuperar_colunas_brutas = recuperar_colunas_brutas
+_escala_frequencia_header = escala_frequencia_header
+_escala_impedancia_header = escala_impedancia_header
+_eh_coluna_zim = eh_coluna_zim
+_eh_coluna_zre = eh_coluna_zre
+_eh_coluna_freq = eh_coluna_freq
+_eh_coluna_zmod = eh_coluna_zmod
+_eh_coluna_phase = eh_coluna_phase
 
 
 def _mapear_colunas_eis(
@@ -1638,7 +1649,7 @@ def _marcador(idx: int) -> str:
     return MARCADORES_EIS[idx % len(MARCADORES_EIS)]
 
 
-def _rotulo_unico_condicoes(analises: Sequence[AnaliseEspectroEIS], incluir_amostra: bool = False) -> List[str]:
+def rotulo_unico_condicoes(analises: Sequence[AnaliseEspectroEIS], incluir_amostra: bool = False) -> List[str]:
     """Gera rótulos únicos sem duplicidade na legenda."""
     bases: List[str] = []
     for a in analises:
@@ -1667,6 +1678,9 @@ def _rotulo_unico_condicoes(analises: Sequence[AnaliseEspectroEIS], incluir_amos
             usados[cand] = 1
         finais.append(cand)
     return finais
+
+
+_rotulo_unico_condicoes = rotulo_unico_condicoes
 
 
 def calcular_limites_nyquist(

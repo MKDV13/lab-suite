@@ -20,8 +20,7 @@ import pandas as pd
 from matplotlib.figure import Figure
 from scipy.signal import savgol_filter
 
-from core.addon_utils import aplicar_estilo_figura
-from core.plotting import fmt_cientifico, fmt_num
+from core.estilo import aplicar_estilo_figura, fmt_cientifico, fmt_num
 from core.presets_export import cor_da_paleta, estilo_serie_cfg
 
 _MODOS_NORMALIZACAO: Dict[str, str] = {

@@ -26,26 +26,25 @@ from scipy.signal import savgol_filter
 from core.addon_utils import (
     MetadadosArquivo,
     TabelaCarregada,
-    _extrair_stem_e_extensao,
-    _normalizar_colunas_numericas,
-    _tentar_leitura_mista,
-    aplicar_estilo_figura,
     exportar_resultados_zip,
     extrair_metadados_nome,
+    extrair_stem_e_extensao,
     ler_tabela_flexivel,
     mapear_colunas_por_alias,
+    normalizar_colunas_numericas,
+    tentar_leitura_mista,
 )
+from core.estilo import aplicar_estilo_figura, fmt_cientifico, fmt_num
 from core.parsers import (
     OpcoesParser,
     ResultadoLeituraTabela,
-    _eh_token_overflow,
-    _normalizar_zeros_assinados,
-    _split_linha_candidato,
     converter_token_float,
     decodificar_bytes_seguro,
+    eh_token_overflow,
     extrair_keithley_iv,
+    normalizar_zeros_assinados,
+    split_linha_candidato,
 )
-from core.plotting import fmt_cientifico, fmt_num
 from core.presets_export import cor_da_paleta, estilo_serie_cfg
 
 UNIDADES_TENSAO: Dict[str, float] = {"V": 1.0, "mV": 1e3}
@@ -506,16 +505,16 @@ def construir_dataframe_iv(
 
     n_oflo_corrente = 0
     if df_bruto_raw is not None and col_i in df_bruto_raw.columns:
-        n_oflo_corrente = int(sum(1 for val in df_bruto_raw[col_i] if _eh_token_overflow(val)))
+        n_oflo_corrente = int(sum(1 for val in df_bruto_raw[col_i] if eh_token_overflow(val)))
     elif col_i in df_bruto.columns:
-        n_oflo_corrente = int(sum(1 for val in df_bruto[col_i] if _eh_token_overflow(val)))
+        n_oflo_corrente = int(sum(1 for val in df_bruto[col_i] if eh_token_overflow(val)))
 
-    tensoes_oflo = [float(val) for val in _normalizar_zeros_assinados(v_num[v_fin & (~i_fin)][:20])]
+    tensoes_oflo = [float(val) for val in normalizar_zeros_assinados(v_num[v_fin & (~i_fin)][:20])]
 
     ordem = np.arange(len(df_bruto), dtype=int)[mask_valido]
-    v_ok = _normalizar_zeros_assinados(v_num[mask_valido])
-    i_ok = _normalizar_zeros_assinados(i_num[mask_valido])
-    t_ok = _normalizar_zeros_assinados(t_limpo[mask_valido])
+    v_ok = normalizar_zeros_assinados(v_num[mask_valido])
+    i_ok = normalizar_zeros_assinados(i_num[mask_valido])
+    t_ok = normalizar_zeros_assinados(t_limpo[mask_valido])
 
     varredura = classificar_varredura_iv(v_ok)
     sat = detectar_saturacao_iv(v_ok, i_ok)
@@ -602,7 +601,7 @@ def _tentar_ler_labworks_iv(
     else:
         sep_lw = ","
 
-    cols_hdr_raw = _split_linha_candidato(linha_hdr, sep_lw)
+    cols_hdr_raw = split_linha_candidato(linha_hdr, sep_lw)
     if cols_hdr_raw and cols_hdr_raw[-1] == "":
         cols_hdr_raw = cols_hdr_raw[:-1]
     if len(cols_hdr_raw) < 2:
@@ -626,7 +625,7 @@ def _tentar_ler_labworks_iv(
             continue
         if s.startswith("[") and s.endswith("]"):
             break
-        toks = _split_linha_candidato(s, sep_lw)
+        toks = split_linha_candidato(s, sep_lw)
         if len(toks) > n_cols and toks[-1] == "":
             toks = toks[:-1]
         if len(toks) < n_cols or any(t.strip() == "" for t in toks[:n_cols]):
@@ -655,7 +654,7 @@ def _tentar_ler_labworks_iv(
         return None
 
     df_bruto = pd.DataFrame(linhas_validas, columns=cols_hdr)
-    df_num, cols_num = _normalizar_colunas_numericas(df_bruto, dec_lw)
+    df_num, cols_num = normalizar_colunas_numericas(df_bruto, dec_lw)
     df_num = df_num.dropna(how="all").reset_index(drop=True)
     if len(df_num) < 2 or len(cols_num) < 2:
         return None
@@ -701,7 +700,7 @@ def ler_arquivo_iv_universal(
     `LabWorks Log Data File`, `.csv`, `.txt`, `.tsv`, `.dat`, `.xlsx`) com fallback integral para
     `extrair_keithley_iv` em arquivos legados.
     """
-    _, ext = _extrair_stem_e_extensao(nome_arquivo)
+    _, ext = extrair_stem_e_extensao(nome_arquivo)
     avisos: List[str] = []
     meta_nome = extrair_metadados_nome(nome_arquivo)
 
@@ -731,10 +730,10 @@ def ler_arquivo_iv_universal(
             erro_flex = exc
             if ext in ("xlsx", "xls"):
                 raise
-            misto = _tentar_leitura_mista(conteudo_bytes, opcoes)
+            misto = tentar_leitura_mista(conteudo_bytes, opcoes)
             if misto is not None:
                 df_m, meta_m = misto
-                df_n, cols_n = _normalizar_colunas_numericas(df_m, meta_m.decimal_usado)
+                df_n, cols_n = normalizar_colunas_numericas(df_m, meta_m.decimal_usado)
                 df_n = df_n.dropna(how="all").reset_index(drop=True)
                 if len(df_n) >= 2 and len(cols_n) >= 2:
                     tab = TabelaCarregada(
@@ -857,8 +856,8 @@ def ler_arquivo_iv_universal(
     if fv_fb != 1.0 or fi_fb != 1.0:
         attrs_orig = dict(df_k.attrs)
         df_k = df_k.copy()
-        df_k["Voltage"] = _normalizar_zeros_assinados(df_k["Voltage"].to_numpy(dtype=float) * fv_fb)
-        df_k["Current"] = _normalizar_zeros_assinados(df_k["Current"].to_numpy(dtype=float) * fi_fb)
+        df_k["Voltage"] = normalizar_zeros_assinados(df_k["Voltage"].to_numpy(dtype=float) * fv_fb)
+        df_k["Current"] = normalizar_zeros_assinados(df_k["Current"].to_numpy(dtype=float) * fi_fb)
         varr = classificar_varredura_iv(df_k["Voltage"].to_numpy(dtype=float))
         df_k["Sweep_Sign"] = varr["sweep_sign"]
         df_k["Sweep_Branch"] = varr["sweep_branch"]
@@ -964,7 +963,7 @@ def interpolar_ramo_iv(
             continue
 
         v_r = np.round(df_sub["Voltage"].to_numpy(dtype=float), 6)
-        v_r = _normalizar_zeros_assinados(v_r)
+        v_r = normalizar_zeros_assinados(v_r)
         df_sub["V_round"] = v_r
         df_grp = df_sub.groupby("V_round", as_index=False)["Current"].mean().sort_values("V_round")
         if len(df_grp) >= 2:
@@ -1093,10 +1092,10 @@ def calcular_razao_retificacao(
     if int(mask.sum()) < 2:
         raise ValueError("São necessários pelo menos 2 pontos válidos para calcular a retificação.")
 
-    v_limpo = _normalizar_zeros_assinados(v_arr[mask])
-    i_limpo = _normalizar_zeros_assinados(i_arr[mask])
+    v_limpo = normalizar_zeros_assinados(v_arr[mask])
+    i_limpo = normalizar_zeros_assinados(i_arr[mask])
     df_ord = (
-        pd.DataFrame({"V": _normalizar_zeros_assinados(np.round(v_limpo, 6)), "I": i_limpo})
+        pd.DataFrame({"V": normalizar_zeros_assinados(np.round(v_limpo, 6)), "I": i_limpo})
         .groupby("V", as_index=False)["I"]
         .mean()
         .sort_values("V")

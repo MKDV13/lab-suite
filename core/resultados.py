@@ -42,7 +42,25 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
-import streamlit as st
+
+
+def _obter_streamlit() -> Any:
+    """Importa `streamlit` sob demanda, preservando hooks de teste atribuídos em `resultados.st`."""
+    hook = globals().get("st")
+    if hook is not None:
+        return hook
+    import streamlit as _st  # noqa: PLC0415
+
+    return _st
+
+
+def __getattr__(name: str) -> Any:
+    """Fornece `resultados.st` sob demanda (PEP 562) sem importar `streamlit` no import do módulo."""
+    if name == "st":
+        import streamlit as _st  # noqa: PLC0415
+
+        return _st
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 CHAVE_ESTADO = "suite_resultados"
 SCHEMA = 1
@@ -174,10 +192,11 @@ def _visao(rec: Dict[str, Any]) -> Resultado:
 # ==============================================================================
 def _estado() -> Dict[str, Any]:
     """Dicionário-raiz em st.session_state: {'schema', 'versao', 'registros': {técnica: {amostra: registro}}}."""
-    est = st.session_state.get(CHAVE_ESTADO)
+    st_mod = _obter_streamlit()
+    est = st_mod.session_state.get(CHAVE_ESTADO)
     if est is None:
         est = {"schema": SCHEMA, "versao": 0, "registros": {}}
-        st.session_state[CHAVE_ESTADO] = est
+        st_mod.session_state[CHAVE_ESTADO] = est
         return est
     if not (isinstance(est, dict) and est.get("schema") == SCHEMA and isinstance(est.get("registros"), dict)):
         raise RuntimeError(

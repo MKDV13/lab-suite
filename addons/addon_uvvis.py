@@ -30,13 +30,19 @@ from core.addon_utils import (
     render_botao_exportacao_zip,
     seletor_preset_ui,
 )
+from core.estilo import normalizar_cor_hex
 from core.parsers import (
     OpcoesParser,
     ResultadoLeituraTabela,
+    col_eh_transmitancia_uvvis,
+    col_eh_wl_uvvis,
+    converter_ordenada_uvvis,
     converter_serie_float,
     decodificar_bytes_seguro,
+    escala_wl_uvvis_para_nm,
     extrair_cary_uvvis,
     ler_arquivo_cientifico,
+    sanitizar_df_uvvis,
 )
 from core.plotting import (
     botao_download_csv,
@@ -188,45 +194,9 @@ def _extrair_stem_arquivo(nome_arquivo: str) -> str:
     return stem or "Espectro"
 
 
-def _col_eh_wl(nome: str) -> bool:
-    raw = str(nome or "").strip()
-    s = raw.lower()
-    if any(tok in s for tok in ["bandwidth", "slit", "step", "interval"]):
-        return False
-    return bool(
-        s in {"wl", "nm", "um", "µm", "μm", "lambda", "λ", "wavelength"}
-        or any(
-            tok in s
-            for tok in [
-                "wavelength",
-                "wavelen",
-                "compr",
-                "lambda",
-                "λ",
-                "(nm)",
-                "[nm]",
-                "(um)",
-                "[um]",
-                "(µm)",
-                "[µm]",
-                "(μm)",
-                "[μm]",
-                "(å)",
-                "[å]",
-                "angstrom",
-            ]
-        )
-        or bool(re.search(r"(?<![a-zA-Z0-9])[µμu]m(?![a-zA-Z])", raw))
-    )
-
-
-def _escala_wl_para_nm(nome: str) -> float:
-    s = str(nome or "").strip()
-    if re.search(r"(?<![a-zA-Z0-9])[µμu]m(?![a-zA-Z])|microm", s):
-        return 1000.0
-    if "å" in s.lower() or "Å" in s or re.search(r"(?<![a-zA-Z])angstrom", s, re.IGNORECASE):
-        return 0.1
-    return 1.0
+_col_eh_wl = col_eh_wl_uvvis
+_escala_wl_para_nm = escala_wl_uvvis_para_nm
+_col_eh_transmitancia = col_eh_transmitancia_uvvis
 
 
 def _col_eh_ignorar_uvvis(nome: str) -> bool:
@@ -252,16 +222,6 @@ def _col_eh_ignorar_uvvis(nome: str) -> bool:
     return s in tokens_ignorar or any(s.startswith(t + "_") or s.startswith(t + " ") for t in tokens_ignorar)
 
 
-def _col_eh_transmitancia(nome: str) -> bool:
-    s = str(nome or "").strip().lower()
-    if "abs" in s:
-        return False
-    return bool(
-        s in {"%t", "t%", "t(%)", "trans", "transmittance", "transmitancia", "transmitância"}
-        or any(tok in s for tok in ["%t", "t%", "t(%)", "transmitt", "transmitanc", "transmitânc"])
-    )
-
-
 def _col_eh_absorbancia(nome: str) -> bool:
     s = str(nome or "").strip().lower()
     return bool(
@@ -269,22 +229,6 @@ def _col_eh_absorbancia(nome: str) -> bool:
         or any(tok in s for tok in ["absorb", "abs(", "abs ", "densidade"])
         or bool(re.search(r"\bod\b", s))
     )
-
-
-def sanitizar_df_uvvis(df: pd.DataFrame) -> pd.DataFrame:
-    """Normaliza colunas (`wl`, `abs`), remove não-finitos e λ <= 0, consolida duplicatas e ordena por λ."""
-    if df is None or df.empty or "wl" not in df.columns or "abs" not in df.columns:
-        return pd.DataFrame(columns=["wl", "abs"])
-    wl_s = pd.to_numeric(df["wl"], errors="coerce")
-    ab_s = pd.to_numeric(df["abs"], errors="coerce")
-    df_out = pd.DataFrame({"wl": wl_s, "abs": ab_s})
-    mask = np.isfinite(df_out["wl"]) & np.isfinite(df_out["abs"]) & (df_out["wl"] > 0.0)
-    df_out = df_out.loc[mask].copy()
-    if df_out.empty:
-        return pd.DataFrame(columns=["wl", "abs"])
-    if df_out["wl"].duplicated().any():
-        df_out = df_out.groupby("wl", as_index=False)["abs"].mean()
-    return df_out.sort_values("wl", kind="mergesort").reset_index(drop=True)
 
 
 def preparar_espectro_uvvis(
@@ -358,19 +302,7 @@ def _extrair_espectros_tabela_nomeada(
         s_y = converter_serie_float(df_tab[col_y], decimal=decimal)
         if int(np.sum(np.isfinite(s_y))) < 3:
             continue
-        eh_trans = _col_eh_transmitancia(col_y)
-        if eh_trans:
-            vals = s_y.to_numpy(dtype=float)
-            fin = vals[np.isfinite(vals)]
-            if len(fin) == 0:
-                continue
-            usa_percent = ("%" in col_y.lower()) or (float(np.nanmax(fin)) > 1.2)
-            frac = (vals / 100.0) if usa_percent else vals
-            with np.errstate(divide="ignore", invalid="ignore"):
-                abs_vals = np.where(frac > 0.0, -np.log10(frac), np.nan)
-            s_abs = pd.Series(abs_vals, index=df_tab.index)
-        else:
-            s_abs = s_y
+        s_abs = converter_ordenada_uvvis(s_y, col_y)
 
         df_clean = sanitizar_df_uvvis(pd.DataFrame({"wl": s_wl, "abs": s_abs}))
         if len(df_clean) >= 3:
@@ -1707,12 +1639,7 @@ def aplicar_config_series_uv(
 
 
 def _normalizar_cor_hex(cor: Any, fallback: str = "#1f77b4") -> str:
-    txt = str(cor or "").strip()
-    if re.fullmatch(r"#[0-9a-fA-F]{6}", txt):
-        return txt.lower()
-    if re.fullmatch(r"#[0-9a-fA-F]{3}", txt):
-        return "#" + "".join(c * 2 for c in txt[1:]).lower()
-    return fallback
+    return normalizar_cor_hex(cor, fallback=fallback, maiusculas=False)
 
 
 def _id_espectro_uv(esp: Dict[str, Any], ocorr: int) -> str:

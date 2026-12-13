@@ -43,10 +43,10 @@ from scipy.signal import savgol_filter
 
 from core.addon_utils import (
     TabelaCarregada,
-    _extrair_stem_e_extensao,
     executar_com_aviso_ui,
     exportar_resultados_zip,
     extrair_metadados_nome,
+    extrair_stem_e_extensao,
     ler_tabela_flexivel,
     namespace_estado,
     render_botao_exportacao_zip,
@@ -782,7 +782,7 @@ def ler_arquivo_egt(
     if not conteudo_bytes or not conteudo_bytes.strip():
         raise ValueError(f"O arquivo '{nome_arquivo}' está vazio.")
 
-    amostra_stem, ext = _extrair_stem_e_extensao(nome_arquivo)
+    amostra_stem, ext = extrair_stem_e_extensao(nome_arquivo)
     nome_limpo = str(nome_arquivo or "").replace("\\", "/").split("/")[-1].strip() or "dados"
 
     if ext == "xls":

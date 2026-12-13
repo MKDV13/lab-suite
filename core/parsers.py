@@ -92,7 +92,7 @@ def _eh_token_nao_finito_valor(val: Any) -> bool:
     return s in _TOKENS_NAO_FINITOS_EXPLICITOS
 
 
-def _eh_token_overflow(val: Any) -> bool:
+def eh_token_overflow(val: Any) -> bool:
     """Identifica marcadores explícitos de sobrecarga/overflow (ex.: OFLO, OVLD)."""
     if val is None or isinstance(val, (bool, np.bool_)):
         return False
@@ -101,13 +101,19 @@ def _eh_token_overflow(val: Any) -> bool:
     return s in _TOKENS_OVERFLOW
 
 
-def _normalizar_zeros_assinados(arr: np.ndarray) -> np.ndarray:
+_eh_token_overflow = eh_token_overflow
+
+
+def normalizar_zeros_assinados(arr: np.ndarray) -> np.ndarray:
     """Normaliza `-0.0` para `+0.0` sem alterar outros valores ou NaNs."""
     out = np.asarray(arr, dtype=float).copy()
     mask_zero = out == 0.0
     if np.any(mask_zero):
         out[mask_zero] = 0.0
     return out
+
+
+_normalizar_zeros_assinados = normalizar_zeros_assinados
 
 
 # ==============================================================================
@@ -257,7 +263,7 @@ def converter_serie_float(serie: pd.Series, decimal: str = "auto") -> pd.Series:
 # ==============================================================================
 # 3. DETECTOR DE DIALETO CIENTÍFICO (SEPARADOR VS. DECIMAL EM 15+ LINHAS)
 # ==============================================================================
-def _split_linha_candidato(linha: str, sep: str) -> List[str]:
+def split_linha_candidato(linha: str, sep: str) -> List[str]:
     if sep == r"\s+":
         return [t.strip() for t in re.split(r"\s+", linha.strip()) if t.strip() != ""]
     try:
@@ -268,7 +274,10 @@ def _split_linha_candidato(linha: str, sep: str) -> List[str]:
         return [t.strip() for t in linha.split(sep)]
 
 
-def _fundir_unidades_cabecalho(tokens_hdr: List[str], n_cols_dados: int) -> Optional[List[str]]:
+_split_linha_candidato = split_linha_candidato
+
+
+def fundir_unidades_cabecalho(tokens_hdr: List[str], n_cols_dados: int) -> Optional[List[str]]:
     """
     Quando um cabeçalho separado por espaços contém tokens de unidade isolados como
     '(s)', '(A)', '(V)', '(µA)', junta-os ao nome anterior para manter o mesmo número de colunas dos dados.
@@ -288,6 +297,9 @@ def _fundir_unidades_cabecalho(tokens_hdr: List[str], n_cols_dados: int) -> Opti
     if len(merged) == n_cols_dados:
         return merged
     return None
+
+
+_fundir_unidades_cabecalho = fundir_unidades_cabecalho
 
 
 _RE_TIME_STAMP = re.compile(r"^\d{1,4}:\d{2}(?::\d{2}(?:[.,]\d+)?)?$")
@@ -968,7 +980,8 @@ _KW_NAO_WL_UVVIS = (
 )
 
 
-def _col_eh_wl_uvvis(nome: str) -> bool:
+def col_eh_wl_uvvis(nome: str) -> bool:
+    """Identifica colunas de comprimento de onda (nm, µm, Å), rejeitando colunas de metadados/concentração."""
     raw = str(nome or "").strip()
     s = raw.lower()
     if not s or any(tok in s for tok in _KW_NAO_WL_UVVIS):
@@ -1000,7 +1013,8 @@ def _col_eh_wl_uvvis(nome: str) -> bool:
     )
 
 
-def _escala_wl_header_uvvis(nome: str) -> float:
+def escala_wl_uvvis_para_nm(nome: str) -> float:
+    """Retorna fator multiplicativo para converter a coluna de comprimento de onda em nm."""
     s = str(nome or "").strip()
     if re.search(r"(?<![a-zA-Z0-9])[µμu]m(?![a-zA-Z])|microm", s):
         return 1000.0
@@ -1009,7 +1023,8 @@ def _escala_wl_header_uvvis(nome: str) -> float:
     return 1.0
 
 
-def _eh_col_trans_uvvis(nome: str) -> bool:
+def col_eh_transmitancia_uvvis(nome: str) -> bool:
+    """Identifica colunas de transmitância (%T ou fração T), excluindo colunas de absorbância."""
     s = str(nome or "").strip().lower()
     if "abs" in s:
         return False
@@ -1019,8 +1034,9 @@ def _eh_col_trans_uvvis(nome: str) -> bool:
     )
 
 
-def _converter_ordenada_uvvis(s_y: pd.Series, col_y: str) -> pd.Series:
-    if not _eh_col_trans_uvvis(col_y):
+def converter_ordenada_uvvis(s_y: pd.Series, col_y: str) -> pd.Series:
+    """Converte ordenada `%T` / fração `T` em absorbância `A = -log10(T)` preservando pequenas leituras >100% T."""
+    if not col_eh_transmitancia_uvvis(col_y):
         return s_y
     vals = s_y.to_numpy(dtype=float)
     fin = vals[np.isfinite(vals)]
@@ -1031,6 +1047,28 @@ def _converter_ordenada_uvvis(s_y: pd.Series, col_y: str) -> pd.Series:
     with np.errstate(divide="ignore", invalid="ignore"):
         abs_vals = np.where(frac > 0.0, -np.log10(frac), np.nan)
     return pd.Series(abs_vals, index=s_y.index, dtype=float)
+
+
+def sanitizar_df_uvvis(df: pd.DataFrame) -> pd.DataFrame:
+    """Normaliza colunas (`wl`, `abs`), remove não-finitos e λ <= 0, consolida duplicatas e ordena por λ."""
+    if df is None or df.empty or "wl" not in df.columns or "abs" not in df.columns:
+        return pd.DataFrame(columns=["wl", "abs"])
+    wl_s = pd.to_numeric(df["wl"], errors="coerce")
+    ab_s = pd.to_numeric(df["abs"], errors="coerce")
+    df_out = pd.DataFrame({"wl": wl_s, "abs": ab_s})
+    mask = np.isfinite(df_out["wl"]) & np.isfinite(df_out["abs"]) & (df_out["wl"] > 0.0)
+    df_out = df_out.loc[mask].copy()
+    if df_out.empty:
+        return pd.DataFrame(columns=["wl", "abs"])
+    if df_out["wl"].duplicated().any():
+        df_out = df_out.groupby("wl", as_index=False)["abs"].mean()
+    return df_out.sort_values("wl", kind="mergesort").reset_index(drop=True)
+
+
+_col_eh_wl_uvvis = col_eh_wl_uvvis
+_escala_wl_header_uvvis = escala_wl_uvvis_para_nm
+_eh_col_trans_uvvis = col_eh_transmitancia_uvvis
+_converter_ordenada_uvvis = converter_ordenada_uvvis
 
 
 def _eh_linha_uvvis_nao_finita_intercalada(linha: str, sep: str, decs: Tuple[str, ...]) -> bool:
@@ -1076,14 +1114,7 @@ def _inferir_decimal_uvvis(linhas_tok: List[List[str]]) -> str:
 
 
 def _sanitizar_par_uvvis(wl_s: pd.Series, abs_s: pd.Series) -> pd.DataFrame:
-    df_p = pd.DataFrame({"wl": wl_s, "abs": abs_s})
-    mask = np.isfinite(df_p["wl"]) & np.isfinite(df_p["abs"]) & (df_p["wl"] > 0.0)
-    df_p = df_p.loc[mask].copy()
-    if df_p.empty:
-        return pd.DataFrame(columns=["wl", "abs"])
-    if df_p["wl"].duplicated().any():
-        df_p = df_p.groupby("wl", as_index=False)["abs"].mean()
-    return df_p.sort_values("wl", kind="mergesort").reset_index(drop=True)
+    return sanitizar_df_uvvis(pd.DataFrame({"wl": wl_s, "abs": abs_s}))
 
 
 def _eh_titulo_amostra_uvvis(linha: str) -> bool:

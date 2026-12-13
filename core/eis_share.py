@@ -16,7 +16,16 @@ from typing import Any, Callable, Dict, List, Mapping, MutableMapping, Optional,
 
 import pandas as pd
 
+from core.estilo import (
+    normalizar_cor_hex_serie,
+    podar_chaves_revisao_series,
+    resolver_paleta_series,
+)
 from core.presets_export import PALETAS_CORES
+
+_normalizar_cor_hex_serie = normalizar_cor_hex_serie
+_resolver_paleta_series = resolver_paleta_series
+_podar_chaves_revisao_series = podar_chaves_revisao_series
 
 CHAVE_POOL_EIS = "_suite_eis_compartilhados"
 CHAVE_VERSOES_EIS = "_suite_eis_versoes"
@@ -49,64 +58,13 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-def _normalizar_cor_hex_serie(cor: Any) -> Optional[str]:
-    if isinstance(cor, str):
-        limpo = cor.strip()
-        if _RE_COR_HEX_SERIE.fullmatch(limpo):
-            return limpo.upper()
-    return None
-
-
-def _resolver_paleta_series(
-    cfg_plot: Optional[Mapping[str, Any]],
-    paleta_padrao: Optional[Sequence[str]] = None,
-) -> Tuple[str, ...]:
-    if paleta_padrao:
-        validas = tuple(
-            c_norm
-            for c_norm in (_normalizar_cor_hex_serie(c) for c in paleta_padrao)
-            if c_norm is not None
-        )
-        if validas:
-            return validas
-    if cfg_plot:
-        pal_cfg = cfg_plot.get("palette")
-        if isinstance(pal_cfg, (list, tuple)):
-            validas = tuple(
-                c_norm
-                for c_norm in (_normalizar_cor_hex_serie(c) for c in pal_cfg)
-                if c_norm is not None
-            )
-            if validas:
-                return validas
-        pal_id = cfg_plot.get("palette_id")
-        if isinstance(pal_id, str) and pal_id in PALETAS_CORES:
-            return tuple(c.upper() for c in PALETAS_CORES[pal_id])
-    return tuple(c.upper() for c in PALETAS_CORES["origin_classico"])
-
-
-def _podar_chaves_revisao_series(
-    st_state: MutableMapping[str, Any],
-    pref: str,
-    rev_antiga: int,
-) -> int:
-    pref_ser = f"{pref}_ser_"
-    sufixo_rev = f"_{int(rev_antiga)}"
-    removidas = 0
-    for k in list(st_state.keys()):
-        if isinstance(k, str) and k.startswith(pref_ser) and k.endswith(sufixo_rev):
-            del st_state[k]
-            removidas += 1
-    return removidas
-
-
 def _extrair_mapas_preset_series(
     nomes_ordenados: Sequence[str],
     rotulos_preset: Mapping[str, str],
     cores_preset: Mapping[str, str],
     paleta: Sequence[str],
 ) -> Tuple[Dict[str, str], Dict[str, str]]:
-    _ = _resolver_paleta_series(None, paleta)
+    _ = resolver_paleta_series(None, paleta)
     nomes_unicos: List[str] = []
     vistos: set[str] = set()
     for n in nomes_ordenados:
@@ -123,7 +81,7 @@ def _extrair_mapas_preset_series(
             if r_limpo and r_limpo != nome:
                 rotulos_estado[nome] = r_limpo
         if nome in cores_preset:
-            c_norm = _normalizar_cor_hex_serie(cores_preset[nome])
+            c_norm = normalizar_cor_hex_serie(cores_preset[nome])
             if c_norm is not None:
                 cores_estado[nome] = c_norm
     return rotulos_estado, cores_estado

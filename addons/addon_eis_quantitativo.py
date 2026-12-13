@@ -42,12 +42,12 @@ from core.eis_core import (
     MetadadosEIS,
     ResultadoAjusteEEC,
     ResultadoKK,
-    _rotulo_unico_condicoes,
     ajustar_circuito_equivalente,
     analisar_espectro_eis,
     escrever_pacote_eis_no_zip,
     exportar_pacote_zip_eis,
     gerar_figuras_nyquist_por_amostra,
+    rotulo_unico_condicoes,
     ler_csv_eis,
     metricas_para_registro,
     plotar_bode_comparativo,
@@ -1070,7 +1070,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             for av in avisos_unicos:
                 st.warning(av)
 
-    chaves_orig = _rotulo_unico_condicoes(analises, incluir_amostra=True)
+    chaves_orig = rotulo_unico_condicoes(analises, incluir_amostra=True)
     por_chave_eisq = dict(zip(chaves_orig, analises))
     por_chave_extra = dict(zip(chaves_orig, extras_analises))
     if pacote_vinc is not None:
