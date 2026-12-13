@@ -87,7 +87,7 @@ def calcular_derivada_espectral(
     """
     wl_arr = np.asarray(wl, dtype=float)
     abs_arr = np.asarray(abs_vals, dtype=float)
-    finitos = np.isfinite(wl_arr) & np.isfinite(abs_arr)
+    finitos = np.isfinite(wl_arr) & np.isfinite(abs_arr) & (wl_arr > 0.0)
     if int(finitos.sum()) < 3:
         raise ValueError("São necessários pelo menos 3 pontos válidos para calcular dA/dλ.")
 
@@ -115,17 +115,28 @@ def calcular_derivada_espectral(
             janela_efetiva = win
 
     da_dl = np.gradient(a_proc, wl_u)
+    fin_grad = np.isfinite(da_dl)
 
     cruzamentos_pico: List[float] = []
     for idx in range(len(da_dl) - 1):
         y0, y1 = float(da_dl[idx]), float(da_dl[idx + 1])
-        if y0 > 0.0 and y1 <= 0.0 and (y0 - y1) > 1e-18:
+        if np.isfinite(y0) and np.isfinite(y1) and y0 > 0.0 and y1 <= 0.0 and (y0 - y1) > 1e-18:
             frac = y0 / (y0 - y1)
             wl_zero = float(wl_u[idx] + frac * (wl_u[idx + 1] - wl_u[idx]))
-            cruzamentos_pico.append(wl_zero)
+            if np.isfinite(wl_zero):
+                cruzamentos_pico.append(wl_zero)
 
-    idx_pos = int(np.argmax(da_dl))
-    idx_neg = int(np.argmin(da_dl))
+    if np.any(fin_grad):
+        da_pos = np.where(fin_grad, da_dl, -np.inf)
+        da_neg = np.where(fin_grad, da_dl, np.inf)
+        idx_pos = int(np.argmax(da_pos))
+        idx_neg = int(np.argmin(da_neg))
+        wl_pos = float(wl_u[idx_pos])
+        wl_neg = float(wl_u[idx_neg])
+        max_d = float(da_dl[idx_pos])
+        min_d = float(da_dl[idx_neg])
+    else:
+        wl_pos = wl_neg = max_d = min_d = float("nan")
 
     return {
         "wl": wl_u,
@@ -133,11 +144,110 @@ def calcular_derivada_espectral(
         "da_dl": da_dl,
         "janela_suavizacao": janela_efetiva,
         "cruzamentos_pico_nm": cruzamentos_pico,
-        "wl_inflexao_pos_nm": float(wl_u[idx_pos]),
-        "wl_inflexao_neg_nm": float(wl_u[idx_neg]),
-        "max_derivada": float(da_dl[idx_pos]),
-        "min_derivada": float(da_dl[idx_neg]),
+        "wl_inflexao_pos_nm": wl_pos,
+        "wl_inflexao_neg_nm": wl_neg,
+        "max_derivada": max_d,
+        "min_derivada": min_d,
         "n_pontos": int(len(wl_u)),
+    }
+
+
+def detectar_saturacao_uvvis(
+    wl: Sequence[float],
+    abs_vals: Sequence[float],
+    *,
+    limiar_abs: float = 2.5,
+    min_pontos: int = 3,
+    tol_plato: float = 1e-3,
+) -> Dict[str, Any]:
+    """
+    Detecta platôs de pico achatado/truncado em alta absorbância (saturação de detector/luz espúria)
+    sem descartar nem distorcer pontos válidos.
+    """
+    wl_arr = np.asarray(wl, dtype=float)
+    ab_arr = np.asarray(abs_vals, dtype=float)
+    mask = np.isfinite(wl_arr) & np.isfinite(ab_arr) & (wl_arr > 0.0)
+    if int(np.sum(mask)) < max(int(min_pontos), 2):
+        return {
+            "saturado": False,
+            "n_pontos": 0,
+            "abs_max": float("nan"),
+            "wl_inicio_nm": float("nan"),
+            "wl_fim_nm": float("nan"),
+            "aviso": "",
+        }
+
+    wl_ok = wl_arr[mask]
+    ab_ok = ab_arr[mask]
+    ord_wl = np.argsort(wl_ok, kind="mergesort")
+    wl_ok = wl_ok[ord_wl]
+    ab_ok = ab_ok[ord_wl]
+
+    abs_max = float(np.max(ab_ok))
+    if not np.isfinite(abs_max) or abs_max < float(limiar_abs):
+        return {
+            "saturado": False,
+            "n_pontos": 0,
+            "abs_max": abs_max,
+            "wl_inicio_nm": float("nan"),
+            "wl_fim_nm": float("nan"),
+            "aviso": "",
+        }
+
+    tol = max(float(tol_plato), 1e-9)
+    n_req = max(int(min_pontos), 2)
+    teto_plato = max(float(limiar_abs), abs_max - 5.0 * tol)
+    em_pico = ab_ok >= teto_plato
+
+    melhor_ini = -1
+    melhor_fim = -1
+    melhor_len = 0
+    i = 0
+    n_tot = len(ab_ok)
+    while i < n_tot:
+        if not em_pico[i]:
+            i += 1
+            continue
+        j = i + 1
+        val_min = ab_ok[i]
+        val_max = ab_ok[i]
+        while j < n_tot and em_pico[j]:
+            n_min = min(val_min, ab_ok[j])
+            n_max = max(val_max, ab_ok[j])
+            if (n_max - n_min) > 2.0 * tol and abs(ab_ok[j] - ab_ok[j - 1]) > tol:
+                break
+            val_min, val_max = n_min, n_max
+            j += 1
+        comp = j - i
+        if comp >= n_req and comp > melhor_len:
+            melhor_len = comp
+            melhor_ini = i
+            melhor_fim = j - 1
+        i = j
+
+    if melhor_len < n_req or melhor_ini < 0:
+        return {
+            "saturado": False,
+            "n_pontos": 0,
+            "abs_max": abs_max,
+            "wl_inicio_nm": float("nan"),
+            "wl_fim_nm": float("nan"),
+            "aviso": "",
+        }
+
+    wl_ini = float(wl_ok[melhor_ini])
+    wl_fim = float(wl_ok[melhor_fim])
+    aviso = (
+        f"Possível saturação/truncamento de pico em alta absorbância "
+        f"(platô de {melhor_len} pontos em {wl_ini:.1f}–{wl_fim:.1f} nm, A_máx ≈ {abs_max:.3f})."
+    )
+    return {
+        "saturado": True,
+        "n_pontos": int(melhor_len),
+        "abs_max": abs_max,
+        "wl_inicio_nm": wl_ini,
+        "wl_fim_nm": wl_fim,
+        "aviso": aviso,
     }
 
 
@@ -321,12 +431,22 @@ def plotar_beer_lambert(
 
         unid_limpa = str(unidade_conc or "").strip()
         xlabel = f"Concentração / Série ({unid_limpa})" if unid_limpa else "Valor da Série"
-        sinal_b = "+" if float(res_bl["intercept"]) >= 0 else "-"
+        slope_v = float(res_bl["slope"])
+        inter_v = float(res_bl["intercept"])
+        eps_v = float(res_bl["eps_efetivo"])
+        r2_v = float(res_bl["r2"])
+        slope_txt = fmt_cientifico(slope_v, 2, None, usar_virgula) if np.isfinite(slope_v) else "—"
+        if np.isfinite(inter_v):
+            sinal_b = "+" if inter_v >= 0 else "-"
+            inter_txt = f"{sinal_b} {fmt_num(abs(inter_v), 4, usar_virgula)}"
+        else:
+            inter_txt = "+ —"
+        eps_txt = fmt_cientifico(eps_v, 2, None, usar_virgula) if np.isfinite(eps_v) else "—"
+        r2_txt = fmt_num(r2_v, 4, usar_virgula) if np.isfinite(r2_v) else "—"
         txt_eq = (
-            f"A = {fmt_cientifico(float(res_bl['slope']), 2, None, usar_virgula)}·c "
-            f"{sinal_b} {fmt_num(abs(float(res_bl['intercept'])), 4, usar_virgula)}\n"
-            f"ε_eff = {fmt_cientifico(float(res_bl['eps_efetivo']), 2, None, usar_virgula)}\n"
-            f"R² = {fmt_num(float(res_bl['r2']), 4, usar_virgula)}"
+            f"A = {slope_txt}·c {inter_txt}\n"
+            f"ε_eff = {eps_txt}\n"
+            f"R² = {r2_txt}"
         )
         ax.text(
             0.05,

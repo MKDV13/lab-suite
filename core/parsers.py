@@ -946,7 +946,294 @@ _MARCADORES_RODAPE_UVVIS = (
     "averaging time",
     "s.b.w",
     "sbw",
+    "report time",
+    "scan analysis",
+    "batch",
+    "zero/baseline",
 )
+
+_TOKENS_ERRO_UVVIS = _TOKENS_NULOS | {"sat", "saturated", "clipped", "err", "#err", "#n/a", "#value!", "#div/0!"}
+_KW_NAO_WL_UVVIS = (
+    "bandwidth",
+    "slit",
+    "step",
+    "interval",
+    "start",
+    "stop",
+    "rate",
+    "averaging",
+    "collection",
+    "report",
+    "batch",
+)
+
+
+def _col_eh_wl_uvvis(nome: str) -> bool:
+    raw = str(nome or "").strip()
+    s = raw.lower()
+    if not s or any(tok in s for tok in _KW_NAO_WL_UVVIS):
+        return False
+    return bool(
+        s in {"wl", "nm", "um", "µm", "μm", "lambda", "λ", "wavelength"}
+        or any(
+            tok in s
+            for tok in [
+                "wavelength",
+                "wavelen",
+                "compr",
+                "lambda",
+                "λ",
+                "(nm)",
+                "[nm]",
+                "(um)",
+                "[um]",
+                "(µm)",
+                "[µm]",
+                "(μm)",
+                "[μm]",
+                "(å)",
+                "[å]",
+                "angstrom",
+            ]
+        )
+        or bool(re.search(r"(?<![a-zA-Z0-9])[µμu]m(?![a-zA-Z])", raw))
+    )
+
+
+def _escala_wl_header_uvvis(nome: str) -> float:
+    s = str(nome or "").strip()
+    if re.search(r"(?<![a-zA-Z0-9])[µμu]m(?![a-zA-Z])|microm", s):
+        return 1000.0
+    if "å" in s.lower() or "Å" in s or re.search(r"(?<![a-zA-Z])angstrom", s, re.IGNORECASE):
+        return 0.1
+    return 1.0
+
+
+def _eh_col_trans_uvvis(nome: str) -> bool:
+    s = str(nome or "").strip().lower()
+    if "abs" in s:
+        return False
+    return bool(
+        s in {"%t", "t%", "t(%)", "trans", "transmittance", "transmitancia", "transmitância"}
+        or any(tok in s for tok in ["%t", "t%", "t(%)", "transmitt", "transmitanc", "transmitânc"])
+    )
+
+
+def _converter_ordenada_uvvis(s_y: pd.Series, col_y: str) -> pd.Series:
+    if not _eh_col_trans_uvvis(col_y):
+        return s_y
+    vals = s_y.to_numpy(dtype=float)
+    fin = vals[np.isfinite(vals)]
+    if len(fin) == 0:
+        return pd.Series(np.nan, index=s_y.index, dtype=float)
+    usa_percent = ("%" in str(col_y).lower()) or (float(np.nanmax(fin)) > 1.2)
+    frac = (vals / 100.0) if usa_percent else vals
+    with np.errstate(divide="ignore", invalid="ignore"):
+        abs_vals = np.where(frac > 0.0, -np.log10(frac), np.nan)
+    return pd.Series(abs_vals, index=s_y.index, dtype=float)
+
+
+def _eh_linha_uvvis_nao_finita_intercalada(linha: str, sep: str, decs: Tuple[str, ...]) -> bool:
+    """Detecta linha de dados UV-Vis com λ válido e ordenada não finita/OFLO/vazia intercalada."""
+    s = linha.strip()
+    if not s or s.startswith(("#", "!", "//")):
+        return False
+    toks = _split_linha_candidato(s, sep)
+    toks_uteis = toks[:-1] if (len(toks) > 3 and toks[-1] == "") else toks
+    if len(toks_uteis) < 2:
+        return False
+    wl_ok = False
+    for d in decs:
+        v_wl = converter_token_float(toks_uteis[0], d)
+        if np.isfinite(v_wl) and v_wl > 0.0:
+            wl_ok = True
+            break
+    if not wl_ok:
+        return False
+    tem_erro = False
+    for tok in toks_uteis[1:]:
+        t_low = tok.strip().strip('"').strip("'").replace("−", "-").lower()
+        if t_low in _TOKENS_ERRO_UVVIS:
+            tem_erro = True
+            continue
+        if any(np.isfinite(converter_token_float(tok, d)) for d in decs):
+            continue
+        return False
+    return tem_erro
+
+
+def _inferir_decimal_uvvis(linhas_tok: List[List[str]]) -> str:
+    n_pts = 0
+    n_virgs = 0
+    for row_tok in linhas_tok[:30]:
+        for tok in row_tok:
+            t = tok.strip()
+            if "," in t and (_RE_NUM_COMMA.match(t) or _RE_THOUSAND_BR.match(t)):
+                n_virgs += 1
+            elif "." in t and (_RE_NUM_DOT.match(t) or _RE_THOUSAND_US.match(t)):
+                n_pts += 1
+    return "," if n_virgs > n_pts else "."
+
+
+def _sanitizar_par_uvvis(wl_s: pd.Series, abs_s: pd.Series) -> pd.DataFrame:
+    df_p = pd.DataFrame({"wl": wl_s, "abs": abs_s})
+    mask = np.isfinite(df_p["wl"]) & np.isfinite(df_p["abs"]) & (df_p["wl"] > 0.0)
+    df_p = df_p.loc[mask].copy()
+    if df_p.empty:
+        return pd.DataFrame(columns=["wl", "abs"])
+    if df_p["wl"].duplicated().any():
+        df_p = df_p.groupby("wl", as_index=False)["abs"].mean()
+    return df_p.sort_values("wl", kind="mergesort").reset_index(drop=True)
+
+
+def _eh_titulo_amostra_uvvis(linha: str) -> bool:
+    s = linha.strip().strip('"').strip("'")
+    if not s:
+        return False
+    s_low = s.lower()
+    if any(m in s_low for m in _MARCADORES_RODAPE_UVVIS):
+        return False
+    if ":" in s or "=" in s:
+        return False
+    return not np.isfinite(converter_token_float(s, "auto"))
+
+
+def _extrair_blocos_sequenciais_uvvis(
+    linhas: List[str],
+    *,
+    nome_arquivo: str,
+    nome_limpo_arq: str,
+    opts: OpcoesParser,
+    enc_usado: str,
+) -> Optional[Tuple[List[Dict[str, Any]], ResultadoLeituraTabela]]:
+    """Extrai múltiplos traços sequenciais em relatórios ASCII/CSV com cabeçalhos repetidos."""
+    if len(linhas) < 8:
+        return None
+    seps_cand = (opts.sep,) if opts.sep != "auto" else (";", "\t", ",")
+    cabecalhos: List[Tuple[int, str, List[str], int]] = []
+    for idx, ln in enumerate(linhas):
+        s = ln.strip()
+        if not s:
+            continue
+        for sp in seps_cand:
+            toks = _split_linha_candidato(s, sp)
+            if toks and toks[-1] == "":
+                toks = toks[:-1]
+            if len(toks) < 2:
+                continue
+            wl_idxs = [j for j, t in enumerate(toks) if _col_eh_wl_uvvis(t)]
+            if len(wl_idxs) != 1:
+                continue
+            outros_nao_num = [
+                t for j, t in enumerate(toks)
+                if j != wl_idxs[0] and t.strip() and not np.isfinite(converter_token_float(t, "auto"))
+            ]
+            if not outros_nao_num:
+                continue
+            cabecalhos.append((idx, sp, toks, wl_idxs[0]))
+            break
+
+    if len(cabecalhos) < 2:
+        return None
+
+    espectros_seq: List[Dict[str, Any]] = []
+    blocos_validos = 0
+    sep_usado = cabecalhos[0][1]
+    dec_usado = opts.decimal if opts.decimal in (".", ",") else "."
+    linha_ini = cabecalhos[0][0] + 1 + opts.skip_extra
+
+    for b_idx, (idx_h, sep_b, toks_h, col_wl_idx) in enumerate(cabecalhos):
+        fim_lim = cabecalhos[b_idx + 1][0] if (b_idx + 1) < len(cabecalhos) else len(linhas)
+        ini_prev = (cabecalhos[b_idx - 1][0] + 1) if b_idx > 0 else 0
+
+        titulo_bloco = ""
+        for p_idx in range(idx_h - 1, max(ini_prev - 1, idx_h - 4), -1):
+            ln_prev = linhas[p_idx].strip()
+            if not ln_prev:
+                continue
+            toks_prev = _split_linha_candidato(ln_prev, sep_b)
+            cand_nome = next((t for t in toks_prev if t.strip()), "")
+            if cand_nome and _eh_titulo_amostra_uvvis(cand_nome):
+                titulo_bloco = cand_nome.strip().strip('"').strip("'")
+            break
+
+        decs_linha = (opts.decimal,) if opts.decimal in (".", ",") else (".", ",")
+        rows_bloco: List[List[str]] = []
+        visto_vazio_dados = False
+        for ln_d in linhas[idx_h + 1: fim_lim]:
+            s_d = ln_d.strip()
+            if not s_d:
+                if len(rows_bloco) >= 3:
+                    visto_vazio_dados = True
+                continue
+            s_low = s_d.lower()
+            if len(rows_bloco) >= 3 and any(m in s_low for m in _MARCADORES_RODAPE_UVVIS):
+                break
+            ok_num = any(_avaliar_linha_numerica(s_d, sep_b, d)[0] for d in decs_linha)
+            ok_nf = _eh_linha_uvvis_nao_finita_intercalada(s_d, sep_b, decs_linha)
+            if ok_num or ok_nf:
+                visto_vazio_dados = False
+                toks_d = _split_linha_candidato(s_d, sep_b)
+                if len(toks_d) >= 2:
+                    rows_bloco.append(toks_d)
+            elif len(rows_bloco) >= 3 or visto_vazio_dados:
+                break
+
+        if len(rows_bloco) < 3:
+            continue
+
+        if opts.decimal in (".", ","):
+            dec_b = opts.decimal
+        elif sep_b == ",":
+            dec_b = "."
+        else:
+            dec_b = _inferir_decimal_uvvis(rows_bloco)
+
+        n_cols_b = max(len(toks_h), max(len(r) for r in rows_bloco))
+        mat_b = [r + [""] * (n_cols_b - len(r)) for r in rows_bloco]
+        df_b = pd.DataFrame(mat_b)
+
+        col_wl_nome = toks_h[col_wl_idx]
+        s_wl = converter_serie_float(df_b[col_wl_idx], decimal=dec_b) * _escala_wl_header_uvvis(col_wl_nome)
+
+        extraiu_bloco = False
+        cols_y = [j for j in range(len(toks_h)) if j != col_wl_idx and toks_h[j].strip()]
+        for j_y in cols_y:
+            col_y_nome = toks_h[j_y]
+            s_y_raw = converter_serie_float(df_b[j_y], decimal=dec_b)
+            if int(np.sum(np.isfinite(s_y_raw))) < 3:
+                continue
+            s_abs = _converter_ordenada_uvvis(s_y_raw, col_y_nome)
+            df_clean = _sanitizar_par_uvvis(s_wl, s_abs)
+            if len(df_clean) >= 3:
+                col_generica = col_y_nome.strip().lower() in {"abs", "absorbance", "od", "%t", "t%", "t(%)", "trans", "transmittance"}
+                if len(cols_y) == 1:
+                    nome_sp = titulo_bloco or (col_y_nome if not col_generica else f"{nome_limpo_arq}_S{blocos_validos + 1}")
+                else:
+                    prefixo_t = f"{titulo_bloco}_" if titulo_bloco else ""
+                    nome_sp = f"{prefixo_t}{col_y_nome}"
+                espectros_seq.append({"nome": nome_sp, "df": df_clean, "origem": nome_arquivo})
+                extraiu_bloco = True
+        if extraiu_bloco:
+            blocos_validos += 1
+            sep_usado = sep_b
+            dec_usado = dec_b
+
+    if blocos_validos < 2 or len(espectros_seq) < 2:
+        return None
+
+    df_preview = espectros_seq[0]["df"].head(30).copy()
+    df_preview.columns = list(range(df_preview.shape[1]))
+    meta_seq = ResultadoLeituraTabela(
+        df=df_preview,
+        encoding_usado=enc_usado,
+        sep_usado=sep_usado,
+        decimal_usado=dec_usado,
+        linha_inicio_dados=linha_ini,
+        tem_cabecalho=True,
+        linhas_brutas_topo=linhas[:15],
+    )
+    return espectros_seq, meta_seq
 
 
 def _recortar_rodape_metadados_uvvis(linhas: List[str], sep_hint: str = "auto", dec_hint: str = "auto") -> Optional[List[str]]:
@@ -958,7 +1245,7 @@ def _recortar_rodape_metadados_uvvis(linhas: List[str], sep_hint: str = "auto", 
         return None
 
     seps = [sep_hint] if sep_hint != "auto" else ["\t", ";", ",", r"\s+"]
-    decs = [dec_hint] if dec_hint != "auto" else [".", ","]
+    decs = (dec_hint,) if dec_hint != "auto" else (".", ",")
     sep_esc: Optional[str] = None if sep_hint == "auto" else sep_hint
     cont_num = 0
     visto_vazio_apos_dados = False
@@ -994,6 +1281,10 @@ def _recortar_rodape_metadados_uvvis(linhas: List[str], sep_hint: str = "auto", 
                 idx_vazio = -1
             cont_num += 1
         elif cont_num >= 3:
+            if sep_esc is not None and _eh_linha_uvvis_nao_finita_intercalada(s, sep_esc, decs):
+                visto_vazio_apos_dados = False
+                idx_vazio = -1
+                continue
             corte = idx_vazio if visto_vazio_apos_dados else idx
             return linhas[:corte]
 
@@ -1013,7 +1304,7 @@ def extrair_cary_uvvis(
 
     nome_limpo_arq = re.sub(r"\.(csv|txt|dat|dsp|tsv)$", "", nome_arquivo, flags=re.IGNORECASE)
 
-    linhas_nao_vazias = [(i, l) for i, l in enumerate(linhas[:25]) if l.strip()]
+    linhas_nao_vazias = [(i, l) for i, l in enumerate(linhas[:80]) if l.strip()]
     if len(linhas_nao_vazias) >= 3:
         cand_cary = None
         for pos, (idx_cand, l_cand) in enumerate(linhas_nao_vazias[:-1]):
@@ -1023,10 +1314,7 @@ def extrair_cary_uvvis(
                 )
             )
             toks_cand = _split_linha_candidato(l_cand, sep_cand)
-            n_wl_headers = sum(
-                1 for t in toks_cand
-                if any(w in t.lower() for w in ["wave", "nm", "compr", "lambda", "λ"])
-            )
+            n_wl_headers = sum(1 for t in toks_cand if _col_eh_wl_uvvis(t))
             if n_wl_headers >= 2 and len(toks_cand) >= 4:
                 toks_nomes = _split_linha_candidato(linhas_nao_vazias[pos - 1][1], sep_cand) if pos > 0 else []
                 cand_cary = (idx_cand, sep_cand, toks_nomes, toks_cand)
@@ -1043,8 +1331,12 @@ def extrair_cary_uvvis(
                     if len(linhas_dados_cary) >= 3:
                         break
                     continue
+                s_d_low = s_d.lower()
+                if len(linhas_dados_cary) >= 3 and any(m in s_d_low for m in _MARCADORES_RODAPE_UVVIS):
+                    break
                 toks_d = _split_linha_candidato(s_d, sep_cary)
                 any_par_valido = False
+                any_wl_valido = False
                 for p in range(n_pares):
                     c_wl = 2 * p
                     c_ab = 2 * p + 1
@@ -1052,10 +1344,12 @@ def extrair_cary_uvvis(
                         break
                     vp_wl = converter_token_float(toks_d[c_wl], opts.decimal)
                     vp_ab = converter_token_float(toks_d[c_ab], opts.decimal)
+                    if np.isfinite(vp_wl) and vp_wl > 0.0:
+                        any_wl_valido = True
                     if np.isfinite(vp_wl) and np.isfinite(vp_ab):
                         any_par_valido = True
                         break
-                if any_par_valido:
+                if any_par_valido or (any_wl_valido and len(linhas_dados_cary) >= 1):
                     linhas_dados_cary.append(toks_d)
                 elif len(linhas_dados_cary) >= 3:
                     break
@@ -1066,16 +1360,7 @@ def extrair_cary_uvvis(
                 elif sep_cary == ",":
                     dec_cary = "."
                 else:
-                    n_pts = 0
-                    n_virgs = 0
-                    for row_tok in linhas_dados_cary[:25]:
-                        for tok in row_tok:
-                            t = tok.strip()
-                            if "," in t and (_RE_NUM_COMMA.match(t) or _RE_THOUSAND_BR.match(t)):
-                                n_virgs += 1
-                            elif "." in t and (_RE_NUM_DOT.match(t) or _RE_THOUSAND_US.match(t)):
-                                n_pts += 1
-                    dec_cary = "," if n_virgs > n_pts else "."
+                    dec_cary = _inferir_decimal_uvvis(linhas_dados_cary)
 
                 max_cols = max(len(r) for r in linhas_dados_cary)
                 matriz_str = [r + [""] * (max_cols - len(r)) for r in linhas_dados_cary]
@@ -1087,9 +1372,12 @@ def extrair_cary_uvvis(
                     if c_ab >= df_cary_raw.shape[1]:
                         break
                     nome_amostra = toks_l0[c_wl].strip() if c_wl < len(toks_l0) and toks_l0[c_wl].strip() else f"{nome_limpo_arq}_S{p+1}"
-                    s_wl = converter_serie_float(df_cary_raw[c_wl], decimal=dec_cary)
-                    s_ab = converter_serie_float(df_cary_raw[c_ab], decimal=dec_cary)
-                    df_par = pd.DataFrame({"wl": s_wl, "abs": s_ab}).dropna().sort_values("wl").reset_index(drop=True)
+                    escala_wl = _escala_wl_header_uvvis(toks_l1[c_wl]) if c_wl < len(toks_l1) else 1.0
+                    col_ab_hdr = toks_l1[c_ab] if c_ab < len(toks_l1) else "Abs"
+                    s_wl = converter_serie_float(df_cary_raw[c_wl], decimal=dec_cary) * escala_wl
+                    s_ab_raw = converter_serie_float(df_cary_raw[c_ab], decimal=dec_cary)
+                    s_ab = _converter_ordenada_uvvis(s_ab_raw, col_ab_hdr)
+                    df_par = _sanitizar_par_uvvis(s_wl, s_ab)
                     if len(df_par) >= 3:
                         espectros_cary.append({
                             "nome": nome_amostra,
@@ -1103,11 +1391,21 @@ def extrair_cary_uvvis(
                         encoding_usado=enc_usado,
                         sep_usado=sep_cary,
                         decimal_usado=dec_cary,
-                        linha_inicio_dados=idx_l1 + 1,
+                        linha_inicio_dados=idx_l1 + 1 + opts.skip_extra,
                         tem_cabecalho=True,
                         linhas_brutas_topo=linhas[:15],
                     )
                     return espectros_cary, meta_cary
+
+    res_seq = _extrair_blocos_sequenciais_uvvis(
+        linhas,
+        nome_arquivo=nome_arquivo,
+        nome_limpo_arq=nome_limpo_arq,
+        opts=opts,
+        enc_usado=enc_usado,
+    )
+    if res_seq is not None:
+        return res_seq
 
     linhas_sem_rodape = _recortar_rodape_metadados_uvvis(linhas, opts.sep, opts.decimal)
     if linhas_sem_rodape is not None and len(linhas_sem_rodape) < len(linhas):
@@ -1127,21 +1425,23 @@ def extrair_cary_uvvis(
 
     dec = res.decimal_usado
     cols = list(df.columns)
-    wl_base = converter_serie_float(df[cols[0]], decimal=dec)
+    wl_base = converter_serie_float(df[cols[0]], decimal=dec) * _escala_wl_header_uvvis(str(cols[0]))
 
     espectros: List[Dict[str, Any]] = []
     if len(cols) == 2:
-        ab_s = converter_serie_float(df[cols[1]], decimal=dec)
-        df_clean = pd.DataFrame({"wl": wl_base, "abs": ab_s}).dropna().sort_values("wl").reset_index(drop=True)
+        ab_raw = converter_serie_float(df[cols[1]], decimal=dec)
+        ab_s = _converter_ordenada_uvvis(ab_raw, str(cols[1]))
+        df_clean = _sanitizar_par_uvvis(wl_base, ab_s)
         if not df_clean.empty:
             espectros.append({"nome": nome_limpo_arq, "df": df_clean, "origem": nome_arquivo})
     else:
         for c_extra in cols[1:]:
-            ab_s = converter_serie_float(df[c_extra], decimal=dec)
-            df_clean = pd.DataFrame({"wl": wl_base, "abs": ab_s}).dropna().sort_values("wl").reset_index(drop=True)
+            ab_raw = converter_serie_float(df[c_extra], decimal=dec)
+            ab_s = _converter_ordenada_uvvis(ab_raw, str(c_extra))
+            df_clean = _sanitizar_par_uvvis(wl_base, ab_s)
             if len(df_clean) >= 3:
-                rotulo = c_extra if not c_extra.startswith("Col_") else f"{nome_limpo_arq}_{c_extra}"
-                espectros.append({"nome": rotulo, "df": df_clean, "origem": nome_arquivo})
+                rotulo = c_extra if not str(c_extra).startswith("Col_") else f"{nome_limpo_arq}_{c_extra}"
+                espectros.append({"nome": str(rotulo), "df": df_clean, "origem": nome_arquivo})
 
     if not espectros:
         raise ValueError(f"Dados numéricos UV-Vis inválidos ou vazios em '{nome_arquivo}'.")

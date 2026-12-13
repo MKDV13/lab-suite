@@ -61,6 +61,7 @@ from core.ui import (
 from core.uvvis_core import (
     analisar_beer_lambert,
     calcular_derivada_espectral,
+    detectar_saturacao_uvvis,
     inferir_valor_serie_uvvis,
     normalizar_espectro_uvvis,
     plotar_beer_lambert,
@@ -188,7 +189,8 @@ def _extrair_stem_arquivo(nome_arquivo: str) -> str:
 
 
 def _col_eh_wl(nome: str) -> bool:
-    s = str(nome or "").strip().lower()
+    raw = str(nome or "").strip()
+    s = raw.lower()
     if any(tok in s for tok in ["bandwidth", "slit", "step", "interval"]):
         return False
     return bool(
@@ -214,13 +216,13 @@ def _col_eh_wl(nome: str) -> bool:
                 "angstrom",
             ]
         )
-        or bool(re.search(r"(?<![a-zA-Z])[µμu]m(?![a-zA-Z])", s))
+        or bool(re.search(r"(?<![a-zA-Z0-9])[µμu]m(?![a-zA-Z])", raw))
     )
 
 
 def _escala_wl_para_nm(nome: str) -> float:
     s = str(nome or "").strip()
-    if re.search(r"(?<![a-zA-Z])[µμu]m(?![a-zA-Z])|microm", s, re.IGNORECASE):
+    if re.search(r"(?<![a-zA-Z0-9])[µμu]m(?![a-zA-Z])|microm", s):
         return 1000.0
     if "å" in s.lower() or "Å" in s or re.search(r"(?<![a-zA-Z])angstrom", s, re.IGNORECASE):
         return 0.1
@@ -283,6 +285,49 @@ def sanitizar_df_uvvis(df: pd.DataFrame) -> pd.DataFrame:
     if df_out["wl"].duplicated().any():
         df_out = df_out.groupby("wl", as_index=False)["abs"].mean()
     return df_out.sort_values("wl", kind="mergesort").reset_index(drop=True)
+
+
+def preparar_espectro_uvvis(
+    df: pd.DataFrame,
+    *,
+    wl_min: Optional[float] = None,
+    wl_max: Optional[float] = None,
+    subtrair_offset: bool = False,
+) -> Tuple[pd.DataFrame, float]:
+    """
+    Ordena λ de forma crescente, preserva leituras negativas pequenas perto de zero,
+    aplica subtração opcional de linha de base na cauda de maior λ e recorta a janela [wl_min, wl_max].
+    """
+    df_ord = sanitizar_df_uvvis(df)
+    if df_ord.empty:
+        return pd.DataFrame(columns=["wl", "abs", "abs_corr"]), 0.0
+
+    wl_full = df_ord["wl"].to_numpy(dtype=float)
+    y_full = df_ord["abs"].to_numpy(dtype=float)
+    offset_val = 0.0
+    if subtrair_offset and len(y_full) > 0:
+        mask_tail = (wl_full >= 780.0) & (wl_full <= 880.0)
+        if np.any(mask_tail):
+            cand_off = float(np.median(y_full[mask_tail]))
+        else:
+            n_tail = max(3, len(y_full) // 20)
+            cand_off = float(np.median(y_full[-n_tail:]))
+        if np.isfinite(cand_off):
+            offset_val = cand_off
+            y_full = y_full - offset_val
+
+    df_ord["abs_corr"] = y_full
+    if (
+        wl_min is not None
+        and wl_max is not None
+        and np.isfinite(float(wl_min))
+        and np.isfinite(float(wl_max))
+    ):
+        w_lo, w_hi = min(float(wl_min), float(wl_max)), max(float(wl_min), float(wl_max))
+        df_win = df_ord[(df_ord["wl"] >= w_lo) & (df_ord["wl"] <= w_hi)].reset_index(drop=True)
+    else:
+        df_win = df_ord
+    return df_win, offset_val
 
 
 def _extrair_espectros_tabela_nomeada(
@@ -375,7 +420,7 @@ def _tentar_tabela_uvvis_cabecalho_explicito(
         linhas_proc = linhas
 
     seps = (opts.sep,) if (opts.sep and opts.sep != "auto") else (";", "\t", ",")
-    nao_vazias = [(i, ln) for i, ln in enumerate(linhas_proc[:25]) if ln.strip()]
+    nao_vazias = [(i, ln) for i, ln in enumerate(linhas_proc[:80]) if ln.strip()]
 
     for sep_cand in seps:
         for idx_h, linha_h in nao_vazias:
@@ -1267,30 +1312,23 @@ def _uv_lote_calcular_arquivo(arq: Any, params: Dict[str, Any]) -> List[Any]:
 
     subs: List[Any] = []
     for esp in lista_esp:
-        df_full = esp["df"].copy()
-        y_full = df_full["abs"].values.astype(float)
-        wl_full = df_full["wl"].values.astype(float)
-        if subtrair_offset and len(y_full) > 0:
-            mask_tail = (wl_full >= 780.0) & (wl_full <= 880.0)
-            offset = (
-                float(np.median(y_full[mask_tail]))
-                if np.any(mask_tail)
-                else float(np.min(y_full[-max(3, len(y_full) // 20):]))
-            )
-            y_full = y_full - offset
-        df_full["abs_corr"] = y_full
-        df_win = (
-            df_full[(df_full["wl"] >= wl_min) & (df_full["wl"] <= wl_max)]
-            .sort_values("wl")
-            .reset_index(drop=True)
+        df_win, _offset = preparar_espectro_uvvis(
+            esp["df"],
+            wl_min=wl_min,
+            wl_max=wl_max,
+            subtrair_offset=subtrair_offset,
         )
         if df_win.empty:
             continue
 
         x_w = df_win["wl"].to_numpy(dtype=float)
         y_real = df_win["abs_corr"].to_numpy(dtype=float)
+        if not np.any(np.isfinite(y_real)):
+            continue
         l_max = float(x_w[int(np.argmax(y_real))])
-        e_pico = HC_EV_NM / l_max if l_max > 0.0 else float("nan")
+        e_pico = HC_EV_NM / l_max if (np.isfinite(l_max) and l_max > 0.0) else float("nan")
+        diag_sat = detectar_saturacao_uvvis(x_w, y_real)
+        avisos_sub = [diag_sat["aviso"]] if diag_sat.get("saturado") and diag_sat.get("aviso") else []
 
         vib = extrair_metricas_vibronicas_uvvis(
             x_w,
@@ -1354,6 +1392,7 @@ def _uv_lote_calcular_arquivo(arq: Any, params: Dict[str, Any]) -> List[Any]:
             "ajuste_tauc": UV_ROTULO_AJUSTE.get(str(params.get("modo_ajuste", "automatico")), str(params.get("modo_ajuste", "automatico"))),
             "extrapolacao_eg": UV_ROTULO_BASE.get(str(params.get("modo_base", "classico")), str(params.get("modo_base", "classico"))),
             "espessura_nm": esp_nm,
+            "pico_saturado": bool(diag_sat.get("saturado", False)),
         }
         sufixo = "" if len(lista_esp) == 1 else str(esp["nome"])
         subs.append(
@@ -1362,6 +1401,7 @@ def _uv_lote_calcular_arquivo(arq: Any, params: Dict[str, Any]) -> List[Any]:
                 metricas=metricas,
                 unidades=unids_metricas,
                 meta=meta,
+                avisos=avisos_sub,
                 dados={
                     "wl": x_w,
                     "abs": y_real,
@@ -1787,6 +1827,20 @@ def _assinatura_pacote_zip_uv(
         str(cfg_efetivo.get("export_dpi")),
         str(cfg_efetivo.get("csv_br")),
         str(cfg_efetivo.get("usar_virgula")),
+        str(cfg_efetivo.get("fig_w")),
+        str(cfg_efetivo.get("fig_h")),
+        str(cfg_efetivo.get("font_family")),
+        str(cfg_efetivo.get("font_labels")),
+        str(cfg_efetivo.get("font_ticks")),
+        str(cfg_efetivo.get("font_legend")),
+        str(cfg_efetivo.get("spine_lw")),
+        str(cfg_efetivo.get("tick_dir")),
+        str(cfg_efetivo.get("ticks_top_right")),
+        str(cfg_efetivo.get("minor_ticks")),
+        str(cfg_efetivo.get("grid_style")),
+        str(cfg_efetivo.get("transparent_bg")),
+        str(cfg_efetivo.get("line_width")),
+        str(cfg_efetivo.get("marker_size")),
     ]
     return hashlib.sha1("|".join(partes).encode("utf-8")).hexdigest()[:12]
 
@@ -1990,14 +2044,19 @@ def _render_aba_derivada_uv(
                 "da_dl": res_d["da_dl"],
             }
         )
-        picos_txt = ", ".join(f"{v:.1f}" for v in res_d["cruzamentos_pico_nm"][:5]) or "—"
+        picos_fin = [float(v) for v in res_d["cruzamentos_pico_nm"] if np.isfinite(v)]
+        picos_txt = ", ".join(f"{v:.1f}" for v in picos_fin[:5]) or "—"
+        wl_inf_pos = float(res_d["wl_inflexao_pos_nm"])
+        wl_inf_neg = float(res_d["wl_inflexao_neg_nm"])
+        max_d_v = float(res_d["max_derivada"])
+        min_d_v = float(res_d["min_derivada"])
         linhas_resumo.append(
             {
                 "Amostra": sp["label"],
-                "λ inflexão + (nm)": round(res_d["wl_inflexao_pos_nm"], 1),
-                "máx dA/dλ (nm⁻¹)": round(res_d["max_derivada"], 5),
-                "λ inflexão - (nm)": round(res_d["wl_inflexao_neg_nm"], 1),
-                "mín dA/dλ (nm⁻¹)": round(res_d["min_derivada"], 5),
+                "λ inflexão + (nm)": round(wl_inf_pos, 1) if np.isfinite(wl_inf_pos) else np.nan,
+                "máx dA/dλ (nm⁻¹)": round(max_d_v, 5) if np.isfinite(max_d_v) else np.nan,
+                "λ inflexão - (nm)": round(wl_inf_neg, 1) if np.isfinite(wl_inf_neg) else np.nan,
+                "mín dA/dλ (nm⁻¹)": round(min_d_v, 5) if np.isfinite(min_d_v) else np.nan,
                 "Cruzamentos 0 (+→-) (nm)": picos_txt,
             }
         )
@@ -2044,10 +2103,14 @@ def _render_aba_derivada_uv(
             st.dataframe(df_res_d, use_container_width=True, hide_index=True)
             if series_deriv and linhas_resumo:
                 r0 = linhas_resumo[0]
+                v_inf_p = float(r0["λ inflexão + (nm)"])
+                v_inf_n = float(r0["λ inflexão - (nm)"])
+                txt_p = fmt_num(v_inf_p, 1, usar_virgula) if np.isfinite(v_inf_p) else "—"
+                txt_n = fmt_num(v_inf_n, 1, usar_virgula) if np.isfinite(v_inf_n) else "—"
                 st.caption(
                     f"Primeiro espectro (`{r0['Amostra']}`): máximo de subida em "
-                    f"**{fmt_num(r0['λ inflexão + (nm)'], 1, usar_virgula)} nm**, descida em "
-                    f"**{fmt_num(r0['λ inflexão - (nm)'], 1, usar_virgula)} nm**."
+                    f"**{txt_p} nm**, descida em "
+                    f"**{txt_n} nm**."
                 )
             botao_download_csv(
                 df_csv_d,
@@ -2090,7 +2153,8 @@ def _render_aba_beer_lambert_uv(
         index=0,
         key=estado.key("bl_modo_wl"),
     )
-    wl_ref_default = float(espectros_proc[0]["metricas_registro"]["lambda_max"])
+    wl_ref_cand = float(espectros_proc[0]["metricas_registro"]["lambda_max"])
+    wl_ref_default = wl_ref_cand if np.isfinite(wl_ref_cand) else float(0.5 * (wl_min + wl_max))
     wl_ref_bl = _number_input_seguro(
         bc2,
         "λ_ref (nm)",
@@ -2132,10 +2196,17 @@ def _render_aba_beer_lambert_uv(
             val_inf, _ = inferir_valor_serie_uvvis(
                 sp.get("nome_canonico") or sp.get("nome_original") or ""
             )
-        wl_sp = np.asarray(sp["wl"], dtype=float)
-        ab_sp = np.asarray(sp["abs_real"], dtype=float)
+        wl_sp_raw = np.asarray(sp["wl"], dtype=float)
+        ab_sp_raw = np.asarray(sp["abs_real"], dtype=float)
+        mask_sp = np.isfinite(wl_sp_raw) & np.isfinite(ab_sp_raw)
+        wl_sp = wl_sp_raw[mask_sp]
+        ab_sp = ab_sp_raw[mask_sp]
+        if len(wl_sp) >= 2 and np.any(np.diff(wl_sp) < 0.0):
+            ord_sp = np.argsort(wl_sp, kind="mergesort")
+            wl_sp = wl_sp[ord_sp]
+            ab_sp = ab_sp[ord_sp]
         if modo_wl_bl.startswith("Pico máximo"):
-            abs_val = float(np.max(ab_sp))
+            abs_val = float(np.max(ab_sp)) if len(ab_sp) >= 1 else np.nan
         elif len(wl_sp) >= 1 and float(wl_sp[0]) <= wl_ref_bl <= float(wl_sp[-1]):
             abs_val = float(np.interp(wl_ref_bl, wl_sp, ab_sp))
         else:
@@ -2229,10 +2300,14 @@ def _render_aba_beer_lambert_uv(
             st.pyplot(fig_bl)
             botao_download_figura(fig_bl, "Beer_Lambert_UVVis", cfg_efetivo, estado.key("bl_fig"))
         with cm:
-            st.metric("Inclinação (ε·ℓ)", fmt_cientifico(res_bl["slope"], 3, None, usar_virgula))
-            st.metric("Coef. Efetivo (ε = slope / ℓ)", fmt_cientifico(res_bl["eps_efetivo"], 3, None, usar_virgula))
-            st.metric("Linearidade (R²)", fmt_num(res_bl["r2"], 5, usar_virgula))
-            st.metric("RMSE (u.a.)", fmt_cientifico(res_bl["rmse"], 3, None, usar_virgula))
+            sl_bl = float(res_bl["slope"])
+            ep_bl = float(res_bl["eps_efetivo"])
+            r2_bl = float(res_bl["r2"])
+            rm_bl = float(res_bl["rmse"])
+            st.metric("Inclinação (ε·ℓ)", fmt_cientifico(sl_bl, 3, None, usar_virgula) if np.isfinite(sl_bl) else "—")
+            st.metric("Coef. Efetivo (ε = slope / ℓ)", fmt_cientifico(ep_bl, 3, None, usar_virgula) if np.isfinite(ep_bl) else "—")
+            st.metric("Linearidade (R²)", fmt_num(r2_bl, 5, usar_virgula) if np.isfinite(r2_bl) else "—")
+            st.metric("RMSE (u.a.)", fmt_cientifico(rm_bl, 3, None, usar_virgula) if np.isfinite(rm_bl) else "—")
             st.dataframe(df_bl_csv, use_container_width=True, hide_index=True)
             botao_download_csv(
                 df_bl_csv,
@@ -2424,40 +2499,33 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     # Processar espectros selecionados na ordem configurada
     espectros_proc: List[Dict[str, Any]] = []
     resumo_uv = []
+    avisos_saturacao: List[str] = []
     ylabel_abs = "Absorbância (u.a.)"
 
     for item_uv in itens_uv_ord:
         esp_raw = item_uv["esp"]
-        df_full = esp_raw["df"].copy()
-
-        # Subtração opcional de offset de espalhamento na cauda transparente (780-880 nm ou últimos 5% de λ)
-        y_full = df_full["abs"].to_numpy(dtype=float)
-        wl_full = df_full["wl"].to_numpy(dtype=float)
-        if subtrair_offset:
-            mask_tail = (wl_full >= 780.0) & (wl_full <= 880.0)
-            if np.any(mask_tail):
-                offset_val = float(np.median(y_full[mask_tail]))
-            else:
-                offset_val = float(np.min(y_full[-max(3, len(y_full) // 20):]))
-            y_full = y_full - offset_val
-
-        df_full["abs_corr"] = y_full
-        df_win = (
-            df_full[(df_full["wl"] >= wl_min) & (df_full["wl"] <= wl_max)]
-            .sort_values("wl", kind="mergesort")
-            .reset_index(drop=True)
+        df_win, _offset = preparar_espectro_uvvis(
+            esp_raw["df"],
+            wl_min=wl_min,
+            wl_max=wl_max,
+            subtrair_offset=subtrair_offset,
         )
         if len(df_win) < 2:
             continue
 
         x_w = df_win["wl"].to_numpy(dtype=float)
         y_abs_real = df_win["abs_corr"].to_numpy(dtype=float).copy()
+        if not np.any(np.isfinite(y_abs_real)):
+            continue
         y_plot, ylabel_abs = normalizar_espectro_uvvis(y_abs_real, modo_norm_id)
 
         # Extrair λ_máx, A0-0, A0-1 e largura de banda de éxcitons W de Spano sobre absorbância física real
         idx_max = int(np.argmax(y_abs_real))
         l_max = float(x_w[idx_max])
-        e_pico_ev = HC_EV_NM / l_max if l_max > 0.0 else np.nan
+        e_pico_ev = HC_EV_NM / l_max if (np.isfinite(l_max) and l_max > 0.0) else np.nan
+        diag_sat = detectar_saturacao_uvvis(x_w, y_abs_real)
+        if diag_sat.get("saturado") and diag_sat.get("aviso"):
+            avisos_saturacao.append(f"{item_uv['label']}: {diag_sat['aviso']}")
 
         met_vib = extrair_metricas_vibronicas_uvvis(
             x_w,
@@ -2487,6 +2555,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 "abs_real": y_abs_real,
                 "abs_plot": y_plot,
                 "origem": item_uv["origem"],
+                "saturacao": diag_sat,
                 "metricas_registro": {
                     "lambda_max": l_max,
                     "E_max": e_pico_ev,
@@ -2503,7 +2572,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             {
                 "Amostra": lbl_curva,
                 "Arquivo": item_uv["origem"],
-                "λ_máx (nm)": round(l_max, 1),
+                "λ_máx (nm)": round(l_max, 1) if np.isfinite(l_max) else np.nan,
                 "E_máx (eV)": round(e_pico_ev, 3) if np.isfinite(e_pico_ev) else np.nan,
                 f"A₀₋₀ ({wl_00:.0f} nm)": round(a_00, 4) if np.isfinite(a_00) else np.nan,
                 f"A₀₋₁ ({wl_01:.0f} nm)": round(a_01, 4) if np.isfinite(a_01) else np.nan,
@@ -2570,6 +2639,8 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 plt.close(fig_uv)
         with cu2:
             st.markdown("#### Ordem Cristalina & Largura de Banda $W$ (Spano)")
+            for av_sat in avisos_saturacao:
+                msg_aviso(av_sat)
             st.dataframe(df_res_uv, use_container_width=True, hide_index=True)
             st.caption(
                 "📌 **Interpretação Física (Spano):** Maior razão $A_{0-0}/A_{0-1}$ corresponde a **menor largura "
@@ -2831,8 +2902,12 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                     with ct_m:
                         st.markdown(f"#### Bandgap Extraído — {sp_alvo['label']}")
                         if res_eg_alvo["valido"] and np.isfinite(eg_f) and eg_f > 0.0:
+                            l_on_alvo = float(res_eg_alvo.get("lambda_onset", np.nan))
                             st.metric("Bandgap Óptico (Eg)", f"{fmt_num(eg_f, 3, usar_virgula)} eV")
-                            st.metric("Borda de Absorção (λ_onset)", f"{fmt_num(HC_EV_NM / eg_f, 1, usar_virgula)} nm")
+                            st.metric(
+                                "Borda de Absorção (λ_onset)",
+                                f"{fmt_num(l_on_alvo, 1, usar_virgula)} nm" if np.isfinite(l_on_alvo) else "—",
+                            )
                             r2_disp = res_eg_alvo["r2"]
                             st.metric(
                                 "Linearidade da Tangente (R²)",
@@ -2893,13 +2968,16 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                     r2_i = float(r_it["r2"])
                     l_on_i = float(r_it.get("lambda_onset", np.nan))
                     eg_ok = bool(r_it["valido"] and np.isfinite(eg_i) and eg_i > 0.0 and np.isfinite(l_on_i))
+                    ef1_i = float(r_it.get("ef1", np.nan))
+                    ef2_i = float(r_it.get("ef2", np.nan))
+                    jan_txt = f"{ef1_i:.2f} – {ef2_i:.2f}" if (np.isfinite(ef1_i) and np.isfinite(ef2_i)) else "—"
                     linhas_eg_lote.append(
                         {
                             "Amostra": sp_item["label"],
                             "Arquivo": sp_item["origem"],
                             "Bandgap Eg (eV)": round(eg_i, 3) if eg_ok else np.nan,
                             "λ_onset (nm)": round(l_on_i, 1) if eg_ok else np.nan,
-                            "Janela Ajustada (eV)": f"{r_it['ef1']:.2f} – {r_it['ef2']:.2f}",
+                            "Janela Ajustada (eV)": jan_txt,
                             "R² Tangente": round(r2_i, 5) if (eg_ok and np.isfinite(r2_i)) else np.nan,
                         }
                     )
@@ -3078,28 +3156,28 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             if res_bl_aba is not None:
                 figuras_zip["figuras/beer_lambert"] = res_bl_aba["construtor_fig"]()
                 tabelas_zip["tabelas/beer_lambert.csv"] = res_bl_aba["df_curva"]
-        except Exception:
+
+            return exportar_resultados_zip(
+                cfg_efetivo,
+                tabelas=tabelas_zip,
+                figuras=figuras_zip,
+                metadados={
+                    "modulo": TITLE,
+                    "amostras": [sp["label"] for sp in espectros_proc],
+                    "nomes_canonicos": [sp["nome_canonico"] for sp in espectros_proc],
+                    "arquivos": [sp["origem"] for sp in espectros_proc],
+                    "cores_series": {sp["nome_canonico"]: sp["color"] for sp in espectros_proc},
+                    "modo_normalizacao": modo_norm_id,
+                    "janela_nm": [float(wl_min), float(wl_max)],
+                    "derivada_ativa": bool(ativar_derivada),
+                    "beer_lambert_ativo": bool(ativar_beer_lambert),
+                },
+                avisos=avisos_saturacao,
+                fechar_figuras=True,
+            )
+        finally:
             for fg in figuras_zip.values():
                 plt.close(fg)
-            raise
-
-        return exportar_resultados_zip(
-            cfg_efetivo,
-            tabelas=tabelas_zip,
-            figuras=figuras_zip,
-            metadados={
-                "modulo": TITLE,
-                "amostras": [sp["label"] for sp in espectros_proc],
-                "nomes_canonicos": [sp["nome_canonico"] for sp in espectros_proc],
-                "arquivos": [sp["origem"] for sp in espectros_proc],
-                "cores_series": {sp["nome_canonico"]: sp["color"] for sp in espectros_proc},
-                "modo_normalizacao": modo_norm_id,
-                "janela_nm": [float(wl_min), float(wl_max)],
-                "derivada_ativa": bool(ativar_derivada),
-                "beer_lambert_ativo": bool(ativar_beer_lambert),
-            },
-            fechar_figuras=True,
-        )
 
     render_botao_exportacao_zip(
         estado,
