@@ -26,6 +26,7 @@ from matplotlib.figure import Figure
 from core import resultados as registro_central
 from core.addon_utils import (
     executar_com_aviso_ui,
+    extrair_stem_e_extensao,
     namespace_estado,
     render_botao_exportacao_zip,
     seletor_preset_ui,
@@ -692,6 +693,59 @@ def _ao_trocar_modo_iv(
             del st_state[k_zip]
             removidas += 1
     return removidas
+
+
+_TOKENS_REPLICA_SOLTOS = frozenset(
+    {"s", "a", "r", "n", "rep", "replica", "réplica", "amostra", "sample", "run", "med", "medida", "curva", "scan"}
+)
+
+
+def _tokenizar_stem_iv(stem: str) -> List[str]:
+    """Divide o nome base em fronteiras de separadores sem quebrar valores decimais."""
+    limpo = str(stem or "").strip()
+    if not limpo:
+        return []
+    return [tok for tok in re.split(r"[\s_\-]+|(?<!\d)\.(?!\d)", limpo) if tok]
+
+
+def sugerir_nome_grupo_iv(nomes_arquivos: Sequence[str], *, fallback: Optional[str] = None) -> str:
+    """Sugere o nome do grupo preservando fronteira de tokens entre múltiplas réplicas."""
+    nomes = [str(n).strip() for n in nomes_arquivos if str(n or "").strip()]
+    fallback_limpo = str(fallback).strip() if fallback and str(fallback).strip() else ""
+    if not nomes:
+        return fallback_limpo or "Amostra"
+
+    stems = [extrair_stem_e_extensao(n)[0] for n in nomes]
+    listas_toks = [_tokenizar_stem_iv(s) for s in stems]
+    primeiro_norm = "_".join(listas_toks[0]).strip(" _-.") if listas_toks[0] else ""
+
+    if len(nomes) == 1:
+        return primeiro_norm or fallback_limpo or "Amostra"
+
+    if any(not toks for toks in listas_toks):
+        comuns: List[str] = []
+    else:
+        min_len = min(len(t) for t in listas_toks)
+        comuns = []
+        for idx in range(min_len):
+            tok_ref = listas_toks[0][idx]
+            tok_cf = tok_ref.casefold()
+            if all(t[idx].casefold() == tok_cf for t in listas_toks[1:]):
+                comuns.append(tok_ref)
+            else:
+                break
+
+    if comuns and comuns[-1].casefold() in _TOKENS_REPLICA_SOLTOS:
+        n_com = len(comuns)
+        if all(len(t) > n_com and t[n_com][0].isdigit() for t in listas_toks):
+            sem_ultimo = "_".join(comuns[:-1]).strip(" _-.")
+            if sum(ch.isalnum() for ch in sem_ultimo) >= 3:
+                comuns = comuns[:-1]
+
+    candidato = "_".join(comuns).strip(" _-.")
+    if sum(ch.isalnum() for ch in candidato) >= 3:
+        return candidato
+    return fallback_limpo or primeiro_norm or "Amostra"
 
 
 def _resolver_label_auto(estado: Any, chave_val: str, chave_auto: str, novo_padrao: str) -> None:
@@ -2068,7 +2122,10 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             c1, c2, c3, c4 = st.columns(4)
             legenda_grupo_iv = ""
             if len(curvas_lidas) > 1:
-                legenda_padrao = curvas_lidas[0].metadados.amostra or "Amostra"
+                legenda_padrao = sugerir_nome_grupo_iv(
+                    [c.nome_arquivo for c in curvas_lidas],
+                    fallback=curvas_lidas[0].metadados.amostra or "Amostra",
+                )
                 _resolver_label_auto(estado, "leg", "leg_auto", legenda_padrao)
                 legenda_grupo_iv = c1.text_input("Nome do Grupo (Curva Média)", key=estado.key("leg"))
             else:
