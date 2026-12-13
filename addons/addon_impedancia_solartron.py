@@ -562,7 +562,9 @@ def avaliar_qualidade_espectro(df: pd.DataFrame) -> Tuple[pd.DataFrame, Diagnost
             if np.isfinite(logz[idx - 1]) and np.isfinite(logz[idx]) and np.isfinite(logz[idx + 1]):
                 res_logz[idx] = abs(logz[idx] - 0.5 * (logz[idx - 1] + logz[idx + 1]))
             if np.isfinite(phase[idx - 1]) and np.isfinite(phase[idx]) and np.isfinite(phase[idx + 1]):
-                res_ph[idx] = abs(phase[idx] - 0.5 * (phase[idx - 1] + phase[idx + 1]))
+                d02 = ((phase[idx + 1] - phase[idx - 1] + 180.0) % 360.0) - 180.0
+                mid_ph = phase[idx - 1] + 0.5 * d02
+                res_ph[idx] = abs(((phase[idx] - mid_ph + 180.0) % 360.0) - 180.0)
 
         mad_logz = float(np.median(res_logz[1:-1])) * 1.4826
         mad_ph = float(np.median(res_ph[1:-1])) * 1.4826
@@ -726,17 +728,21 @@ def ler_espectro_impedancia(
         ph_raw = df_num[col_ph].to_numpy(dtype=float)
         eh_rad = bool(re.search(r"\brad(?:ianos?|ians?)?\b", col_ph, re.IGNORECASE))
         rad_vals = ph_raw if eh_rad else np.deg2rad(ph_raw)
-        if col_ph.strip().startswith("-"):
+        hdr_neg = col_ph.strip().startswith("-")
+        if hdr_neg:
             rad_vals = -rad_vals
+            sinal_invertido = True
         zr_vals = mod_vals * np.cos(rad_vals)
         zi_vals = mod_vals * np.sin(rad_vals)
         val_zi = zi_vals[np.isfinite(zi_vals)]
         maioria_pos = bool(len(val_zi) > 0 and float(np.median(val_zi)) > 0.0)
-        if inverter_sinal_zim is True or (inverter_sinal_zim is None and maioria_pos):
+        if inverter_sinal_zim is True:
             zi_vals = -zi_vals
             sinal_invertido = True
-            if inverter_sinal_zim is None and maioria_pos:
-                avisos.append(f"Sinal da componente imaginária polar ('{col_ph}') ajustado automaticamente para manter -Z'' > 0.")
+        elif inverter_sinal_zim is None and maioria_pos and not hdr_neg:
+            zi_vals = -zi_vals
+            sinal_invertido = True
+            avisos.append(f"Sinal da componente imaginária polar ('{col_ph}') ajustado automaticamente para manter -Z'' > 0.")
     else:
         raise ValueError(
             f"Colunas de impedância (Z' e Z'', ou |Z| e Fase) não identificadas em '{nome_arquivo}'."

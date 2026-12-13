@@ -330,6 +330,34 @@ def _token_eh_compativel(tok: str, dec: str) -> Tuple[bool, bool]:
         return False, False
 
 
+def _eh_linha_dado_parcial_vazia(linha: str, sep: str, dec: str) -> bool:
+    """Identifica linha com número na 1ª coluna e campos vazios/nulos (ex.: `1000,,`), evitando elegê-la como cabeçalho."""
+    stripped = linha.strip()
+    if not stripped or stripped.startswith(("#", "!", "//")):
+        return False
+    tokens = _split_linha_candidato(stripped, sep)
+    tokens_uteis = tokens[:-1] if (len(tokens) > 3 and tokens[-1] == "") else tokens
+    if len(tokens_uteis) < 2:
+        return False
+
+    t0 = tokens_uteis[0].strip().strip('"').strip("'").replace("−", "-")
+    if _eh_token_neutro(t0):
+        return False
+
+    n_num = 0
+    n_vazios = 0
+    for tok in tokens_uteis:
+        ok, _ = _token_eh_compativel(tok, dec)
+        if not ok:
+            return False
+        t_clean = tok.strip().strip('"').strip("'").replace("−", "-")
+        if _eh_token_neutro(t_clean):
+            n_vazios += 1
+        else:
+            n_num += 1
+    return n_num >= 1 and n_vazios >= 1
+
+
 def _avaliar_linha_numerica(linha: str, sep: str, dec: str) -> Tuple[bool, int, int, int]:
     stripped = linha.strip()
     if not stripped or stripped.startswith(("#", "!", "//")):
@@ -468,16 +496,19 @@ def detectar_bloco_e_dialeto(
         for h in range(first_num_idx - 1, max(-1, inicio_busca - 1), -1):
             if linhas[h].strip():
                 ok_h, _, _, _ = _avaliar_linha_numerica(linhas[h], sep_c, dec_c)
-                if not ok_h:
-                    for sep_h in (sep_c, ",", ";", "\t", r"\s+"):
-                        toks_h = _split_linha_candidato(linhas[h], sep_h)
-                        if toks_h and toks_h[-1] == "":
-                            toks_h = toks_h[:-1]
-                        toks_h_adj = _fundir_unidades_cabecalho(toks_h, col_modal) or toks_h
-                        if len(toks_h_adj) >= 2 and (sep_h == sep_c or abs(len(toks_h_adj) - col_modal) <= 2):
-                            tem_header = True
-                            header_idx = h
-                            break
+                if ok_h:
+                    break
+                if _eh_linha_dado_parcial_vazia(linhas[h], sep_c, dec_c):
+                    continue
+                for sep_h in (sep_c, ",", ";", "\t", r"\s+"):
+                    toks_h = _split_linha_candidato(linhas[h], sep_h)
+                    if toks_h and toks_h[-1] == "":
+                        toks_h = toks_h[:-1]
+                    toks_h_adj = _fundir_unidades_cabecalho(toks_h, col_modal) or toks_h
+                    if len(toks_h_adj) >= 2 and (sep_h == sep_c or abs(len(toks_h_adj) - col_modal) <= 2):
+                        tem_header = True
+                        header_idx = h
+                        break
                 break
 
         if score > melhor_score:
@@ -821,6 +852,34 @@ def extrair_keithley_it(
     return out, res, info_escala
 
 
+def _escala_freq_solartron(nome_col: str) -> float:
+    s = str(nome_col or "")
+    if re.search(r"(?<![A-Za-z])ghz(?![A-Za-z])", s, re.IGNORECASE):
+        return 1e9
+    if re.search(r"(?<![A-Za-z])MHz(?![A-Za-z])", s):
+        return 1e6
+    if re.search(r"(?<![A-Za-z])khz(?![A-Za-z])", s, re.IGNORECASE):
+        return 1e3
+    if re.search(r"(?<![A-Za-z])mHz(?![A-Za-z])", s):
+        return 1e-3
+    return 1.0
+
+
+def _escala_z_solartron(nome_col: str) -> float:
+    s = str(nome_col or "")
+    if re.search(r"(?<![A-Za-z])[tT](?:[Oo][Hh][Mm]s?|[ΩΩω\u2126])(?![A-Za-z])", s, re.IGNORECASE):
+        return 1e12
+    if re.search(r"(?<![A-Za-z])[gG](?:[Oo][Hh][Mm]s?|[ΩΩω\u2126])(?![A-Za-z])", s, re.IGNORECASE):
+        return 1e9
+    if re.search(r"(?<![A-Za-z])M(?:[Oo][Hh][Mm]s?|[ΩΩω\u2126])(?![A-Za-z])", s):
+        return 1e6
+    if re.search(r"(?<![A-Za-z])m(?:[Oo][Hh][Mm]s?|[ΩΩω\u2126])(?![A-Za-z])", s):
+        return 1e-3
+    if re.search(r"(?<![A-Za-z])[kK](?:[Oo][Hh][Mm]s?|[ΩΩω\u2126])(?![A-Za-z])", s):
+        return 1e3
+    return 1.0
+
+
 def extrair_solartron_eis(
     conteudo_bytes: bytes,
     inverter_sinal_zim: Optional[bool] = None,
@@ -892,13 +951,17 @@ def extrair_solartron_eis(
         raise ValueError("Coluna de Frequência (Hz) não encontrada no arquivo EIS.")
 
     out = pd.DataFrame()
-    out["Freq"] = df_num[col_f]
+    out["Freq"] = df_num[col_f] * _escala_freq_solartron(col_f)
 
     if col_zr is not None and col_zi is not None:
-        zr = df_num[col_zr].values
-        zi = df_num[col_zi].values
+        escala_zr = _escala_z_solartron(col_zr)
+        tem_unid_zi = bool(re.search(r"(?:[Oo][Hh][Mm]s?|[ΩΩω\u2126])", str(col_zi)))
+        escala_zi = _escala_z_solartron(col_zi) if tem_unid_zi else escala_zr
+        zr = df_num[col_zr].values * escala_zr
+        zi = df_num[col_zi].values * escala_zi
         header_negativo = col_zi.strip().startswith("-")
-        maioria_positiva = np.nanmedian(zi) > 0
+        validos_zi = zi[np.isfinite(zi)]
+        maioria_positiva = bool(len(validos_zi) > 0 and float(np.median(validos_zi)) > 0.0)
         if inverter_sinal_zim is True:
             zi = -zi
         elif inverter_sinal_zim is None and (header_negativo or maioria_positiva):
@@ -906,27 +969,29 @@ def extrair_solartron_eis(
         out["Z_real"] = zr
         out["Z_imag"] = zi
     elif col_mod is not None and col_phase is not None:
-        mod = df_num[col_mod].values
-        rad = np.deg2rad(df_num[col_phase].values)
+        escala_mod = _escala_z_solartron(col_mod)
+        mod = df_num[col_mod].values * escala_mod
+        phase_raw = df_num[col_phase].values
+        if re.search(r"(?<![a-zA-Z])rad(?:ianos?|ians?)?(?![a-zA-Z])", str(col_phase), re.IGNORECASE):
+            rad = phase_raw
+        else:
+            rad = np.deg2rad(phase_raw)
+        header_negativo = str(col_phase).strip().startswith("-")
+        if header_negativo:
+            rad = -rad
+
         out["Z_real"] = mod * np.cos(rad)
         zi = mod * np.sin(rad)
-        if np.nanmedian(zi) > 0 and inverter_sinal_zim is not False:
+        validos_zi = zi[np.isfinite(zi)]
+        maioria_positiva = bool(len(validos_zi) > 0 and float(np.median(validos_zi)) > 0.0)
+        if inverter_sinal_zim is True:
+            zi = -zi
+        elif inverter_sinal_zim is None and maioria_positiva and not header_negativo:
             zi = -zi
         out["Z_imag"] = zi
     else:
         raise ValueError("Colunas de impedância (Z', Z'' ou |Z|, Fase) não identificadas.")
 
-    fator_escala = 1.0
-    ref_h = str(col_zr or col_mod or "")
-    if re.search(r"(?<![A-Za-z])M(?:[Oo][Hh][Mm]s?|[ΩΩω])(?![A-Za-z])", ref_h):
-        fator_escala = 1e6
-    elif re.search(r"(?<![A-Za-z])m(?:[Oo][Hh][Mm]s?|[ΩΩω])(?![A-Za-z])", ref_h):
-        fator_escala = 1e-3
-    elif re.search(r"(?<![A-Za-z])[kK](?:[Oo][Hh][Mm]s?|[ΩΩω])(?![A-Za-z])", ref_h):
-        fator_escala = 1e3
-
-    out["Z_real"] = out["Z_real"] * fator_escala
-    out["Z_imag"] = out["Z_imag"] * fator_escala
     out = out.dropna(subset=["Freq", "Z_real", "Z_imag"])
     out = out[out["Freq"] > 0].sort_values("Freq", ascending=False).reset_index(drop=True)
 

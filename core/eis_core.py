@@ -469,6 +469,8 @@ def escala_frequencia_header(nome_col: str) -> float:
 
 
 def escala_impedancia_header(nome_col: str) -> float:
+    if re.search(r"(?<![a-zA-Z])[tT](?:ohm|[ωΩ\u2126])(?![a-zA-Z])", nome_col, re.IGNORECASE):
+        return 1e12
     if re.search(r"(?<![a-zA-Z])[gG](?:ohm|[ωΩ\u2126])(?![a-zA-Z])", nome_col, re.IGNORECASE):
         return 1e9
     if re.search(r"(?<![a-zA-Z])M(?:ohm|Ohm|OHM|[Ω\u2126])(?![a-zA-Z])", nome_col):
@@ -689,14 +691,19 @@ def ler_csv_eis(
             rad_vals = phase_raw
         else:
             rad_vals = np.deg2rad(phase_raw)
-        if col_phase.strip().startswith("-"):
+        header_negativo = col_phase.strip().startswith("-")
+        if header_negativo:
             rad_vals = -rad_vals
+            sinal_invertido = True
 
         zr_vals = mod_vals * np.cos(rad_vals)
         zi_vals = mod_vals * np.sin(rad_vals)
         validos_zi = zi_vals[np.isfinite(zi_vals)]
         maioria_positiva = bool(len(validos_zi) > 0 and float(np.median(validos_zi)) > 0.0)
-        if inverter_sinal_zim is True or (inverter_sinal_zim is None and maioria_positiva):
+        if inverter_sinal_zim is True:
+            zi_vals = -zi_vals
+            sinal_invertido = True
+        elif inverter_sinal_zim is None and maioria_positiva and not header_negativo:
             zi_vals = -zi_vals
             sinal_invertido = True
     else:
@@ -1145,6 +1152,8 @@ def estimar_chutes_iniciais(
 def _empacotar_vetor_otimizacao(
     modelo: str,
     chutes: Mapping[str, float],
+    *,
+    z_max: Optional[float] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, List[str], List[bool]]:
     """Converte parâmetros físicos para espaço de otimização (ln para positivos, linear para n)."""
     nomes = list(MODELOS_EEC[modelo]["parametros"])
@@ -1152,6 +1161,19 @@ def _empacotar_vetor_otimizacao(
     lb: List[float] = []
     ub: List[float] = []
     eh_log: List[bool] = []
+
+    r_seeds = [
+        float(chutes[nm])
+        for nm in nomes
+        if not (nm.startswith("n_") or nm.startswith("C_") or nm.startswith("Q_"))
+        and np.isfinite(float(chutes[nm]))
+        and float(chutes[nm]) > 0.0
+    ]
+    r_ref = max(r_seeds, default=0.0)
+    if z_max is not None and np.isfinite(float(z_max)) and float(z_max) > 0.0:
+        r_ref = max(r_ref, float(z_max))
+    r_ub = max(1e11, 1e4 * r_ref)
+    r_clip_hi = max(1e10, 0.5 * r_ub)
 
     for nome in nomes:
         val = float(chutes[nome])
@@ -1167,10 +1189,10 @@ def _empacotar_vetor_otimizacao(
             ub.append(float(np.log(10.0)))
             eh_log.append(True)
         else:  # R_s, R_1, R_2
-            v_clip = float(np.clip(val, 1e-4, 1e10))
+            v_clip = float(np.clip(val, 1e-4, r_clip_hi))
             u0.append(float(np.log(v_clip)))
             lb.append(float(np.log(1e-6)))
-            ub.append(float(np.log(1e11)))
+            ub.append(float(np.log(r_ub)))
             eh_log.append(True)
 
     return np.asarray(u0, dtype=float), np.asarray(lb, dtype=float), np.asarray(ub, dtype=float), nomes, eh_log
@@ -1372,6 +1394,12 @@ def ajustar_circuito_equivalente(
                 }
             )
 
+    def _empacotar_com_escala(mod_nome: str, ch: Mapping[str, float]):
+        try:
+            return _empacotar_vetor_otimizacao(mod_nome, ch, z_max=z_max)
+        except TypeError:
+            return _empacotar_vetor_otimizacao(mod_nome, ch)
+
     melhor_res = None
     melhor_chute = chute_base
     melhor_nomes: List[str] = nomes
@@ -1379,7 +1407,7 @@ def ajustar_circuito_equivalente(
     ultimo_erro: Optional[BaseException] = None
 
     for idx_seed, chute in enumerate(candidatos_chutes):
-        u0, lb, ub, nomes_u, eh_log = _empacotar_vetor_otimizacao(modelo, chute)
+        u0, lb, ub, nomes_u, eh_log = _empacotar_com_escala(modelo, chute)
 
         def _residuo(u: np.ndarray, _nomes=nomes_u, _log=eh_log) -> np.ndarray:
             p = _desempacotar_vetor_otimizacao(u, _nomes, _log)
@@ -1435,7 +1463,7 @@ def ajustar_circuito_equivalente(
         avisos.append(f"Otimizador não atingiu critério completo de convergência: {melhor_res.message}")
 
     # Checa parâmetros encostados nos limites
-    _, lb_chk, ub_chk, _, _ = _empacotar_vetor_otimizacao(modelo, melhor_chute)
+    _, lb_chk, ub_chk, _, _ = _empacotar_com_escala(modelo, melhor_chute)
     no_limite = [
         nm
         for nm, val_u, lo, hi in zip(melhor_nomes, u_opt, lb_chk, ub_chk)
@@ -1523,10 +1551,15 @@ def analisar_espectro_eis(
     métricas espectrais diretas, validação Kramers-Kronig e ajuste EEC com isolamento de erro.
     """
     df = espectro.df
+    if not df["Freq"].is_monotonic_decreasing:
+        df_ord = df.sort_values("Freq", ascending=False, kind="mergesort").reset_index(drop=True)
+    else:
+        df_ord = df
+
     if faixa_log_f is not None:
-        lf = np.log10(df["Freq"].to_numpy(dtype=float))
+        lf = np.log10(df_ord["Freq"].to_numpy(dtype=float))
         lo, hi = float(min(faixa_log_f)), float(max(faixa_log_f))
-        df_uso = df[(lf >= lo - 1e-6) & (lf <= hi + 1e-6)].reset_index(drop=True)
+        df_uso = df_ord[(lf >= lo - 1e-6) & (lf <= hi + 1e-6)].reset_index(drop=True)
         if len(df_uso) < 4:
             raise ValueError(
                 f"Faixa log10(f) [{lo:.2f}, {hi:.2f}] deixou apenas {len(df_uso)} ponto(s) (mínimo: 4)."
@@ -1540,12 +1573,24 @@ def analisar_espectro_eis(
             avisos=list(espectro.avisos),
         )
     else:
-        df_uso = df
-        espectro_uso = espectro
+        df_uso = df_ord
+        espectro_uso = (
+            espectro
+            if df_ord is df
+            else EspectroEIS(
+                df=df_uso,
+                metadados=espectro.metadados,
+                leitura_meta=espectro.leitura_meta,
+                colunas_mapeadas=dict(espectro.colunas_mapeadas),
+                sinal_zim_invertido=espectro.sinal_zim_invertido,
+                avisos=list(espectro.avisos),
+            )
+        )
 
+    idx_hf = int(df_uso["Freq"].idxmax())
     idx_pk = int(df_uso["minus_Z_imag"].idxmax())
     metricas_espectrais = {
-        "Z_real_alta_freq": float(df_uso["Z_real"].iloc[0]),
+        "Z_real_alta_freq": float(df_uso.loc[idx_hf, "Z_real"]),
         "Z_real_max": float(df_uso["Z_real"].max()),
         "minus_Z_imag_pico": float(df_uso.loc[idx_pk, "minus_Z_imag"]),
         "f_pico": float(df_uso.loc[idx_pk, "Freq"]),
@@ -2297,21 +2342,26 @@ def tabela_curvas_experimentais_e_ajustes(analises: Sequence[AnaliseEspectroEIS]
     for a in analises:
         meta = a.espectro.metadados
         df = a.espectro.df
+        df_exp = (
+            df
+            if df["Freq"].is_monotonic_decreasing
+            else df.sort_values("Freq", ascending=False, kind="mergesort").reset_index(drop=True)
+        )
         kk = a.kk
         aj = a.ajuste
-        n_pts = len(df)
+        n_pts = len(df_exp)
         bloco = pd.DataFrame(
             {
                 "Amostra": meta.amostra,
                 "Condicao": meta.condicao,
                 "Tensao_Amplitude": meta.tensao_amplitude,
                 "Arquivo": meta.arquivo,
-                "Freq_Hz": df["Freq"].to_numpy(dtype=float),
-                "Z_real_exp_Ohm": df["Z_real"].to_numpy(dtype=float),
-                "Z_imag_exp_Ohm": df["Z_imag"].to_numpy(dtype=float),
-                "minus_Z_imag_exp_Ohm": df["minus_Z_imag"].to_numpy(dtype=float),
-                "Z_mod_exp_Ohm": df["Z_mod"].to_numpy(dtype=float),
-                "Phase_exp_deg": df["Phase_deg"].to_numpy(dtype=float),
+                "Freq_Hz": df_exp["Freq"].to_numpy(dtype=float),
+                "Z_real_exp_Ohm": df_exp["Z_real"].to_numpy(dtype=float),
+                "Z_imag_exp_Ohm": df_exp["Z_imag"].to_numpy(dtype=float),
+                "minus_Z_imag_exp_Ohm": df_exp["minus_Z_imag"].to_numpy(dtype=float),
+                "Z_mod_exp_Ohm": df_exp["Z_mod"].to_numpy(dtype=float),
+                "Phase_exp_deg": df_exp["Phase_deg"].to_numpy(dtype=float),
                 "Z_real_KK_Ohm": kk.z_kk.real,
                 "minus_Z_imag_KK_Ohm": -kk.z_kk.imag,
                 "KK_residuo_Re_pct": kk.residuo_re_pct,

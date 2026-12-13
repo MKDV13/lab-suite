@@ -153,15 +153,42 @@ def _eis_lote_janela(df: pd.DataFrame, faixa_log: Optional[Any]) -> pd.DataFrame
     return df[(lf >= float(faixa_log[0]) - 1e-6) & (lf <= float(faixa_log[1]) + 1e-6)].reset_index(drop=True)
 
 
+def _formatar_freq_pico_eis(f_pk: float) -> str:
+    """Formata a frequência de pico protegendo não-finitos e sub-mHz."""
+    try:
+        fv = float(f_pk)
+    except (TypeError, ValueError):
+        return "—"
+    if not np.isfinite(fv):
+        return "—"
+    if abs(fv) < 0.01 or abs(fv) >= 1000.0:
+        return f"{fv:.3e}"
+    return f"{fv:.2f}"
+
+
+def _ajustar_origem_eixo_positivo(
+    ax: plt.Axes,
+    *,
+    aplicar_x: bool = False,
+    aplicar_y: bool = False,
+) -> None:
+    """Ajusta o início do eixo para 0 apenas quando o limite superior é > 0 (evita inversão com dados negativos)."""
+    if aplicar_x and float(ax.get_xlim()[1]) > 0.0:
+        ax.set_xlim(left=0.0)
+    if aplicar_y and float(ax.get_ylim()[1]) > 0.0:
+        ax.set_ylim(bottom=0.0)
+
+
 def _eis_lote_calcular_arquivo(arq: Any, params: Dict[str, Any]) -> List[Any]:
     from core.lote import SubResultado  # noqa: PLC0415
 
     df_c = _eis_lote_janela(arq.dados[0], params.get("faixa_log_f"))
     if df_c.empty:
         raise ValueError("Nenhum ponto de impedância dentro da janela de frequência escolhida.")
+    idx_hf = int(df_c["Freq"].idxmax())
     idx_pk = int(df_c["minus_Z_imag"].idxmax())
     metricas = {
-        "Z_real_alta_freq": float(df_c["Z_real"].iloc[0]),
+        "Z_real_alta_freq": float(df_c.loc[idx_hf, "Z_real"]),
         "Z_real_max": float(df_c["Z_real"].max()),
         "minus_Z_imag_pico": float(df_c.loc[idx_pk, "minus_Z_imag"]),
         "f_pico": float(df_c.loc[idx_pk, "Freq"]),
@@ -817,9 +844,9 @@ def render(cfg_plot: dict) -> None:
                 ax_b1.set_ylim(lim_bode_z)
                 ax_b2.set_ylim(lim_bode_z)
             else:
-                ax_b1.set_ylim(bottom=0)
+                _ajustar_origem_eixo_positivo(ax_b1, aplicar_y=True)
                 if not permitir_neg_zim:
-                    ax_b2.set_ylim(bottom=0)
+                    _ajustar_origem_eixo_positivo(ax_b2, aplicar_y=True)
             titulo_grupo_1, titulo_grupo_2 = "Z'", "-Z''"
         else:
             ax_b1.set_ylabel(f"|Z| ({unid_z_eis})", fontsize=cfg_plot["font_labels"], labelpad=6)
@@ -828,7 +855,7 @@ def render(cfg_plot: dict) -> None:
                 if lim_bode_z is not None and not modo_escala_z.startswith("Igualada"):
                     ax_b1.set_ylim(lim_bode_z)
                 else:
-                    ax_b1.set_ylim(bottom=0)
+                    _ajustar_origem_eixo_positivo(ax_b1, aplicar_y=True)
             titulo_grupo_1, titulo_grupo_2 = "|Z|", "-Fase (°)"
 
         if titulo_bode.strip():
@@ -906,10 +933,8 @@ def render(cfg_plot: dict) -> None:
             if lim_nyq_z[0] < 0:
                 ax_nyq.axhline(0, color="black", lw=0.75, ls="--", zorder=1)
         else:
-            ax_nyq.set_xlim(left=0)
-            if not permitir_neg_zim:
-                ax_nyq.set_ylim(bottom=0)
-            else:
+            _ajustar_origem_eixo_positivo(ax_nyq, aplicar_x=True, aplicar_y=not permitir_neg_zim)
+            if permitir_neg_zim:
                 ax_nyq.axhline(0, color="black", lw=0.75, ls="--", zorder=1)
 
         if aspecto_nyq.startswith("Isométrica"):
@@ -954,15 +979,17 @@ def render(cfg_plot: dict) -> None:
 
     for c in curvas_ativas:
         df_c = c["df"]
+        idx_hf = int(df_c["Freq"].idxmax())
         idx_pk = int(df_c["minus_Z_imag"].idxmax())
-        zre_hf = float(df_c["Z_real"].iloc[0]) / div_z
+        zre_hf_ohm = float(df_c.loc[idx_hf, "Z_real"])
+        zre_hf = zre_hf_ohm / div_z
         zre_lf = float(df_c["Z_real"].max()) / div_z
         mzi_max = float(df_c.loc[idx_pk, "minus_Z_imag"]) / div_z
         f_pk = float(df_c.loc[idx_pk, "Freq"])
 
         lote_resultados[_nome_amostra_registro(c, contagem_legendas)] = (
             {
-                "Z_real_alta_freq": float(df_c["Z_real"].iloc[0]),
+                "Z_real_alta_freq": zre_hf_ohm,
                 "Z_real_max": float(df_c["Z_real"].max()),
                 "minus_Z_imag_pico": float(df_c.loc[idx_pk, "minus_Z_imag"]),
                 "f_pico": f_pk,
@@ -983,7 +1010,7 @@ def render(cfg_plot: dict) -> None:
                 f"Z' Alta Freq ({unid_z_eis})": fmt_num(zre_hf, 2, usar_virgula),
                 f"Z' Máx Baixa Freq ({unid_z_eis})": fmt_num(zre_lf, 2, usar_virgula),
                 f"-Z'' Pico ({unid_z_eis})": fmt_num(mzi_max, 2, usar_virgula),
-                "f_pico Principal (Hz)": f"{f_pk:.2f}" if f_pk < 1000 else f"{f_pk:.3e}",
+                "f_pico Principal (Hz)": _formatar_freq_pico_eis(f_pk),
             }
         )
 

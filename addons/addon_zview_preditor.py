@@ -1159,6 +1159,52 @@ def _float_finito_ou_none(val: Any) -> Optional[float]:
     return fval if np.isfinite(fval) else None
 
 
+def _formatar_derivados_zview_markdown(derivados: Mapping[str, Any]) -> List[str]:
+    """Formata capacitâncias efetivas, τ e f_pico em LaTeX omitindo valores não finitos."""
+    def _fmt_sci_tex(chave: str, unid: str, texto_fallback: str = r"\text{—}") -> str:
+        val = derivados.get(chave, float("nan"))
+        try:
+            fv = float(val)
+        except (TypeError, ValueError):
+            return texto_fallback
+        return f"{fv:.3e}\\text{{ {unid}}}" if np.isfinite(fv) else texto_fallback
+
+    def _fmt_freq_tex(chave: str, casas: int) -> str:
+        val = derivados.get(chave, float("nan"))
+        try:
+            fv = float(val)
+        except (TypeError, ValueError):
+            return r"\text{—}"
+        if not np.isfinite(fv):
+            return r"\text{—}"
+        if abs(fv) < 0.01 or abs(fv) >= 1e5:
+            return f"{fv:.3e}\\text{{ Hz}}"
+        return f"{fv:.{casas}f}\\text{{ Hz}}"
+
+    partes: List[str] = []
+    if "C1_eff (F)" in derivados:
+        c1_hm_txt = _fmt_sci_tex("C1_eff (F)", "F")
+        c1_br_txt = _fmt_sci_tex("C1_brug (F)", "F", texto_fallback=r"\text{— (sem Rs)}")
+        tau1_txt = _fmt_sci_tex("tau1 (s)", "s")
+        fp1_txt = _fmt_freq_tex("f_pico1 (Hz)", 1)
+        partes.append(
+            f"- **Arco 1 (Alta f):** $C_{{1,\\text{{HM}}}} = {c1_hm_txt}$ "
+            f"| $C_{{1,\\text{{Brug}}}} = {c1_br_txt}$ "
+            f"| $\\tau_1 = {tau1_txt}$ "
+            f"($f_{{pico,1}} \\approx {fp1_txt}$)"
+        )
+    if "C2_eff (F)" in derivados:
+        c2_hm_txt = _fmt_sci_tex("C2_eff (F)", "F")
+        tau2_txt = _fmt_sci_tex("tau2 (s)", "s")
+        fp2_txt = _fmt_freq_tex("f_pico2 (Hz)", 2)
+        partes.append(
+            f"- **Arco 2 (Baixa f):** $C_{{2,\\text{{HM}}}} = {c2_hm_txt}$ "
+            f"| $\\tau_2 = {tau2_txt}$ "
+            f"($f_{{pico,2}} \\approx {fp2_txt}$)"
+        )
+    return partes
+
+
 def _montar_payload_registro_zview(
     ranking: List[ResultadoCircuito],
     diag_info: Dict[str, Any],
@@ -1924,23 +1970,9 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
         if modelo_ativo.derivados:
             st.markdown("**Capacitâncias Efetivas Reais Extraídas (Hsu-Mansfeld & Brug):**")
-            partes_deriv = []
-            if "C1_eff (F)" in modelo_ativo.derivados:
-                c1_br = modelo_ativo.derivados["C1_brug (F)"]
-                c1_br_txt = f"{c1_br:.3e}\\text{{ F}}" if np.isfinite(c1_br) else "\\text{— (sem Rs)}"
-                partes_deriv.append(
-                    f"- **Arco 1 (Alta f):** $C_{{1,\\text{{HM}}}} = {modelo_ativo.derivados['C1_eff (F)']:.3e}\\text{{ F}}$ "
-                    f"| $C_{{1,\\text{{Brug}}}} = {c1_br_txt}$ "
-                    f"| $\\tau_1 = {modelo_ativo.derivados['tau1 (s)']:.3e}\\text{{ s}}$ "
-                    f"($f_{{pico,1}} \\approx {modelo_ativo.derivados['f_pico1 (Hz)']:.1f}\\text{{ Hz}}$)"
-                )
-            if "C2_eff (F)" in modelo_ativo.derivados:
-                partes_deriv.append(
-                    f"- **Arco 2 (Baixa f):** $C_{{2,\\text{{HM}}}} = {modelo_ativo.derivados['C2_eff (F)']:.3e}\\text{{ F}}$ "
-                    f"| $\\tau_2 = {modelo_ativo.derivados['tau2 (s)']:.3e}\\text{{ s}}$ "
-                    f"($f_{{pico,2}} \\approx {modelo_ativo.derivados['f_pico2 (Hz)']:.2f}\\text{{ Hz}}$)"
-                )
-            st.markdown("\n".join(partes_deriv))
+            partes_deriv = _formatar_derivados_zview_markdown(modelo_ativo.derivados)
+            if partes_deriv:
+                st.markdown("\n".join(partes_deriv))
 
         # Adicionar grandezas derivadas como linhas informativas extras na exportação CSV de parâmetros
         df_params_export = df_chutes.copy()
