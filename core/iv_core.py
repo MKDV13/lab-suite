@@ -38,6 +38,8 @@ from core.addon_utils import (
 from core.parsers import (
     OpcoesParser,
     ResultadoLeituraTabela,
+    _eh_token_overflow,
+    _normalizar_zeros_assinados,
     _split_linha_candidato,
     converter_token_float,
     decodificar_bytes_seguro,
@@ -383,7 +385,8 @@ def classificar_varredura_iv(v: np.ndarray, *, tol_dv: float = 1e-12) -> Dict[st
         dv[0] = dv[1]
 
     dirs = np.where(dv > tol_dv, 1, np.where(dv < -tol_dv, -1, 0))
-    ultimo_sinal = 1
+    primeiro_nao_nulo = next((int(d) for d in dirs if d != 0), 1)
+    ultimo_sinal = primeiro_nao_nulo
     for idx in range(len(dirs)):
         if dirs[idx] == 0:
             dirs[idx] = ultimo_sinal
@@ -404,6 +407,70 @@ def classificar_varredura_iv(v: np.ndarray, *, tol_dv: float = 1e-12) -> Dict[st
     }
 
 
+def detectar_saturacao_iv(
+    v: np.ndarray,
+    i: np.ndarray,
+    *,
+    min_pontos_plato: int = 3,
+    tol_rel_corrente: float = 1e-4,
+    tol_dv: float = 1e-9,
+) -> Dict[str, Any]:
+    """
+    Detecta platôs de saturação/compliance de corrente (agnóstico a modelo de SMU)
+    onde a tensão varia (`|ΔV| > tol_dv`) mas `|I|` permanece travado próximo ao máximo.
+    """
+    v_arr = np.asarray(v, dtype=float)
+    i_arr = np.asarray(i, dtype=float)
+    mask_fin = np.isfinite(v_arr) & np.isfinite(i_arr)
+    mask_sat = np.zeros(len(i_arr), dtype=bool)
+    if int(np.sum(mask_fin)) < int(min_pontos_plato):
+        return {
+            "saturacao_detectada": False,
+            "n_pontos_saturados": 0,
+            "corrente_saturacao_a": float("nan"),
+            "mask_saturado": mask_sat,
+        }
+
+    abs_i = np.abs(i_arr)
+    i_max_abs = float(np.nanmax(abs_i[mask_fin]))
+    if not np.isfinite(i_max_abs) or i_max_abs <= 1e-12:
+        return {
+            "saturacao_detectada": False,
+            "n_pontos_saturados": 0,
+            "corrente_saturacao_a": float("nan"),
+            "mask_saturado": mask_sat,
+        }
+
+    piso_topo = 0.999 * i_max_abs
+    tol_abs = max(1e-15, float(tol_rel_corrente) * i_max_abs)
+    n = len(i_arr)
+    idx = 0
+    while idx < n:
+        if not (mask_fin[idx] and abs_i[idx] >= piso_topo):
+            idx += 1
+            continue
+        fim = idx
+        dv_acum = 0.0
+        while fim + 1 < n and mask_fin[fim + 1] and abs_i[fim + 1] >= piso_topo:
+            if abs(i_arr[fim + 1] - i_arr[idx]) <= tol_abs:
+                dv_acum = max(dv_acum, abs(float(v_arr[fim + 1] - v_arr[idx])))
+                fim += 1
+            else:
+                break
+        comp = fim - idx + 1
+        if comp >= int(min_pontos_plato) and dv_acum > float(tol_dv):
+            mask_sat[idx : fim + 1] = True
+        idx = fim + 1
+
+    n_sat = int(np.sum(mask_sat))
+    return {
+        "saturacao_detectada": bool(n_sat > 0),
+        "n_pontos_saturados": n_sat,
+        "corrente_saturacao_a": i_max_abs if n_sat > 0 else float("nan"),
+        "mask_saturado": mask_sat,
+    }
+
+
 def construir_dataframe_iv(
     df_bruto: pd.DataFrame,
     col_v: str,
@@ -412,6 +479,7 @@ def construir_dataframe_iv(
     col_t: Optional[str] = None,
     fator_v: float = 1.0,
     fator_i: float = 1.0,
+    df_bruto_raw: Optional[pd.DataFrame] = None,
 ) -> pd.DataFrame:
     """Normaliza um DataFrame tabular para o esquema canônico I×V em unidades SI (V, A)."""
     if col_v not in df_bruto.columns or col_i not in df_bruto.columns:
@@ -429,16 +497,28 @@ def construir_dataframe_iv(
     else:
         t_limpo = np.arange(len(df_bruto), dtype=float)
 
-    mask_valido = np.isfinite(v_num) & np.isfinite(i_num)
+    v_fin = np.isfinite(v_num)
+    i_fin = np.isfinite(i_num)
+    mask_valido = v_fin & i_fin
+    n_nao_finitos_descartados = int(len(df_bruto) - int(mask_valido.sum()))
     if int(mask_valido.sum()) < 2:
         raise ValueError("Menos de 2 pares válidos (Tensão, Corrente) encontrados após limpeza.")
 
+    n_oflo_corrente = 0
+    if df_bruto_raw is not None and col_i in df_bruto_raw.columns:
+        n_oflo_corrente = int(sum(1 for val in df_bruto_raw[col_i] if _eh_token_overflow(val)))
+    elif col_i in df_bruto.columns:
+        n_oflo_corrente = int(sum(1 for val in df_bruto[col_i] if _eh_token_overflow(val)))
+
+    tensoes_oflo = [float(val) for val in _normalizar_zeros_assinados(v_num[v_fin & (~i_fin)][:20])]
+
     ordem = np.arange(len(df_bruto), dtype=int)[mask_valido]
-    v_ok = v_num[mask_valido]
-    i_ok = i_num[mask_valido]
-    t_ok = t_limpo[mask_valido]
+    v_ok = _normalizar_zeros_assinados(v_num[mask_valido])
+    i_ok = _normalizar_zeros_assinados(i_num[mask_valido])
+    t_ok = _normalizar_zeros_assinados(t_limpo[mask_valido])
 
     varredura = classificar_varredura_iv(v_ok)
+    sat = detectar_saturacao_iv(v_ok, i_ok)
     out = pd.DataFrame(
         {
             "Order": ordem,
@@ -451,6 +531,12 @@ def construir_dataframe_iv(
     )
     out.attrs["tem_histerese"] = varredura["tem_histerese"]
     out.attrs["n_inversoes"] = varredura["n_inversoes"]
+    out.attrs["n_nao_finitos_descartados"] = n_nao_finitos_descartados
+    out.attrs["n_oflo_corrente"] = n_oflo_corrente
+    out.attrs["tensoes_oflo"] = tensoes_oflo
+    out.attrs["saturacao_detectada"] = sat["saturacao_detectada"]
+    out.attrs["n_pontos_saturados"] = sat["n_pontos_saturados"]
+    out.attrs["corrente_saturacao_a"] = sat["corrente_saturacao_a"]
     return out
 
 
@@ -715,7 +801,27 @@ def ler_arquivo_iv_universal(
                     col_t=col_t_esc,
                     fator_v=fv,
                     fator_i=fi,
+                    df_bruto_raw=tab.df_bruto,
                 )
+                n_nf_iv = int(df_iv.attrs.get("n_nao_finitos_descartados", 0))
+                n_oflo_iv = int(df_iv.attrs.get("n_oflo_corrente", 0))
+                if n_oflo_iv > 0:
+                    avisos.append(
+                        f"{nome_arquivo}: {n_oflo_iv} leitura(s) de sobrecarga (OFLO/OVLD) ignorada(s) "
+                        "preservando os pontos válidos antes e após a ocorrência."
+                    )
+                elif n_nf_iv > 0:
+                    avisos.append(
+                        f"{nome_arquivo}: {n_nf_iv} ponto(s) não finito(s) (NaN/inf) ignorado(s) preservando "
+                        "os demais pontos válidos."
+                    )
+                if df_iv.attrs.get("saturacao_detectada"):
+                    i_sat = float(df_iv.attrs.get("corrente_saturacao_a", float("nan")))
+                    n_sat = int(df_iv.attrs.get("n_pontos_saturados", 0))
+                    avisos.append(
+                        f"{nome_arquivo}: possível patamar de saturação/compliance detectado "
+                        f"({n_sat} pontos próximos a |I| = {i_sat:.3e} A)."
+                    )
                 return CurvaIVCarregada(
                     nome_arquivo=str(nome_arquivo),
                     df=df_iv,
@@ -749,13 +855,40 @@ def ler_arquivo_iv_universal(
     fv_fb = float(fator_v_override) if fator_v_override is not None else 1.0
     fi_fb = float(fator_i_override) if fator_i_override is not None else 1.0
     if fv_fb != 1.0 or fi_fb != 1.0:
+        attrs_orig = dict(df_k.attrs)
         df_k = df_k.copy()
-        df_k["Voltage"] = df_k["Voltage"].to_numpy(dtype=float) * fv_fb
-        df_k["Current"] = df_k["Current"].to_numpy(dtype=float) * fi_fb
+        df_k["Voltage"] = _normalizar_zeros_assinados(df_k["Voltage"].to_numpy(dtype=float) * fv_fb)
+        df_k["Current"] = _normalizar_zeros_assinados(df_k["Current"].to_numpy(dtype=float) * fi_fb)
         varr = classificar_varredura_iv(df_k["Voltage"].to_numpy(dtype=float))
         df_k["Sweep_Sign"] = varr["sweep_sign"]
         df_k["Sweep_Branch"] = varr["sweep_branch"]
+        df_k.attrs.update(attrs_orig)
         df_k.attrs["tem_histerese"] = varr["tem_histerese"]
+
+    sat_fb = detectar_saturacao_iv(
+        df_k["Voltage"].to_numpy(dtype=float),
+        df_k["Current"].to_numpy(dtype=float),
+    )
+    df_k.attrs["saturacao_detectada"] = sat_fb["saturacao_detectada"]
+    df_k.attrs["n_pontos_saturados"] = sat_fb["n_pontos_saturados"]
+    df_k.attrs["corrente_saturacao_a"] = sat_fb["corrente_saturacao_a"]
+    n_nf_fb = int(df_k.attrs.get("n_nao_finitos_descartados", 0))
+    n_oflo_fb = int(df_k.attrs.get("n_oflo_corrente", 0))
+    if n_oflo_fb > 0:
+        avisos.append(
+            f"{nome_arquivo}: {n_oflo_fb} leitura(s) de sobrecarga (OFLO/OVLD) ignorada(s) "
+            "preservando os pontos válidos antes e após a ocorrência."
+        )
+    elif n_nf_fb > 0:
+        avisos.append(
+            f"{nome_arquivo}: {n_nf_fb} ponto(s) não finito(s) (NaN/inf) ignorado(s) preservando "
+            "os demais pontos válidos."
+        )
+    if sat_fb["saturacao_detectada"]:
+        avisos.append(
+            f"{nome_arquivo}: possível patamar de saturação/compliance detectado "
+            f"({sat_fb['n_pontos_saturados']} pontos próximos a |I| = {sat_fb['corrente_saturacao_a']:.3e} A)."
+        )
 
     return CurvaIVCarregada(
         nome_arquivo=str(nome_arquivo),
@@ -821,14 +954,18 @@ def interpolar_ramo_iv(
     curvas: List[np.ndarray] = []
     for item in amostras:
         df_a = item["df"]
-        mask = (df_a["Voltage"] >= v_min) & (df_a["Voltage"] <= v_max)
+        v_raw = pd.to_numeric(df_a["Voltage"], errors="coerce").to_numpy(dtype=float)
+        i_raw = pd.to_numeric(df_a["Current"], errors="coerce").to_numpy(dtype=float)
+        mask = np.isfinite(v_raw) & np.isfinite(i_raw) & (v_raw >= v_min) & (v_raw <= v_max)
         if sinal_ramo is not None:
-            mask = mask & (df_a["Sweep_Sign"] == sinal_ramo)
+            mask = mask & (df_a["Sweep_Sign"].to_numpy() == sinal_ramo)
         df_sub = df_a.loc[mask, ["Voltage", "Current"]].copy()
         if len(df_sub) < 2:
             continue
 
-        df_sub["V_round"] = df_sub["Voltage"].round(6)
+        v_r = np.round(df_sub["Voltage"].to_numpy(dtype=float), 6)
+        v_r = _normalizar_zeros_assinados(v_r)
+        df_sub["V_round"] = v_r
         df_grp = df_sub.groupby("V_round", as_index=False)["Current"].mean().sort_values("V_round")
         if len(df_grp) >= 2:
             v_vals = df_grp["V_round"].to_numpy(dtype=float)
@@ -872,10 +1009,13 @@ def ajustar_regime_ohmico(
     residuo = i_ok - i_fit
     ss_res = float(np.sum(residuo ** 2))
     ss_tot = float(np.sum((i_ok - np.mean(i_ok)) ** 2))
-    r2 = 1.0 - (ss_res / ss_tot) if ss_tot > 0 else 1.0
+    if ss_tot > 0.0:
+        r2 = 1.0 - (ss_res / ss_tot)
+    else:
+        r2 = 1.0 if ss_res <= 1e-30 else 0.0
     rmse_a = float(np.sqrt(np.mean(residuo ** 2)))
 
-    r_ohms = (1.0 / float(slope)) if abs(float(slope)) > 1e-30 else float("nan")
+    r_ohms = (1.0 / float(slope)) if (np.isfinite(slope) and abs(float(slope)) > 1e-30) else float("nan")
 
     k_eff = float("nan")
     sigma_sm = float("nan")
@@ -953,8 +1093,10 @@ def calcular_razao_retificacao(
     if int(mask.sum()) < 2:
         raise ValueError("São necessários pelo menos 2 pontos válidos para calcular a retificação.")
 
+    v_limpo = _normalizar_zeros_assinados(v_arr[mask])
+    i_limpo = _normalizar_zeros_assinados(i_arr[mask])
     df_ord = (
-        pd.DataFrame({"V": np.round(v_arr[mask], 6), "I": i_arr[mask]})
+        pd.DataFrame({"V": _normalizar_zeros_assinados(np.round(v_limpo, 6)), "I": i_limpo})
         .groupby("V", as_index=False)["I"]
         .mean()
         .sort_values("V")
@@ -977,6 +1119,16 @@ def calcular_razao_retificacao(
 
     i_pos = float(np.interp(v0_val, v_u, i_u))
     i_neg = float(np.interp(-v0_val, v_u, i_u))
+    if not (np.isfinite(i_pos) and np.isfinite(i_neg)):
+        return {
+            "disponivel": False,
+            "v0": v0_val,
+            "i_pos": float("nan"),
+            "i_neg": float("nan"),
+            "razao_retificacao": float("nan"),
+            "log10_rr": float("nan"),
+            "motivo": "Valores não finitos em ±V0 impedem o cálculo de retificação.",
+        }
     abs_pos = abs(i_pos)
     abs_neg = abs(i_neg)
 
@@ -1015,9 +1167,16 @@ def analisar_histerese_iv(
     if len(v_arr) < 2 or len(ida) != len(v_arr) or len(volta) != len(v_arr):
         raise ValueError("Grade de tensão e curvas Ida/Volta devem ter o mesmo tamanho (>= 2 pontos).")
 
-    ordem = np.argsort(v_arr)
-    v_ord = v_arr[ordem]
-    diff = ida[ordem] - volta[ordem]
+    mask_fin = np.isfinite(v_arr) & np.isfinite(ida) & np.isfinite(volta)
+    if int(np.sum(mask_fin)) < 2:
+        raise ValueError("São necessários pelo menos 2 pontos finitos para quantificar a histerese.")
+
+    v_f = v_arr[mask_fin]
+    ida_f = ida[mask_fin]
+    volta_f = volta[mask_fin]
+    ordem = np.argsort(v_f)
+    v_ord = v_f[ordem]
+    diff = ida_f[ordem] - volta_f[ordem]
     diff_abs = np.abs(diff)
 
     area_abs_w = integrar_trapezio(diff_abs, v_ord)
@@ -1026,7 +1185,7 @@ def analisar_histerese_iv(
     abertura_max_a = float(diff_abs[idx_max])
     v_abertura = float(v_ord[idx_max])
 
-    pico_i = max(1e-15, float(np.max(np.abs(np.concatenate([ida, volta])))))
+    pico_i = max(1e-15, float(np.max(np.abs(np.concatenate([ida_f, volta_f])))))
     desvio_pct = float(abertura_max_a / pico_i * 100.0)
 
     span_v = float(v_ord[-1] - v_ord[0])
@@ -1172,115 +1331,119 @@ def plotar_iv_linear(
         figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.5))),
         dpi=150,
     )
-    lw, ms = estilo_serie_cfg(cfg_plot)
+    try:
+        lw, ms = estilo_serie_cfg(cfg_plot)
 
-    if eixos_zero:
-        ax.axhline(0, color="black", linewidth=0.85, zorder=1)
-        ax.axvline(0, color="black", linewidth=0.85, zorder=1)
+        if eixos_zero:
+            ax.axhline(0, color="black", linewidth=0.85, zorder=1)
+            ax.axvline(0, color="black", linewidth=0.85, zorder=1)
 
-    for idx, serie in enumerate(series):
-        cor = str(serie.get("cor") or cor_da_paleta(idx, cfg_plot))
-        cor_fit = str(serie.get("cor_fit") or cor_da_paleta(idx + 2, cfg_plot))
-        marcador = str(serie.get("marcador") or _MARCADORES_SERIE[idx % len(_MARCADORES_SERIE)])
-        rotulo = str(serie.get("rotulo") or f"Série {idx + 1}")
-        n_am = int(serie.get("n_amostras", 1))
+        for idx, serie in enumerate(series):
+            cor = str(serie.get("cor") or cor_da_paleta(idx, cfg_plot))
+            cor_fit = str(serie.get("cor_fit") or cor_da_paleta(idx + 2, cfg_plot))
+            marcador = str(serie.get("marcador") or _MARCADORES_SERIE[idx % len(_MARCADORES_SERIE)])
+            rotulo = str(serie.get("rotulo") or f"Série {idx + 1}")
+            n_am = int(serie.get("n_amostras", 1))
 
-        y_mean, _ = converter_eixo_y(serie["i_mean"], unidade_corrente=unid_i, area_cm2=area_cm2)
-        y_std, _ = converter_eixo_y(serie["i_std"], unidade_corrente=unid_i, area_cm2=area_cm2)
+            y_mean, _ = converter_eixo_y(serie["i_mean"], unidade_corrente=unid_i, area_cm2=area_cm2)
+            y_std, _ = converter_eixo_y(serie["i_std"], unidade_corrente=unid_i, area_cm2=area_cm2)
 
-        if mostrar_individuais and serie.get("individuais") is not None:
-            mat = np.asarray(serie["individuais"], dtype=float)
-            ind_cores = serie.get("individuais_cores")
-            ind_rotulos = serie.get("individuais_rotulos")
-            tem_cores_ind = (
-                isinstance(ind_cores, Sequence)
-                and not isinstance(ind_cores, (str, bytes))
-            )
-            tem_rotulos_ind = (
-                isinstance(ind_rotulos, Sequence)
-                and not isinstance(ind_rotulos, (str, bytes))
-            )
-            for j, arr_i in enumerate(mat):
-                y_ind, _ = converter_eixo_y(arr_i, unidade_corrente=unid_i, area_cm2=area_cm2)
-                cor_ind = (
-                    str(ind_cores[j] or cor)
-                    if tem_cores_ind and j < len(ind_cores)
-                    else cor
+            if mostrar_individuais and serie.get("individuais") is not None:
+                mat = np.asarray(serie["individuais"], dtype=float)
+                ind_cores = serie.get("individuais_cores")
+                ind_rotulos = serie.get("individuais_rotulos")
+                tem_cores_ind = (
+                    isinstance(ind_cores, Sequence)
+                    and not isinstance(ind_cores, (str, bytes))
                 )
-                if tem_rotulos_ind and j < len(ind_rotulos):
-                    lbl_ind = str(ind_rotulos[j] or "").strip()
-                    alpha_ind = 0.45
-                else:
-                    lbl_ind = f"Individuais ({rotulo})" if j == 0 else ""
-                    alpha_ind = 0.22
+                tem_rotulos_ind = (
+                    isinstance(ind_rotulos, Sequence)
+                    and not isinstance(ind_rotulos, (str, bytes))
+                )
+                for j, arr_i in enumerate(mat):
+                    y_ind, _ = converter_eixo_y(arr_i, unidade_corrente=unid_i, area_cm2=area_cm2)
+                    cor_ind = (
+                        str(ind_cores[j] or cor)
+                        if tem_cores_ind and j < len(ind_cores)
+                        else cor
+                    )
+                    if tem_rotulos_ind and j < len(ind_rotulos):
+                        lbl_ind = str(ind_rotulos[j] or "").strip()
+                        alpha_ind = 0.45
+                    else:
+                        lbl_ind = f"Individuais ({rotulo})" if j == 0 else ""
+                        alpha_ind = 0.22
+                    ax.plot(
+                        x_plot,
+                        y_ind,
+                        color=cor_ind,
+                        alpha=alpha_ind,
+                        linewidth=max(0.8, lw * 0.6),
+                        label=lbl_ind,
+                        zorder=1,
+                    )
+
+            _plotar_serie(
+                ax,
+                x_plot,
+                y_mean,
+                y_std,
+                n_am,
+                estilo_erro,
+                cor,
+                marcador,
+                rotulo,
+                lw,
+                ms,
+                zorder_base=3 + idx,
+            )
+
+            fit = serie.get("fit")
+            if fit is not None:
+                i_fit = float(fit["intercept"]) + float(fit["slope"]) * np.asarray(v_grid, dtype=float)
+                y_fit, _ = converter_eixo_y(i_fit, unidade_corrente=unid_i, area_cm2=area_cm2)
+                label_fit = serie.get("label_fit") or ""
                 ax.plot(
                     x_plot,
-                    y_ind,
-                    color=cor_ind,
-                    alpha=alpha_ind,
-                    linewidth=max(0.8, lw * 0.6),
-                    label=lbl_ind,
-                    zorder=1,
+                    y_fit,
+                    linestyle=str(serie.get("linestyle_fit", "-")),
+                    color=cor_fit,
+                    linewidth=max(1.4, lw * 1.1),
+                    label=label_fit,
+                    zorder=6 + idx,
                 )
 
-        _plotar_serie(
-            ax,
-            x_plot,
-            y_mean,
-            y_std,
-            n_am,
-            estilo_erro,
-            cor,
-            marcador,
-            rotulo,
-            lw,
-            ms,
-            zorder_base=3 + idx,
-        )
+        if limites_manuais is not None:
+            ax.set_xlim(limites_manuais[0], limites_manuais[1])
+            ax.set_ylim(limites_manuais[2], limites_manuais[3])
+        elif len(x_plot) >= 2 and abs(x_plot[-1] - x_plot[0]) > 0:
+            margem = 0.04 * abs(x_plot[-1] - x_plot[0])
+            ax.set_xlim(min(x_plot) - margem, max(x_plot) + margem)
 
-        fit = serie.get("fit")
-        if fit is not None:
-            i_fit = float(fit["intercept"]) + float(fit["slope"]) * np.asarray(v_grid, dtype=float)
-            y_fit, _ = converter_eixo_y(i_fit, unidade_corrente=unid_i, area_cm2=area_cm2)
-            label_fit = serie.get("label_fit") or ""
-            ax.plot(
-                x_plot,
-                y_fit,
-                linestyle=str(serie.get("linestyle_fit", "-")),
-                color=cor_fit,
-                linewidth=max(1.4, lw * 1.1),
-                label=label_fit,
-                zorder=6 + idx,
+        if anotacoes:
+            ax.text(
+                0.04,
+                0.94,
+                "\n".join(anotacoes),
+                transform=ax.transAxes,
+                fontsize=max(8, int(cfg_plot.get("font_labels", 12)) - 1),
+                verticalalignment="top",
             )
 
-    if limites_manuais is not None:
-        ax.set_xlim(limites_manuais[0], limites_manuais[1])
-        ax.set_ylim(limites_manuais[2], limites_manuais[3])
-    elif len(x_plot) >= 2 and abs(x_plot[-1] - x_plot[0]) > 0:
-        margem = 0.04 * abs(x_plot[-1] - x_plot[0])
-        ax.set_xlim(min(x_plot) - margem, max(x_plot) + margem)
-
-    if anotacoes:
-        ax.text(
-            0.04,
-            0.94,
-            "\n".join(anotacoes),
-            transform=ax.transAxes,
-            fontsize=max(8, int(cfg_plot.get("font_labels", 12)) - 1),
-            verticalalignment="top",
+        aplicar_estilo_figura(
+            fig,
+            ax,
+            cfg_plot,
+            xlabel=xlabel,
+            ylabel=ylabel,
+            titulo=titulo,
+            legenda_loc=legenda_loc,
+            labelpad=7,
         )
-
-    aplicar_estilo_figura(
-        fig,
-        ax,
-        cfg_plot,
-        xlabel=xlabel,
-        ylabel=ylabel,
-        titulo=titulo,
-        legenda_loc=legenda_loc,
-        labelpad=7,
-    )
-    return fig
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise
 
 
 def plotar_iv_semilog(
@@ -1305,63 +1468,66 @@ def plotar_iv_semilog(
         figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.5))),
         dpi=150,
     )
-    lw, ms = estilo_serie_cfg(cfg_plot)
-    plotou_algo = False
+    try:
+        lw, ms = estilo_serie_cfg(cfg_plot)
+        plotou_algo = False
 
-    for idx, item in enumerate(curvas_semilog):
-        y_conv, _ = converter_eixo_y(item["current"], unidade_corrente=unid_i, area_cm2=area_cm2)
-        v_ok, y_abs, _ = preparar_dados_semilog(item["voltage"], y_conv)
-        if len(v_ok) == 0:
-            continue
-        cor = str(item.get("cor") or cor_da_paleta(idx, cfg_plot))
-        marcador = str(item.get("marcador") or _MARCADORES_SERIE[idx % len(_MARCADORES_SERIE)])
-        ax.plot(
-            v_ok * mult_v,
-            y_abs,
-            linestyle=str(item.get("linestyle", "-")),
-            marker=marcador,
-            color=cor,
-            linewidth=lw,
-            markersize=max(3.2, ms * 0.85),
-            label=str(item.get("rotulo", f"Curva {idx + 1}")),
-            zorder=3 + idx,
+        for idx, item in enumerate(curvas_semilog):
+            y_conv, _ = converter_eixo_y(item["current"], unidade_corrente=unid_i, area_cm2=area_cm2)
+            v_ok, y_abs, _ = preparar_dados_semilog(item["voltage"], y_conv)
+            if len(v_ok) == 0:
+                continue
+            cor = str(item.get("cor") or cor_da_paleta(idx, cfg_plot))
+            marcador = str(item.get("marcador") or _MARCADORES_SERIE[idx % len(_MARCADORES_SERIE)])
+            ax.plot(
+                v_ok * mult_v,
+                y_abs,
+                linestyle=str(item.get("linestyle", "-")),
+                marker=marcador,
+                color=cor,
+                linewidth=lw,
+                markersize=max(3.2, ms * 0.85),
+                label=str(item.get("rotulo", f"Curva {idx + 1}")),
+                zorder=3 + idx,
+            )
+            plotou_algo = True
+
+        if not plotou_algo:
+            raise ValueError("Todos os pontos possuem corrente nula/inválida para escala logarítmica.")
+
+        if v0_ref is not None and np.isfinite(float(v0_ref)) and float(v0_ref) > 0:
+            x_ref = float(v0_ref) * mult_v
+            x_min, x_max = ax.get_xlim()
+            if x_min <= x_ref <= x_max:
+                ax.axvline(x_ref, color="#555555", linestyle=":", linewidth=1.0, zorder=1)
+            if x_min <= -x_ref <= x_max:
+                ax.axvline(-x_ref, color="#555555", linestyle=":", linewidth=1.0, zorder=1)
+
+        if anotacoes:
+            ax.text(
+                0.04,
+                0.94,
+                "\n".join(anotacoes),
+                transform=ax.transAxes,
+                fontsize=max(8, int(cfg_plot.get("font_labels", 12)) - 1),
+                verticalalignment="top",
+            )
+
+        aplicar_estilo_figura(
+            fig,
+            ax,
+            cfg_plot,
+            xlabel=xlabel,
+            ylabel=ylabel,
+            titulo=titulo,
+            log_y=True,
+            legenda_loc="best",
+            labelpad=7,
         )
-        plotou_algo = True
-
-    if not plotou_algo:
+        return fig
+    except Exception:
         plt.close(fig)
-        raise ValueError("Todos os pontos possuem corrente nula/inválida para escala logarítmica.")
-
-    if v0_ref is not None and np.isfinite(float(v0_ref)) and float(v0_ref) > 0:
-        x_ref = float(v0_ref) * mult_v
-        x_min, x_max = ax.get_xlim()
-        if x_min <= x_ref <= x_max:
-            ax.axvline(x_ref, color="#555555", linestyle=":", linewidth=1.0, zorder=1)
-        if x_min <= -x_ref <= x_max:
-            ax.axvline(-x_ref, color="#555555", linestyle=":", linewidth=1.0, zorder=1)
-
-    if anotacoes:
-        ax.text(
-            0.04,
-            0.94,
-            "\n".join(anotacoes),
-            transform=ax.transAxes,
-            fontsize=max(8, int(cfg_plot.get("font_labels", 12)) - 1),
-            verticalalignment="top",
-        )
-
-    aplicar_estilo_figura(
-        fig,
-        ax,
-        cfg_plot,
-        xlabel=xlabel,
-        ylabel=ylabel,
-        titulo=titulo,
-        log_y=True,
-        legenda_loc="best",
-        labelpad=7,
-    )
-    return fig
+        raise
 
 
 def plotar_iv_histerese(
@@ -1391,74 +1557,78 @@ def plotar_iv_histerese(
         figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.5))),
         dpi=150,
     )
-    lw, ms = estilo_serie_cfg(cfg_plot)
-    ax.axhline(0, color="black", linewidth=0.85, zorder=1)
-    ax.axvline(0, color="black", linewidth=0.85, zorder=1)
+    try:
+        lw, ms = estilo_serie_cfg(cfg_plot)
+        ax.axhline(0, color="black", linewidth=0.85, zorder=1)
+        ax.axvline(0, color="black", linewidth=0.85, zorder=1)
 
-    cor_ida_ef = str(cor_ida) if cor_ida else cor_da_paleta(0, cfg_plot)
-    cor_volta_ef = str(cor_volta) if cor_volta else cor_da_paleta(1, cfg_plot)
+        cor_ida_ef = str(cor_ida) if cor_ida else cor_da_paleta(0, cfg_plot)
+        cor_volta_ef = str(cor_volta) if cor_volta else cor_da_paleta(1, cfg_plot)
 
-    y_ida = None
-    y_volta = None
-    if i_ida is not None:
-        y_ida, _ = converter_eixo_y(i_ida, unidade_corrente=unid_i, area_cm2=area_cm2)
-        ax.plot(
-            x_plot,
-            y_ida,
-            linestyle="-",
-            marker="o",
-            color=cor_ida_ef,
-            linewidth=lw,
-            markersize=max(3.2, ms * 0.85),
-            label=f"{rotulo_base} — Ida (ΔV > 0)",
-            zorder=4,
+        y_ida = None
+        y_volta = None
+        if i_ida is not None:
+            y_ida, _ = converter_eixo_y(i_ida, unidade_corrente=unid_i, area_cm2=area_cm2)
+            ax.plot(
+                x_plot,
+                y_ida,
+                linestyle="-",
+                marker="o",
+                color=cor_ida_ef,
+                linewidth=lw,
+                markersize=max(3.2, ms * 0.85),
+                label=f"{rotulo_base} — Ida (ΔV > 0)",
+                zorder=4,
+            )
+        if i_volta is not None:
+            y_volta, _ = converter_eixo_y(i_volta, unidade_corrente=unid_i, area_cm2=area_cm2)
+            ax.plot(
+                x_plot,
+                y_volta,
+                linestyle="--",
+                marker="s",
+                color=cor_volta_ef,
+                linewidth=lw,
+                markersize=max(3.2, ms * 0.85),
+                label=f"{rotulo_base} — Volta (ΔV < 0)",
+                zorder=5,
+            )
+
+        if y_ida is not None and y_volta is not None:
+            ax.fill_between(
+                x_plot,
+                y_ida,
+                y_volta,
+                color=cor_da_paleta(2, cfg_plot),
+                alpha=0.16,
+                label="Área de Histerese",
+                zorder=2,
+            )
+
+        if anotacoes:
+            ax.text(
+                0.04,
+                0.94,
+                "\n".join(anotacoes),
+                transform=ax.transAxes,
+                fontsize=max(8, int(cfg_plot.get("font_labels", 12)) - 1),
+                verticalalignment="top",
+            )
+
+        aplicar_estilo_figura(
+            fig,
+            ax,
+            cfg_plot,
+            xlabel=xlabel,
+            ylabel=ylabel,
+            titulo=titulo,
+            legenda_loc="best",
+            labelpad=7,
         )
-    if i_volta is not None:
-        y_volta, _ = converter_eixo_y(i_volta, unidade_corrente=unid_i, area_cm2=area_cm2)
-        ax.plot(
-            x_plot,
-            y_volta,
-            linestyle="--",
-            marker="s",
-            color=cor_volta_ef,
-            linewidth=lw,
-            markersize=max(3.2, ms * 0.85),
-            label=f"{rotulo_base} — Volta (ΔV < 0)",
-            zorder=5,
-        )
-
-    if y_ida is not None and y_volta is not None:
-        ax.fill_between(
-            x_plot,
-            y_ida,
-            y_volta,
-            color=cor_da_paleta(2, cfg_plot),
-            alpha=0.16,
-            label="Área de Histerese",
-            zorder=2,
-        )
-
-    if anotacoes:
-        ax.text(
-            0.04,
-            0.94,
-            "\n".join(anotacoes),
-            transform=ax.transAxes,
-            fontsize=max(8, int(cfg_plot.get("font_labels", 12)) - 1),
-            verticalalignment="top",
-        )
-
-    aplicar_estilo_figura(
-        fig,
-        ax,
-        cfg_plot,
-        xlabel=xlabel,
-        ylabel=ylabel,
-        titulo=titulo,
-        legenda_loc="best",
-        labelpad=7,
-    )
-    return fig
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise
 
 
 def calcular_condutancia_diferencial(
@@ -1506,9 +1676,24 @@ def calcular_condutancia_diferencial(
             janela_ef = win
 
     g_diff = np.gradient(i_proc, v_u)
-    r_diff = np.where(np.abs(g_diff) > float(piso_g), 1.0 / g_diff, np.nan)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r_diff = np.where(np.isfinite(g_diff) & (np.abs(g_diff) > float(piso_g)), 1.0 / g_diff, np.nan)
     r_valid = r_diff[np.isfinite(r_diff)]
-    idx_g_max = int(np.argmax(g_diff))
+    g_fin_mask = np.isfinite(g_diff)
+    if np.any(g_fin_mask):
+        idxs_g_fin = np.flatnonzero(g_fin_mask)
+        idx_g_max = int(idxs_g_fin[int(np.argmax(g_diff[g_fin_mask]))])
+        g_diff_media = float(np.mean(g_diff[g_fin_mask]))
+        g_diff_mediana = float(np.median(g_diff[g_fin_mask]))
+        g_diff_max = float(g_diff[idx_g_max])
+        g_diff_min = float(np.min(g_diff[g_fin_mask]))
+        v_g_max = float(v_u[idx_g_max])
+    else:
+        g_diff_media = float("nan")
+        g_diff_mediana = float("nan")
+        g_diff_max = float("nan")
+        g_diff_min = float("nan")
+        v_g_max = float("nan")
 
     return {
         "v": v_u,
@@ -1517,11 +1702,11 @@ def calcular_condutancia_diferencial(
         "g_diff_s": g_diff,
         "r_diff_ohm": r_diff,
         "janela_suavizacao": janela_ef,
-        "g_diff_media_s": float(np.mean(g_diff)),
-        "g_diff_mediana_s": float(np.median(g_diff)),
-        "g_diff_max_s": float(g_diff[idx_g_max]),
-        "g_diff_min_s": float(np.min(g_diff)),
-        "v_g_diff_max_v": float(v_u[idx_g_max]),
+        "g_diff_media_s": g_diff_media,
+        "g_diff_mediana_s": g_diff_mediana,
+        "g_diff_max_s": g_diff_max,
+        "g_diff_min_s": g_diff_min,
+        "v_g_diff_max_v": v_g_max,
         "r_diff_mediana_ohm": float(np.median(r_valid)) if len(r_valid) > 0 else float("nan"),
         "n_pontos": int(len(v_u)),
     }
@@ -1623,58 +1808,61 @@ def plotar_iv_diferencial(
         figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.2))),
         dpi=150,
     )
-    lw, ms = estilo_serie_cfg(cfg_plot)
-    ax.axhline(0.0, color="#666666", linestyle="--", linewidth=0.85, zorder=1)
-    ax.axvline(0.0, color="#666666", linestyle=":", linewidth=0.85, zorder=1)
+    try:
+        lw, ms = estilo_serie_cfg(cfg_plot)
+        ax.axhline(0.0, color="#666666", linestyle="--", linewidth=0.85, zorder=1)
+        ax.axvline(0.0, color="#666666", linestyle=":", linewidth=0.85, zorder=1)
 
-    chave_y = "r_diff_ohm" if str(grandeza).lower() == "r" else "g_diff_s"
-    plotou = False
-    for idx, serie in enumerate(series_diff):
-        v_arr = np.asarray(serie["v"], dtype=float) * mult_v
-        y_arr = np.asarray(serie[chave_y], dtype=float) * float(fator_escala)
-        mask = np.isfinite(v_arr) & np.isfinite(y_arr)
-        if not np.any(mask):
-            continue
-        cor = str(serie.get("cor") or cor_da_paleta(idx, cfg_plot))
-        marcador = str(serie.get("marcador") or _MARCADORES_SERIE[idx % len(_MARCADORES_SERIE)])
-        ax.plot(
-            v_arr[mask],
-            y_arr[mask],
-            linestyle=str(serie.get("linestyle", "-")),
-            marker=marcador,
-            color=cor,
-            linewidth=lw,
-            markersize=max(3.0, ms * 0.75),
-            label=str(serie.get("rotulo") or f"Série {idx + 1}"),
-            zorder=3 + idx,
+        chave_y = "r_diff_ohm" if str(grandeza).lower() == "r" else "g_diff_s"
+        plotou = False
+        for idx, serie in enumerate(series_diff):
+            v_arr = np.asarray(serie["v"], dtype=float) * mult_v
+            y_arr = np.asarray(serie[chave_y], dtype=float) * float(fator_escala)
+            mask = np.isfinite(v_arr) & np.isfinite(y_arr)
+            if not np.any(mask):
+                continue
+            cor = str(serie.get("cor") or cor_da_paleta(idx, cfg_plot))
+            marcador = str(serie.get("marcador") or _MARCADORES_SERIE[idx % len(_MARCADORES_SERIE)])
+            ax.plot(
+                v_arr[mask],
+                y_arr[mask],
+                linestyle=str(serie.get("linestyle", "-")),
+                marker=marcador,
+                color=cor,
+                linewidth=lw,
+                markersize=max(3.0, ms * 0.75),
+                label=str(serie.get("rotulo") or f"Série {idx + 1}"),
+                zorder=3 + idx,
+            )
+            plotou = True
+
+        if not plotou:
+            raise ValueError("Não há valores finitos suficientes para plotar a grandeza diferencial.")
+
+        if anotacoes:
+            ax.text(
+                0.04,
+                0.94,
+                "\n".join(anotacoes),
+                transform=ax.transAxes,
+                fontsize=max(8, int(cfg_plot.get("font_labels", 12)) - 1),
+                verticalalignment="top",
+            )
+
+        aplicar_estilo_figura(
+            fig,
+            ax,
+            cfg_plot,
+            xlabel=xlabel,
+            ylabel=ylabel,
+            titulo=titulo,
+            legenda_loc="best",
+            labelpad=7,
         )
-        plotou = True
-
-    if not plotou:
+        return fig
+    except Exception:
         plt.close(fig)
-        raise ValueError("Não há valores finitos suficientes para plotar a grandeza diferencial.")
-
-    if anotacoes:
-        ax.text(
-            0.04,
-            0.94,
-            "\n".join(anotacoes),
-            transform=ax.transAxes,
-            fontsize=max(8, int(cfg_plot.get("font_labels", 12)) - 1),
-            verticalalignment="top",
-        )
-
-    aplicar_estilo_figura(
-        fig,
-        ax,
-        cfg_plot,
-        xlabel=xlabel,
-        ylabel=ylabel,
-        titulo=titulo,
-        legenda_loc="best",
-        labelpad=7,
-    )
-    return fig
+        raise
 
 
 def plotar_iv_residuo_linear(
@@ -1698,48 +1886,52 @@ def plotar_iv_residuo_linear(
         figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.2))),
         dpi=150,
     )
-    lw, ms = estilo_serie_cfg(cfg_plot)
-    ax.axhline(0.0, color="black", linestyle="-", linewidth=0.9, zorder=1)
-    ax.axvline(0.0, color="#666666", linestyle=":", linewidth=0.85, zorder=1)
+    try:
+        lw, ms = estilo_serie_cfg(cfg_plot)
+        ax.axhline(0.0, color="black", linestyle="-", linewidth=0.9, zorder=1)
+        ax.axvline(0.0, color="#666666", linestyle=":", linewidth=0.85, zorder=1)
 
-    for idx, serie in enumerate(series_res):
-        v_arr = np.asarray(serie["v"], dtype=float) * mult_v
-        y_res, _ = converter_eixo_y(serie["residuo_a"], unidade_corrente=unid_i, area_cm2=area_cm2)
-        cor = str(serie.get("cor") or cor_da_paleta(idx, cfg_plot))
-        marcador = str(serie.get("marcador") or _MARCADORES_SERIE[idx % len(_MARCADORES_SERIE)])
-        ax.plot(
-            v_arr,
-            y_res,
-            linestyle=str(serie.get("linestyle", "-")),
-            marker=marcador,
-            color=cor,
-            linewidth=lw,
-            markersize=max(3.0, ms * 0.75),
-            label=str(serie.get("rotulo") or f"Série {idx + 1}"),
-            zorder=3 + idx,
+        for idx, serie in enumerate(series_res):
+            v_arr = np.asarray(serie["v"], dtype=float) * mult_v
+            y_res, _ = converter_eixo_y(serie["residuo_a"], unidade_corrente=unid_i, area_cm2=area_cm2)
+            cor = str(serie.get("cor") or cor_da_paleta(idx, cfg_plot))
+            marcador = str(serie.get("marcador") or _MARCADORES_SERIE[idx % len(_MARCADORES_SERIE)])
+            ax.plot(
+                v_arr,
+                y_res,
+                linestyle=str(serie.get("linestyle", "-")),
+                marker=marcador,
+                color=cor,
+                linewidth=lw,
+                markersize=max(3.0, ms * 0.75),
+                label=str(serie.get("rotulo") or f"Série {idx + 1}"),
+                zorder=3 + idx,
+            )
+
+        if anotacoes:
+            ax.text(
+                0.04,
+                0.94,
+                "\n".join(anotacoes),
+                transform=ax.transAxes,
+                fontsize=max(8, int(cfg_plot.get("font_labels", 12)) - 1),
+                verticalalignment="top",
+            )
+
+        aplicar_estilo_figura(
+            fig,
+            ax,
+            cfg_plot,
+            xlabel=xlabel,
+            ylabel=ylabel,
+            titulo=titulo,
+            legenda_loc="best",
+            labelpad=7,
         )
-
-    if anotacoes:
-        ax.text(
-            0.04,
-            0.94,
-            "\n".join(anotacoes),
-            transform=ax.transAxes,
-            fontsize=max(8, int(cfg_plot.get("font_labels", 12)) - 1),
-            verticalalignment="top",
-        )
-
-    aplicar_estilo_figura(
-        fig,
-        ax,
-        cfg_plot,
-        xlabel=xlabel,
-        ylabel=ylabel,
-        titulo=titulo,
-        legenda_loc="best",
-        labelpad=7,
-    )
-    return fig
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise
 
 
 def construir_pacote_zip_iv(

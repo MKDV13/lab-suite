@@ -66,7 +66,48 @@ _RE_THOUSAND_BR = re.compile(r"^[+-]?\d{1,3}(?:\.\d{3})+,\d+(?:[eEdD][+-]?\d+)?$
 _RE_THOUSAND_US = re.compile(r"^[+-]?\d{1,3}(?:,\d{3})+\.\d+(?:[eEdD][+-]?\d+)?$")
 _RE_INT_SCI = re.compile(r"^[+-]?\d+(?:[eEdD][+-]?\d+)?$")
 
-_TOKENS_NULOS = {"", "nan", "null", "none", "na", "n/a", "---", "--", "-", "ovld", "overload", "inf", "-inf"}
+_TOKENS_OVERFLOW = {"oflo", "+oflo", "-oflo", "ovld", "overload", "overflow"}
+_TOKENS_NAO_FINITOS_EXPLICITOS = _TOKENS_OVERFLOW | {
+    "nan",
+    "+nan",
+    "-nan",
+    "inf",
+    "+inf",
+    "-inf",
+    "infinity",
+    "+infinity",
+    "-infinity",
+}
+_TOKENS_NULOS = {"", "null", "none", "na", "n/a", "---", "--", "-"} | _TOKENS_NAO_FINITOS_EXPLICITOS
+
+
+def _eh_token_nao_finito_valor(val: Any) -> bool:
+    """Identifica tokens explícitos de valor não finito (NaN, inf, OFLO, OVLD), ignorando padding NaN de linhas curtas."""
+    if val is None or isinstance(val, (bool, np.bool_)):
+        return False
+    if isinstance(val, (float, np.floating)):
+        return math.isinf(float(val))
+    s = str(val).strip().strip('"').strip("'")
+    s = s.replace("\ufeff", "").replace("\xa0", "").replace("\u200b", "").replace("−", "-").strip().lower()
+    return s in _TOKENS_NAO_FINITOS_EXPLICITOS
+
+
+def _eh_token_overflow(val: Any) -> bool:
+    """Identifica marcadores explícitos de sobrecarga/overflow (ex.: OFLO, OVLD)."""
+    if val is None or isinstance(val, (bool, np.bool_)):
+        return False
+    s = str(val).strip().strip('"').strip("'")
+    s = s.replace("\ufeff", "").replace("\xa0", "").replace("\u200b", "").replace("−", "-").strip().lower()
+    return s in _TOKENS_OVERFLOW
+
+
+def _normalizar_zeros_assinados(arr: np.ndarray) -> np.ndarray:
+    """Normaliza `-0.0` para `+0.0` sem alterar outros valores ou NaNs."""
+    out = np.asarray(arr, dtype=float).copy()
+    mask_zero = out == 0.0
+    if np.any(mask_zero):
+        out[mask_zero] = 0.0
+    return out
 
 
 # ==============================================================================
@@ -253,6 +294,10 @@ _RE_TIME_STAMP = re.compile(r"^\d{1,4}:\d{2}(?::\d{2}(?:[.,]\d+)?)?$")
 _RE_DATE_STAMP = re.compile(r"^\d{1,4}[/-]\d{1,2}[/-]\d{1,4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$")
 
 
+def _eh_token_nao_finito_explicito(t: str) -> bool:
+    return t.strip().strip('"').strip("'").replace("−", "-").lower() in _TOKENS_NAO_FINITOS_EXPLICITOS
+
+
 def _eh_token_neutro(t: str) -> bool:
     return (not t) or (t.lower() in _TOKENS_NULOS) or bool(_RE_TIME_STAMP.match(t)) or bool(_RE_DATE_STAMP.match(t))
 
@@ -285,6 +330,7 @@ def _avaliar_linha_numerica(linha: str, sep: str, dec: str) -> Tuple[bool, int, 
         return False, n_cols, 0, 0
 
     n_num = 0
+    n_explicit_nf = 0
     n_evid_dec = 0
     for tok in tokens_uteis:
         ok, evid = _token_eh_compativel(tok, dec)
@@ -293,10 +339,12 @@ def _avaliar_linha_numerica(linha: str, sep: str, dec: str) -> Tuple[bool, int, 
         t_clean = tok.strip().strip('"').strip("'").replace("−", "-")
         if not _eh_token_neutro(t_clean):
             n_num += 1
+        elif _eh_token_nao_finito_explicito(t_clean):
+            n_explicit_nf += 1
         if evid:
             n_evid_dec += 1
 
-    if n_num < 2:
+    if n_num < 2 and not (n_num >= 1 and n_explicit_nf >= 1):
         return False, n_cols, n_num, n_evid_dec
 
     return True, n_cols, n_num, n_evid_dec
@@ -371,12 +419,16 @@ def detectar_bloco_e_dialeto(
                     total_evid_dec += evk
             if not ok_k and linhas_validas >= 3:
                 proximas_ok = False
-                for m in range(k + 1, min(n_total, k + 4)):
+                vistas_adiante = 0
+                m = k + 1
+                while m < n_total and vistas_adiante < 10:
                     if linhas[m].strip():
+                        vistas_adiante += 1
                         ok_m, _, _, _ = _avaliar_linha_numerica(linhas[m], sep_c, dec_c)
                         if ok_m:
                             proximas_ok = True
                             break
+                    m += 1
                 if not proximas_ok:
                     fim_bloco_idx = k
                     break
@@ -608,9 +660,24 @@ def extrair_keithley_iv(
     else:
         out["Time"] = np.arange(len(df), dtype=float)
 
-    out["Voltage"] = converter_serie_float(df[col_v], decimal=dec)
-    out["Current"] = converter_serie_float(df[col_i], decimal=dec)
-    out = out.dropna(subset=["Voltage", "Current"]).reset_index(drop=True)
+    s_v_raw = converter_serie_float(df[col_v], decimal=dec)
+    s_i_raw = converter_serie_float(df[col_i], decimal=dec)
+    v_finito = np.isfinite(s_v_raw.to_numpy(dtype=float))
+    i_finito = np.isfinite(s_i_raw.to_numpy(dtype=float))
+    nf_v = np.asarray([_eh_token_nao_finito_valor(val) for val in df[col_v]], dtype=bool)
+    nf_i = np.asarray([_eh_token_nao_finito_valor(val) for val in df[col_i]], dtype=bool)
+    mask_validos = v_finito & i_finito
+    mask_linha_dado = v_finito | i_finito | nf_v | nf_i
+    n_nao_finitos_descartados = int(np.sum(mask_linha_dado & (~mask_validos)))
+    mask_oflo_i = np.asarray([_eh_token_overflow(val) for val in df[col_i]], dtype=bool)
+    n_oflo_corrente = int(np.sum(mask_oflo_i))
+    tensoes_oflo = [float(val) for val in s_v_raw.to_numpy(dtype=float)[v_finito & (~i_finito)][:20]]
+
+    out["Voltage"] = _normalizar_zeros_assinados(s_v_raw.to_numpy(dtype=float))
+    out["Current"] = _normalizar_zeros_assinados(s_i_raw.to_numpy(dtype=float))
+    out = out.loc[mask_validos].reset_index(drop=True)
+    out["Voltage"] = _normalizar_zeros_assinados(out["Voltage"].to_numpy(dtype=float))
+    out["Current"] = _normalizar_zeros_assinados(out["Current"].to_numpy(dtype=float))
 
     if len(out) < 2:
         raise ValueError("Menos de 2 pares válidos (Tensão, Corrente) encontrados após limpeza.")
@@ -621,18 +688,22 @@ def extrair_keithley_iv(
         dv[0] = dv[1]
 
     dirs = np.where(dv > 1e-12, 1, np.where(dv < -1e-12, -1, 0))
-    ultimo_sinal = 1
+    primeiro_nao_nulo = next((int(d) for d in dirs if d != 0), 1)
+    ultimo_sinal = primeiro_nao_nulo
     for idx_d in range(len(dirs)):
         if dirs[idx_d] == 0:
             dirs[idx_d] = ultimo_sinal
         else:
-            ultimo_sinal = dirs[idx_d]
+            ultimo_sinal = int(dirs[idx_d])
 
     out["Sweep_Sign"] = dirs
     out["Sweep_Branch"] = np.where(dirs >= 0, "Ida (ΔV > 0)", "Volta (ΔV < 0)")
     tem_ida = bool(np.any(dirs > 0))
     tem_volta = bool(np.any(dirs < 0))
     out.attrs["tem_histerese"] = tem_ida and tem_volta
+    out.attrs["n_nao_finitos_descartados"] = n_nao_finitos_descartados
+    out.attrs["n_oflo_corrente"] = n_oflo_corrente
+    out.attrs["tensoes_oflo"] = tensoes_oflo
 
     return out, res
 
@@ -671,10 +742,37 @@ def extrair_keithley_it(
         else:
             col_i = cols[1] if len(cols) >= 2 else cols[0]
 
+    s_t_raw = converter_serie_float(df[col_t], decimal=dec)
+    s_i_raw = converter_serie_float(df[col_i], decimal=dec)
+    t_arr_raw = s_t_raw.to_numpy(dtype=float)
+    i_arr_raw = s_i_raw.to_numpy(dtype=float)
+    t_fin = np.isfinite(t_arr_raw)
+    i_fin = np.isfinite(i_arr_raw)
+    nf_t = np.asarray([_eh_token_nao_finito_valor(val) for val in df[col_t]], dtype=bool)
+    nf_i = np.asarray([_eh_token_nao_finito_valor(val) for val in df[col_i]], dtype=bool)
+    mask_validos = t_fin & i_fin
+    mask_linha_dado = t_fin | i_fin | nf_t | nf_i
+
+    t_validos_brutos = _normalizar_zeros_assinados(t_arr_raw[t_fin])
+    t0_bruto = float(t_validos_brutos[0]) if len(t_validos_brutos) > 0 else float("nan")
+    mask_oflo = np.asarray([_eh_token_overflow(val) for val in df[col_i]], dtype=bool)
+    n_oflo_descartados = int(np.sum(mask_oflo & t_fin))
+    n_nao_finitos_descartados = int(np.sum(mask_linha_dado & (~mask_validos)))
+    t_nao_finitos = [
+        float(val)
+        for val in _normalizar_zeros_assinados(t_arr_raw[t_fin & (~i_fin)])[:50]
+    ]
+    n_oflo_iniciais = 0
+    for idx_r in range(len(df)):
+        if mask_validos[idx_r]:
+            break
+        if t_fin[idx_r] and not i_fin[idx_r]:
+            n_oflo_iniciais += 1
+
     out = pd.DataFrame()
-    out["Time_raw"] = converter_serie_float(df[col_t], decimal=dec)
-    out["Current_raw"] = converter_serie_float(df[col_i], decimal=dec)
-    out = out.dropna(subset=["Time_raw", "Current_raw"]).reset_index(drop=True)
+    out["Time_raw"] = _normalizar_zeros_assinados(t_arr_raw[mask_validos])
+    out["Current_raw"] = _normalizar_zeros_assinados(i_arr_raw[mask_validos])
+    out = out.reset_index(drop=True)
 
     if out.empty:
         raise ValueError("Nenhum ponto numérico válido encontrado nas colunas de Tempo e Corrente.")
@@ -697,7 +795,17 @@ def extrair_keithley_it(
         "col_i": col_i,
         "mediana_abs_bruta": med_abs,
         "unidade_sugerida": unid_sugerida,
+        "t0_bruto": t0_bruto,
+        "n_oflo_descartados": n_oflo_descartados,
+        "n_nao_finitos_descartados": n_nao_finitos_descartados,
+        "n_oflo_iniciais": n_oflo_iniciais,
+        "t_nao_finitos": t_nao_finitos,
     }
+    out.attrs["t0_bruto"] = t0_bruto
+    out.attrs["n_oflo_descartados"] = n_oflo_descartados
+    out.attrs["n_nao_finitos_descartados"] = n_nao_finitos_descartados
+    out.attrs["n_oflo_iniciais"] = n_oflo_iniciais
+    out.attrs["t_nao_finitos"] = t_nao_finitos
     return out, res, info_escala
 
 

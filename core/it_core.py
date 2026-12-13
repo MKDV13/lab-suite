@@ -11,6 +11,7 @@ Núcleo científico puro (sem chamadas `st.*`) para análises opcionais de séri
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -177,12 +178,102 @@ def detectar_patamar_ativo_it(
     }
 
 
+def detectar_transitorio_inicial_it(
+    t_sec: Sequence[float],
+    i_si: Sequence[float],
+    *,
+    max_pontos_iniciais: int = 5,
+    fator_mad: float = 8.0,
+    fracao_janela_inicial: float = 0.05,
+) -> Dict[str, Any]:
+    """
+    Detecta picos iniciais contíguos de chaveamento/assentamento no início da aquisição
+    sem alterar nem deslocar os valores originais do eixo de tempo `t_sec`.
+    """
+    t_arr = np.asarray(t_sec, dtype=float)
+    i_arr = np.asarray(i_si, dtype=float)
+    n = len(i_arr)
+    mask_sem_pico = np.ones(n, dtype=bool)
+    finitos = np.isfinite(t_arr) & np.isfinite(i_arr)
+    idxs_fin = np.flatnonzero(finitos)
+
+    if len(idxs_fin) < 6 or len(t_arr) != n:
+        return {
+            "tem_pico_inicial": False,
+            "n_picos_iniciais": 0,
+            "indices_picos_iniciais": [],
+            "mask_sem_pico_inicial": mask_sem_pico,
+            "t_inicio_estavel_s": float(t_arr[idxs_fin[0]]) if len(idxs_fin) > 0 else float("nan"),
+            "amplitude_pico_a": float("nan"),
+        }
+
+    n_fin = len(idxs_fin)
+    k_max = min(
+        max(1, int(max_pontos_iniciais)),
+        max(2, int(math.ceil(n_fin * float(fracao_janela_inicial)))),
+        max(0, n_fin - 4),
+    )
+    if k_max <= 0:
+        return {
+            "tem_pico_inicial": False,
+            "n_picos_iniciais": 0,
+            "indices_picos_iniciais": [],
+            "mask_sem_pico_inicial": mask_sem_pico,
+            "t_inicio_estavel_s": float(t_arr[idxs_fin[0]]),
+            "amplitude_pico_a": float("nan"),
+        }
+
+    fim_ref = min(n_fin, k_max + max(8, n_fin // 4))
+    i_ref = i_arr[idxs_fin[k_max:fim_ref]]
+    med_ref = float(np.median(i_ref))
+    mad_ref = float(np.median(np.abs(i_ref - med_ref)))
+    diffs_ref = np.abs(np.diff(i_ref))
+    mad_diff = float(np.median(diffs_ref)) if len(diffs_ref) > 0 else 0.0
+    escala = max(1.4826 * mad_ref, 3.0 * 1.4826 * mad_diff, 0.20 * abs(med_ref), 1e-12)
+    limiar = float(fator_mad) * escala
+
+    # Só marca se os desvios formarem um bloco contíguo a partir do 1º ponto finito
+    ultimo_anomalo = -1
+    for pos_k in range(k_max):
+        desvio_k = abs(float(i_arr[idxs_fin[pos_k]]) - med_ref)
+        if desvio_k > limiar:
+            ultimo_anomalo = pos_k
+        else:
+            break
+
+    if ultimo_anomalo < 0:
+        return {
+            "tem_pico_inicial": False,
+            "n_picos_iniciais": 0,
+            "indices_picos_iniciais": [],
+            "mask_sem_pico_inicial": mask_sem_pico,
+            "t_inicio_estavel_s": float(t_arr[idxs_fin[0]]),
+            "amplitude_pico_a": float("nan"),
+        }
+
+    indices_picos = [int(idxs_fin[pos_k]) for pos_k in range(ultimo_anomalo + 1)]
+    for idx_p in indices_picos:
+        mask_sem_pico[idx_p] = False
+
+    idx_estavel = idxs_fin[ultimo_anomalo + 1]
+    amp_pico = float(np.max(np.abs(i_arr[indices_picos] - med_ref)))
+    return {
+        "tem_pico_inicial": True,
+        "n_picos_iniciais": int(len(indices_picos)),
+        "indices_picos_iniciais": indices_picos,
+        "mask_sem_pico_inicial": mask_sem_pico,
+        "t_inicio_estavel_s": float(t_arr[idx_estavel]),
+        "amplitude_pico_a": amp_pico,
+    }
+
+
 def analisar_estabilidade_it(
     t_sec: Sequence[float],
     i_si: Sequence[float],
     v_arr: Optional[Sequence[float]] = None,
     *,
     excluir_zero_v_patamar: bool = True,
+    ignorar_pico_inicial: bool = False,
     n_pontos_t0: int = 1,
     tol_v_zero: float = 1e-6,
     fracao_patamar: float = 0.5,
@@ -207,6 +298,17 @@ def analisar_estabilidade_it(
     mask_calc = det["mask_patamar"] if excluir_zero_v_patamar else finitos_ti
     if int(np.sum(mask_calc)) < 2:
         mask_calc = finitos_ti
+    if int(np.sum(mask_calc)) < 2:
+        raise ValueError("São necessários ao menos 2 pontos finitos para analisar a estabilidade I×t.")
+
+    idxs_calc = np.flatnonzero(mask_calc)
+    pico_ini_info = detectar_transitorio_inicial_it(t_arr[idxs_calc], i_arr[idxs_calc])
+    if ignorar_pico_inicial and pico_ini_info["tem_pico_inicial"]:
+        mask_sem_p = mask_calc.copy()
+        for idx_local in pico_ini_info["indices_picos_iniciais"]:
+            mask_sem_p[idxs_calc[idx_local]] = False
+        if int(np.sum(mask_sem_p)) >= 2:
+            mask_calc = mask_sem_p
 
     t_pat = t_arr[mask_calc]
     i_pat = i_arr[mask_calc]
@@ -262,6 +364,8 @@ def analisar_estabilidade_it(
         "n_finais_zero_v": int(det["n_finais_zero_v"]),
         "n_total_zero_v": int(det["n_total_zero_v"]),
         "v_patamar_mediana": float(det["v_patamar_mediana"]),
+        "pico_inicial_detectado": bool(pico_ini_info["tem_pico_inicial"]),
+        "n_picos_iniciais": int(pico_ini_info["n_picos_iniciais"]),
     }
 
 
@@ -381,29 +485,33 @@ def plotar_tensao_it(
         figsize=(float(cfg_plot.get("fig_w", 7.8)), max(3.6, float(cfg_plot.get("fig_h", 5.4)) * 0.72)),
         dpi=150,
     )
-    lw, ms = estilo_serie_cfg(cfg_plot)
-    cor_ef = str(cor) if cor else cor_da_paleta(0, cfg_plot)
-    rotulo_ef = str(rotulo).strip() if rotulo is not None and str(rotulo).strip() else "Tensão Aplicada, V(t)"
-    ax.plot(
-        t_np,
-        v_np,
-        color=cor_ef,
-        linewidth=lw,
-        marker="o",
-        markersize=max(2.5, ms * 0.55),
-        label=rotulo_ef,
-        zorder=3,
-    )
-    aplicar_estilo_figura(
-        fig,
-        ax,
-        cfg_plot,
-        xlabel=xlabel,
-        ylabel="Tensão, V (V)",
-        titulo=titulo,
-        legenda_loc="best",
-    )
-    return fig
+    try:
+        lw, ms = estilo_serie_cfg(cfg_plot)
+        cor_ef = str(cor) if cor else cor_da_paleta(0, cfg_plot)
+        rotulo_ef = str(rotulo).strip() if rotulo is not None and str(rotulo).strip() else "Tensão Aplicada, V(t)"
+        ax.plot(
+            t_np,
+            v_np,
+            color=cor_ef,
+            linewidth=lw,
+            marker="o",
+            markersize=max(2.5, ms * 0.55),
+            label=rotulo_ef,
+            zorder=3,
+        )
+        aplicar_estilo_figura(
+            fig,
+            ax,
+            cfg_plot,
+            xlabel=xlabel,
+            ylabel="Tensão, V (V)",
+            titulo=titulo,
+            legenda_loc="best",
+        )
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise
 
 
 def plotar_estabilidade_it(
@@ -433,49 +541,55 @@ def plotar_estabilidade_it(
         figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.4)) * 1.15),
         dpi=150,
     )
-    lw, ms = estilo_serie_cfg(cfg_plot)
-    cor_pat = str(cor_patamar) if cor_patamar else cor_da_paleta(0, cfg_plot)
-    cor_var = cor_da_paleta(1, cfg_plot)
-    rot_pat = (
-        str(rotulo_patamar).strip()
-        if rotulo_patamar is not None and str(rotulo_patamar).strip()
-        else "Patamar Ativo: I(t)/I(t₀)"
-    )
+    try:
+        lw, ms = estilo_serie_cfg(cfg_plot)
+        cor_pat = str(cor_patamar) if cor_patamar else cor_da_paleta(0, cfg_plot)
+        cor_var = cor_da_paleta(1, cfg_plot)
+        rot_pat = (
+            str(rotulo_patamar).strip()
+            if rotulo_patamar is not None and str(rotulo_patamar).strip()
+            else "Patamar Ativo: I(t)/I(t₀)"
+        )
 
-    ax1.axhline(1.0, color="#666666", linestyle="--", linewidth=0.9, zorder=1)
-    ax1.plot(t_pat, y_norm_pat, color=cor_pat, linewidth=lw, label=rot_pat, zorder=3)
+        ax1.axhline(1.0, color="#666666", linestyle="--", linewidth=0.9, zorder=1)
+        ax1.plot(t_pat, y_norm_pat, color=cor_pat, linewidth=lw, label=rot_pat, zorder=3)
 
-    ax2.axhline(0.0, color="#666666", linestyle="--", linewidth=0.9, zorder=1)
-    ax2.plot(t_pat, y_var_pat, color=cor_var, linewidth=lw, label="Variação Acumulada (%)", zorder=3)
+        ax2.axhline(0.0, color="#666666", linestyle="--", linewidth=0.9, zorder=1)
+        ax2.plot(t_pat, y_var_pat, color=cor_var, linewidth=lw, label="Variação Acumulada (%)", zorder=3)
 
-    if exibir_bruto_zero_v and int(res_estab.get("n_pontos_excluidos", 0)) > 0:
-        mask_exc = ~np.asarray(res_estab["mask_calc"], dtype=bool)
-        if np.any(mask_exc):
-            t_exc = np.asarray(res_estab["t_full"], dtype=float)[mask_exc] / fator_t
-            yn_exc = np.asarray(res_estab["i_norm_full"], dtype=float)[mask_exc]
-            yv_exc = np.asarray(res_estab["variacao_acumulada_pct_full"], dtype=float)[mask_exc]
-            ax1.plot(t_exc, yn_exc, "x", color="#C0392B", markersize=max(5.5, ms * 1.2), label="Ponto 0 V (excluído do cálculo)", zorder=5)
-            ax2.plot(t_exc, yv_exc, "x", color="#C0392B", markersize=max(5.5, ms * 1.2), label="Ponto 0 V (excluído do cálculo)", zorder=5)
+        if exibir_bruto_zero_v and int(res_estab.get("n_pontos_excluidos", 0)) > 0:
+            mask_exc = ~np.asarray(res_estab["mask_calc"], dtype=bool)
+            if np.any(mask_exc):
+                t_exc = np.asarray(res_estab["t_full"], dtype=float)[mask_exc] / fator_t
+                yn_exc = np.asarray(res_estab["i_norm_full"], dtype=float)[mask_exc]
+                yv_exc = np.asarray(res_estab["variacao_acumulada_pct_full"], dtype=float)[mask_exc]
+                m_exc_fin = np.isfinite(t_exc) & np.isfinite(yn_exc) & np.isfinite(yv_exc)
+                if np.any(m_exc_fin):
+                    ax1.plot(t_exc[m_exc_fin], yn_exc[m_exc_fin], "x", color="#C0392B", markersize=max(5.5, ms * 1.2), label="Ponto 0 V (excluído do cálculo)", zorder=5)
+                    ax2.plot(t_exc[m_exc_fin], yv_exc[m_exc_fin], "x", color="#C0392B", markersize=max(5.5, ms * 1.2), label="Ponto 0 V (excluído do cálculo)", zorder=5)
 
-    aplicar_estilo_figura(
-        fig,
-        ax1,
-        cfg_plot,
-        xlabel="",
-        ylabel="Corrente Normalizada, I(t)/I(t₀)",
-        titulo=titulo,
-        legenda_loc="best",
-    )
-    aplicar_estilo_figura(
-        fig,
-        ax2,
-        cfg_plot,
-        xlabel=xlabel,
-        ylabel="Variação Acumulada (%)",
-        legenda_loc="best",
-    )
-    fig.tight_layout()
-    return fig
+        aplicar_estilo_figura(
+            fig,
+            ax1,
+            cfg_plot,
+            xlabel="",
+            ylabel="Corrente Normalizada, I(t)/I(t₀)",
+            titulo=titulo,
+            legenda_loc="best",
+        )
+        aplicar_estilo_figura(
+            fig,
+            ax2,
+            cfg_plot,
+            xlabel=xlabel,
+            ylabel="Variação Acumulada (%)",
+            legenda_loc="best",
+        )
+        fig.tight_layout()
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise
 
 
 def plotar_dinamica_it(
@@ -506,47 +620,51 @@ def plotar_dinamica_it(
         figsize=(float(cfg_plot.get("fig_w", 7.8)), float(cfg_plot.get("fig_h", 5.4)) * 1.15),
         dpi=150,
     )
-    lw, ms = estilo_serie_cfg(cfg_plot)
-    cor_i = str(cor_corrente) if cor_corrente else cor_da_paleta(0, cfg_plot)
-    rot_i = (
-        str(rotulo_corrente).strip()
-        if rotulo_corrente is not None and str(rotulo_corrente).strip()
-        else "Corrente, I(t)"
-    )
+    try:
+        lw, ms = estilo_serie_cfg(cfg_plot)
+        cor_i = str(cor_corrente) if cor_corrente else cor_da_paleta(0, cfg_plot)
+        rot_i = (
+            str(rotulo_corrente).strip()
+            if rotulo_corrente is not None and str(rotulo_corrente).strip()
+            else "Corrente, I(t)"
+        )
 
-    ax1.plot(t_plot, i_plot, color=cor_i, linewidth=lw, label=rot_i, zorder=3)
-    if mostrar_extremos:
-        t_pk = np.asarray(res_din.get("t_picos", []), dtype=float)
-        i_pk = np.asarray(res_din.get("i_picos", []), dtype=float)
-        t_vl = np.asarray(res_din.get("t_vales", []), dtype=float)
-        i_vl = np.asarray(res_din.get("i_vales", []), dtype=float)
-        if len(t_pk) > 0:
-            ax1.plot(t_pk / fator_t, i_pk * fator_i, "^", color="#D35400", markersize=max(5.5, ms * 1.1), label=f"Picos ({len(t_pk)})", zorder=5)
-        if len(t_vl) > 0:
-            ax1.plot(t_vl / fator_t, i_vl * fator_i, "v", color="#1F618D", markersize=max(5.5, ms * 1.1), label=f"Vales ({len(t_vl)})", zorder=5)
+        ax1.plot(t_plot, i_plot, color=cor_i, linewidth=lw, label=rot_i, zorder=3)
+        if mostrar_extremos:
+            t_pk = np.asarray(res_din.get("t_picos", []), dtype=float)
+            i_pk = np.asarray(res_din.get("i_picos", []), dtype=float)
+            t_vl = np.asarray(res_din.get("t_vales", []), dtype=float)
+            i_vl = np.asarray(res_din.get("i_vales", []), dtype=float)
+            if len(t_pk) > 0:
+                ax1.plot(t_pk / fator_t, i_pk * fator_i, "^", color="#D35400", markersize=max(5.5, ms * 1.1), label=f"Picos ({len(t_pk)})", zorder=5)
+            if len(t_vl) > 0:
+                ax1.plot(t_vl / fator_t, i_vl * fator_i, "v", color="#1F618D", markersize=max(5.5, ms * 1.1), label=f"Vales ({len(t_vl)})", zorder=5)
 
-    ax2.axhline(0.0, color="#666666", linestyle="--", linewidth=0.9, zorder=1)
-    ax2.plot(t_plot, didt_plot, color=cor_da_paleta(2, cfg_plot), linewidth=lw, label="Taxa de variação, dI/dt", zorder=3)
+        ax2.axhline(0.0, color="#666666", linestyle="--", linewidth=0.9, zorder=1)
+        ax2.plot(t_plot, didt_plot, color=cor_da_paleta(2, cfg_plot), linewidth=lw, label="Taxa de variação, dI/dt", zorder=3)
 
-    aplicar_estilo_figura(
-        fig,
-        ax1,
-        cfg_plot,
-        xlabel="",
-        ylabel=f"Corrente, I ({unid_rot})",
-        titulo=titulo,
-        legenda_loc="best",
-    )
-    aplicar_estilo_figura(
-        fig,
-        ax2,
-        cfg_plot,
-        xlabel=xlabel,
-        ylabel=f"Derivada, dI/dt ({unid_rot}/s)",
-        legenda_loc="best",
-    )
-    fig.tight_layout()
-    return fig
+        aplicar_estilo_figura(
+            fig,
+            ax1,
+            cfg_plot,
+            xlabel="",
+            ylabel=f"Corrente, I ({unid_rot})",
+            titulo=titulo,
+            legenda_loc="best",
+        )
+        aplicar_estilo_figura(
+            fig,
+            ax2,
+            cfg_plot,
+            xlabel=xlabel,
+            ylabel=f"Derivada, dI/dt ({unid_rot}/s)",
+            legenda_loc="best",
+        )
+        fig.tight_layout()
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise
 
 
 # ==============================================================================

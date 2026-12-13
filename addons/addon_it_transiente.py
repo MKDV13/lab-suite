@@ -38,6 +38,7 @@ from core.it_core import (
     analisar_estabilidade_it,
     analisar_fotoresposta_it,
     converter_corrente_foto_para_eixo_y,
+    detectar_transitorio_inicial_it,
     extrair_coluna_tensao_it,
     montar_tabela_comparativa_fotoresposta,
     plotar_comparacao_fotoresposta_it,
@@ -116,6 +117,190 @@ _MAPA_COV_COLUNAS: Dict[str, Tuple[str, str]] = {
 }
 
 
+def _filtrar_metricas_finitas_it(metricas: Mapping[str, Any]) -> Dict[str, Any]:
+    """Preserva bool/int/str e omite escalares float não finitos no registro/lote."""
+    limpo: Dict[str, Any] = {}
+    for chave, valor in metricas.items():
+        if isinstance(valor, (bool, np.bool_)):
+            limpo[str(chave)] = bool(valor)
+        elif isinstance(valor, (int, np.integer)):
+            limpo[str(chave)] = int(valor)
+        elif isinstance(valor, str):
+            limpo[str(chave)] = valor
+        else:
+            try:
+                fv = float(valor)
+            except (TypeError, ValueError):
+                continue
+            if np.isfinite(fv):
+                limpo[str(chave)] = fv
+    return limpo
+
+
+def _fmt_metrica_cientifica_it(
+    val: Any,
+    casas: int = 3,
+    unidade: str = "",
+    usar_virgula: bool = False,
+) -> str:
+    try:
+        fv = float(val)
+    except (TypeError, ValueError):
+        return "—"
+    if not np.isfinite(fv):
+        return "—"
+    txt = fmt_cientifico(fv, casas, None, usar_virgula)
+    return f"{txt} {unidade}".strip() if unidade else txt
+
+
+def _fmt_metrica_num_it(
+    val: Any,
+    casas: int = 2,
+    sufixo: str = "",
+    usar_virgula: bool = False,
+) -> str:
+    try:
+        fv = float(val)
+    except (TypeError, ValueError):
+        return "—"
+    if not np.isfinite(fv):
+        return "—"
+    txt = fmt_num(fv, casas, usar_virgula)
+    return f"{txt} {sufixo}".strip() if sufixo else txt
+
+
+def _resolver_t0_referencia_it(
+    t_sec: np.ndarray,
+    info_escala: Optional[Mapping[str, Any]],
+    fator_t_in_sec: float = 1.0,
+) -> float:
+    """
+    Resolve `t₀` preservando o instante inicial bruto mesmo quando os primeiros pontos
+    da corrente foram `OFLO`/não finitos (evita deslocar o eixo temporal).
+    """
+    t_arr = np.asarray(t_sec, dtype=float)
+    t_fin = t_arr[np.isfinite(t_arr)]
+    t_primeiro_valido = float(t_fin[0]) if len(t_fin) > 0 else 0.0
+    if info_escala is not None and "t0_bruto" in info_escala:
+        try:
+            t0_b = float(info_escala["t0_bruto"]) * float(fator_t_in_sec)
+            if np.isfinite(t0_b) and t0_b <= t_primeiro_valido:
+                return t0_b
+        except (TypeError, ValueError):
+            pass
+    return t_primeiro_valido
+
+
+def _preparar_serie_temporal_it(
+    df_it: pd.DataFrame,
+    info_escala: Optional[Mapping[str, Any]],
+    *,
+    fator_t_in_sec: float = 1.0,
+    fator_i_si: float = 1.0,
+    v_raw: Optional[np.ndarray] = None,
+    zerar_t0: bool = True,
+    descartar_ultimo: bool = False,
+    isolar_pico_inicial: bool = False,
+) -> Tuple[np.ndarray, np.ndarray, Optional[np.ndarray], Dict[str, Any]]:
+    """
+    Normaliza `(t_sec, i_si, v)` preservando o alinhamento temporal em caso de `OFLO`
+    ou pico inicial de chaveamento sem deslocar os timestamps originais.
+    """
+    t_raw = df_it["Time_raw"].to_numpy(dtype=float) * float(fator_t_in_sec)
+    i_raw = df_it["Current_raw"].to_numpy(dtype=float) * float(fator_i_si)
+    v_arr = np.asarray(v_raw, dtype=float).copy() if v_raw is not None and len(v_raw) == len(t_raw) else None
+
+    mask_fin = np.isfinite(t_raw) & np.isfinite(i_raw)
+    t_sec = t_raw[mask_fin].copy()
+    i_si = i_raw[mask_fin].copy()
+    v_out = v_arr[mask_fin].copy() if v_arr is not None else None
+
+    if descartar_ultimo and len(t_sec) > 3:
+        t_sec = t_sec[:-1]
+        i_si = i_si[:-1]
+        if v_out is not None:
+            v_out = v_out[:-1]
+
+    t0_ref_s = _resolver_t0_referencia_it(t_sec, info_escala, fator_t_in_sec)
+    if zerar_t0 and len(t_sec) > 0:
+        t_sec = t_sec - t0_ref_s
+
+    pico_info = detectar_transitorio_inicial_it(t_sec, i_si)
+    pico_isolado = False
+    if isolar_pico_inicial and pico_info["tem_pico_inicial"]:
+        mask_sem = pico_info["mask_sem_pico_inicial"]
+        if int(np.sum(mask_sem)) >= 3:
+            t_sec = t_sec[mask_sem]
+            i_si = i_si[mask_sem]
+            if v_out is not None:
+                v_out = v_out[mask_sem]
+            pico_isolado = True
+
+    diag = {
+        "t0_ref_s": float(t0_ref_s),
+        "n_oflo_descartados": int(info_escala.get("n_oflo_descartados", 0)) if info_escala else 0,
+        "n_nao_finitos_descartados": int(info_escala.get("n_nao_finitos_descartados", 0)) if info_escala else 0,
+        "n_oflo_iniciais": int(info_escala.get("n_oflo_iniciais", 0)) if info_escala else 0,
+        "t_nao_finitos": list(info_escala.get("t_nao_finitos", [])) if info_escala else [],
+        "tem_pico_inicial": bool(pico_info["tem_pico_inicial"]),
+        "n_picos_iniciais": int(pico_info["n_picos_iniciais"]),
+        "t_inicio_estavel_s": float(pico_info["t_inicio_estavel_s"]),
+        "amplitude_pico_a": float(pico_info["amplitude_pico_a"]),
+        "pico_inicial_isolado": pico_isolado,
+    }
+    return t_sec, i_si, v_out, diag
+
+
+def _digest_dados_it(series: Sequence[Tuple[np.ndarray, np.ndarray]]) -> str:
+    """Digest determinístico dos arrays (t, i) para invalidação de cache `.zip`."""
+    h = hashlib.sha1()
+    for t_arr, i_arr in series or ():
+        ta = np.ascontiguousarray(np.asarray(t_arr, dtype=np.float64))
+        ia = np.ascontiguousarray(np.asarray(i_arr, dtype=np.float64))
+        h.update(ta.tobytes())
+        h.update(b"|")
+        h.update(ia.tobytes())
+        h.update(b"\n")
+    return h.hexdigest()[:16]
+
+
+def _montar_assinatura_zip_it(
+    series_cfg: Sequence[Mapping[str, Any]],
+    dados_series: Sequence[Tuple[np.ndarray, np.ndarray]],
+    opcoes_parser: Optional[OpcoesParser],
+    cfg_efetivo: Mapping[str, Any],
+    *extras: Any,
+) -> str:
+    """Assinatura completa do cache `.zip` incluindo arrays, séries, parser e `cfg_efetivo`."""
+    partes = [
+        f"{s.get('nome_original')}|{s.get('rotulo')}|{s.get('cor')}" for s in (series_cfg or ())
+    ]
+    partes.extend(
+        [
+            _digest_dados_it(dados_series),
+            str(opcoes_parser.to_cache_tuple()) if opcoes_parser is not None else "",
+            str(cfg_efetivo.get("preset_id")),
+            str(cfg_efetivo.get("palette_id")),
+            str(cfg_efetivo.get("export_fmt")),
+            str(cfg_efetivo.get("export_dpi")),
+            str(cfg_efetivo.get("csv_br")),
+            str(cfg_efetivo.get("usar_virgula")),
+            str(cfg_efetivo.get("fig_w")),
+            str(cfg_efetivo.get("fig_h")),
+            str(cfg_efetivo.get("font_family")),
+            str(cfg_efetivo.get("font_labels")),
+            str(cfg_efetivo.get("font_ticks")),
+            str(cfg_efetivo.get("font_legend")),
+            str(cfg_efetivo.get("grid_style")),
+            str(cfg_efetivo.get("tick_dir")),
+            str(cfg_efetivo.get("transparent_bg")),
+            str(cfg_efetivo.get("legend_mode")),
+        ]
+    )
+    partes.extend(str(x) for x in extras)
+    return hashlib.sha1("|".join(partes).encode("utf-8")).hexdigest()[:12]
+
+
 def _calc_cov_pct(valores) -> float:
     """Calcula CoV (%) = (std_amostral / |media|) * 100 com proteção para poucos pontos ou média nula."""
     arr = np.asarray(valores, dtype=float)
@@ -151,15 +336,17 @@ def _calcular_covs_bloco(
         prox_ini = janelas_exibir[idx_j + 1][0] if (idx_j + 1) < len(janelas_exibir) else t_max_corte
 
         mask_pre = (t_plot >= j_ini - 0.35 * dur_pulso) & (t_plot <= j_ini)
-        if np.sum(mask_pre) >= 3:
-            pts_pre = i_amp_si[mask_pre]
+        pts_pre = i_amp_si[mask_pre]
+        pts_pre = pts_pre[np.isfinite(pts_pre)]
+        if len(pts_pre) >= 3:
             med_pre = float(np.mean(pts_pre))
             if not np.isclose(med_pre, 0.0, atol=1e-18):
                 ruidos_pre.append(float((np.std(pts_pre, ddof=1) / abs(med_pre)) * 100.0))
 
         mask_purga = (t_plot >= j_fim) & (t_plot <= prox_ini)
-        if np.sum(mask_purga) >= 3:
-            pts_pur = i_amp_si[mask_purga]
+        pts_pur = i_amp_si[mask_purga]
+        pts_pur = pts_pur[np.isfinite(pts_pur)]
+        if len(pts_pur) >= 3:
             med_pur = float(np.mean(pts_pur))
             if not np.isclose(med_pur, 0.0, atol=1e-18):
                 ruidos_purga.append(float((np.std(pts_pur, ddof=1) / abs(med_pur)) * 100.0))
@@ -217,19 +404,26 @@ def _estimar_curva_drift(
     """
     Estima a linha de base lenta B(t) em Amperes para remoção opcional de deriva.
     """
-    if modo_drift.startswith("Desativada") or len(t_arr) < 4:
+    t_in = np.asarray(t_arr, dtype=float)
+    i_in = np.asarray(i_si, dtype=float)
+    mask_fin = np.isfinite(t_in) & np.isfinite(i_in)
+    if modo_drift.startswith("Desativada") or int(np.sum(mask_fin)) < 4:
         return None
 
-    t_min, t_max = float(t_arr[0]), float(t_arr[-1])
+    t_arr_f = t_in[mask_fin]
+    i_si_f = i_in[mask_fin]
+    t_min, t_max = float(t_arr_f[0]), float(t_arr_f[-1])
 
     if modo_drift.startswith("Reta Simples"):
-        n_borda = max(2, min(10, len(t_arr) // 20))
-        t_a, i_a = float(np.mean(t_arr[:n_borda])), float(np.median(i_si[:n_borda]))
-        t_b, i_b = float(np.mean(t_arr[-n_borda:])), float(np.median(i_si[-n_borda:]))
+        n_borda = max(2, min(10, len(t_arr_f) // 20))
+        t_a, i_a = float(np.mean(t_arr_f[:n_borda])), float(np.median(i_si_f[:n_borda]))
+        t_b, i_b = float(np.mean(t_arr_f[-n_borda:])), float(np.median(i_si_f[-n_borda:]))
         if abs(t_b - t_a) < 1e-12:
-            return np.full_like(i_si, i_a)
-        slope = (i_b - i_a) / (t_b - t_a)
-        return i_a + slope * (t_arr - t_a)
+            out = np.full_like(i_in, i_a)
+        else:
+            slope = (i_b - i_a) / (t_b - t_a)
+            out = i_a + slope * (t_in - t_a)
+        return out if np.all(np.isfinite(out[mask_fin])) else None
 
     janelas_ord = sorted([(a, b) for (a, b) in janelas_gas if b > t_min and a < t_max], key=lambda x: x[0])
 
@@ -238,53 +432,54 @@ def _estimar_curva_drift(
         is_anc = []
         for j_ini, j_fim in janelas_ord:
             larg = max(1e-6, j_fim - j_ini)
-            mask_pre = (t_arr >= j_ini - 0.30 * larg) & (t_arr <= j_ini)
+            mask_pre = (t_arr_f >= j_ini - 0.30 * larg) & (t_arr_f <= j_ini)
             if np.any(mask_pre):
-                ts_anc.append(float(np.median(t_arr[mask_pre])))
-                is_anc.append(float(np.median(i_si[mask_pre])))
+                ts_anc.append(float(np.median(t_arr_f[mask_pre])))
+                is_anc.append(float(np.median(i_si_f[mask_pre])))
         ult_fim = janelas_ord[-1][1]
         if t_max - ult_fim > 0.25 * (janelas_ord[-1][1] - janelas_ord[-1][0]):
-            mask_fim = t_arr >= (t_max - 0.20 * (t_max - ult_fim))
+            mask_fim = t_arr_f >= (t_max - 0.20 * (t_max - ult_fim))
             if np.any(mask_fim):
-                ts_anc.append(float(np.median(t_arr[mask_fim])))
-                is_anc.append(float(np.median(i_si[mask_fim])))
+                ts_anc.append(float(np.median(t_arr_f[mask_fim])))
+                is_anc.append(float(np.median(i_si_f[mask_fim])))
 
         if len(ts_anc) >= 2:
             ts_np = np.array(ts_anc, dtype=float)
             is_np = np.array(is_anc, dtype=float)
-            base_interp = np.interp(t_arr, ts_np, is_np)
+            base_interp = np.interp(t_in, ts_np, is_np)
             s_esq = (is_np[1] - is_np[0]) / max(1e-12, ts_np[1] - ts_np[0])
-            mask_esq = t_arr < ts_np[0]
-            base_interp[mask_esq] = is_np[0] + s_esq * (t_arr[mask_esq] - ts_np[0])
+            mask_esq = t_in < ts_np[0]
+            base_interp[mask_esq] = is_np[0] + s_esq * (t_in[mask_esq] - ts_np[0])
             s_dir = (is_np[-1] - is_np[-2]) / max(1e-12, ts_np[-1] - ts_np[-2])
-            mask_dir = t_arr > ts_np[-1]
-            base_interp[mask_dir] = is_np[-1] + s_dir * (t_arr[mask_dir] - ts_np[-1])
-            return base_interp
+            mask_dir = t_in > ts_np[-1]
+            base_interp[mask_dir] = is_np[-1] + s_dir * (t_in[mask_dir] - ts_np[-1])
+            return base_interp if np.all(np.isfinite(base_interp[mask_fin])) else None
 
-    mask_estavel = np.zeros(len(t_arr), dtype=bool)
+    mask_estavel = np.zeros(len(t_arr_f), dtype=bool)
     if not janelas_ord:
         mask_estavel[:] = True
     else:
-        mask_estavel |= t_arr <= janelas_ord[0][0]
+        mask_estavel |= t_arr_f <= janelas_ord[0][0]
         for idx_j in range(len(janelas_ord)):
             p_ini = janelas_ord[idx_j][1]
             p_fim = janelas_ord[idx_j + 1][0] if (idx_j + 1) < len(janelas_ord) else t_max
             if p_fim > p_ini:
                 t_estab = p_ini + 0.60 * (p_fim - p_ini)
-                mask_estavel |= (t_arr >= t_estab) & (t_arr <= p_fim)
+                mask_estavel |= (t_arr_f >= t_estab) & (t_arr_f <= p_fim)
 
     if np.sum(mask_estavel) < 4:
         mask_estavel[:] = True
         for j_ini, j_fim in janelas_ord:
-            mask_estavel &= ~((t_arr >= j_ini) & (t_arr <= j_fim))
+            mask_estavel &= ~((t_arr_f >= j_ini) & (t_arr_f <= j_fim))
 
-    if np.sum(mask_estavel) < 3:
+    if np.sum(mask_estavel) < 3 or float(np.ptp(t_arr_f[mask_estavel])) <= 1e-12:
         return None
 
     grau = 2 if "Grau 2" in modo_drift else 1
-    t_cent = t_arr - t_min
-    coefs = np.polyfit(t_cent[mask_estavel], i_si[mask_estavel], deg=grau)
-    return np.polyval(coefs, t_cent)
+    t_cent_fit = t_arr_f - t_min
+    coefs = np.polyfit(t_cent_fit[mask_estavel], i_si_f[mask_estavel], deg=grau)
+    out = np.polyval(coefs, t_in - t_min)
+    return out if np.all(np.isfinite(out[mask_fin])) else None
 
 
 def _calcular_ciclos(
@@ -302,47 +497,58 @@ def _calcular_ciclos(
     pontos_t90_plot = []
     pontos_trec_plot = []
 
+    t_in = np.asarray(t_plot, dtype=float)
+    i_in = np.asarray(i_amp_si, dtype=float)
+    y_in = np.asarray(y_it, dtype=float)
+    mask_fin = np.isfinite(t_in) & np.isfinite(i_in) & np.isfinite(y_in)
+    t_f = t_in[mask_fin]
+    i_f = i_in[mask_fin]
+    y_f = y_in[mask_fin]
+    if len(t_f) < 2:
+        return metricas_ciclos, pontos_t90_plot, pontos_trec_plot
+
     for idx_j, (j_ini, j_fim) in enumerate(janelas_validas):
         dur_pulso = max(1e-6, j_fim - j_ini)
         prox_ini = janelas_validas[idx_j + 1][0] if (idx_j + 1) < len(janelas_validas) else t_max_corte
 
-        mask_pre = (t_plot >= j_ini - 0.35 * dur_pulso) & (t_plot <= j_ini)
-        mask_pulso = (t_plot >= j_ini) & (t_plot <= j_fim)
-        mask_purga = (t_plot >= j_fim) & (t_plot <= prox_ini)
+        mask_pre = (t_f >= j_ini - 0.35 * dur_pulso) & (t_f <= j_ini)
+        mask_pulso = (t_f >= j_ini) & (t_f <= j_fim)
+        mask_purga = (t_f >= j_fim) & (t_f <= prox_ini)
 
         if not (np.any(mask_pre) and np.any(mask_pulso)):
             continue
 
-        pts_pre_c = i_amp_si[mask_pre]
+        pts_pre_c = i_f[mask_pre]
         i_base_c = float(np.median(pts_pre_c[-min(len(pts_pre_c), 5):]))
 
-        t_pulso = t_plot[mask_pulso]
-        i_pulso = i_amp_si[mask_pulso]
+        t_pulso = t_f[mask_pulso]
+        i_pulso = i_f[mask_pulso]
 
         idx_ext = int(np.argmax(np.abs(i_pulso - i_base_c)))
         i_pico_c = float(i_pulso[idx_ext])
         delta_i_ua = (i_pico_c - i_base_c) * 1e6
-        sens_pct = ((i_pico_c - i_base_c) / abs(i_base_c)) * 100.0 if abs(i_base_c) > 1e-18 else np.nan
+        sens_pct = ((i_pico_c - i_base_c) / abs(i_base_c)) * 100.0 if (np.isfinite(i_base_c) and abs(i_base_c) > 1e-18) else np.nan
 
         t90_plot_unid = np.nan
-        if abs(i_pico_c - i_base_c) > 1e-18:
+        if np.isfinite(i_pico_c) and np.isfinite(i_base_c) and abs(i_pico_c - i_base_c) > 1e-18:
             progresso_resp = (i_pulso - i_base_c) / (i_pico_c - i_base_c)
             t90_plot_unid = _interpolar_tempo_90(t_pulso, progresso_resp, nivel=0.90)
             if np.isfinite(t90_plot_unid):
                 t_abs_90 = float(t_pulso[0]) + t90_plot_unid
-                y_abs_90 = float(np.interp(t_abs_90, t_plot, y_it))
-                pontos_t90_plot.append((t_abs_90, y_abs_90))
+                y_abs_90 = float(np.interp(t_abs_90, t_f, y_f))
+                if np.isfinite(t_abs_90) and np.isfinite(y_abs_90):
+                    pontos_t90_plot.append((t_abs_90, y_abs_90))
 
         trec90_plot_unid = np.nan
         taxa_rec_pct = np.nan
         if np.any(mask_purga) and np.sum(mask_purga) >= 2:
-            t_purga = t_plot[mask_purga]
-            i_purga = i_amp_si[mask_purga]
+            t_purga = t_f[mask_purga]
+            i_purga = i_f[mask_purga]
             i_off = float(i_purga[0])
             i_fim_purga = float(np.median(i_purga[-min(len(i_purga), 4):]))
 
             desvio_off = i_off - i_base_c
-            if abs(desvio_off) > 1e-18:
+            if np.isfinite(desvio_off) and abs(desvio_off) > 1e-18:
                 taxa_rec_pct = float(((i_off - i_fim_purga) / desvio_off) * 100.0)
 
             if criterio_trec.startswith("90% de retorno à base"):
@@ -350,21 +556,22 @@ def _calcular_ciclos(
             else:
                 denom_rec = i_fim_purga - i_off
 
-            if abs(denom_rec) > 1e-18:
+            if np.isfinite(denom_rec) and abs(denom_rec) > 1e-18:
                 progresso_rec = (i_purga - i_off) / denom_rec
                 trec90_plot_unid = _interpolar_tempo_90(t_purga, progresso_rec, nivel=0.90)
                 if np.isfinite(trec90_plot_unid):
                     t_abs_rec = float(t_purga[0]) + trec90_plot_unid
-                    y_abs_rec = float(np.interp(t_abs_rec, t_plot, y_it))
-                    pontos_trec_plot.append((t_abs_rec, y_abs_rec))
+                    y_abs_rec = float(np.interp(t_abs_rec, t_f, y_f))
+                    if np.isfinite(t_abs_rec) and np.isfinite(y_abs_rec):
+                        pontos_trec_plot.append((t_abs_rec, y_abs_rec))
 
         metricas_ciclos.append(
             {
                 "Ciclo": idx_j + 1,
                 f"Pulso ({sigla_t_plot})": f"{j_ini:g} – {j_fim:g}",
-                "I_base (µA)": round(i_base_c * 1e6, 3),
-                "I_pico (µA)": round(i_pico_c * 1e6, 3),
-                "ΔI (µA)": round(delta_i_ua, 3),
+                "I_base (µA)": round(i_base_c * 1e6, 3) if np.isfinite(i_base_c) else np.nan,
+                "I_pico (µA)": round(i_pico_c * 1e6, 3) if np.isfinite(i_pico_c) else np.nan,
+                "ΔI (µA)": round(delta_i_ua, 3) if np.isfinite(delta_i_ua) else np.nan,
                 "Sensib. ΔI/I₀ (%)": round(sens_pct, 2) if np.isfinite(sens_pct) else np.nan,
                 "t90 (s)": round(t90_plot_unid * fator_plot_para_seg, 2) if np.isfinite(t90_plot_unid) else np.nan,
                 "t_rec90 (s)": round(trec90_plot_unid * fator_plot_para_seg, 2) if np.isfinite(trec90_plot_unid) else np.nan,
@@ -450,12 +657,17 @@ def _it_lote_calcular_arquivo(arq: Any, params: Dict[str, Any]) -> List[Any]:
     if unid_i not in IT_UNIDADES_I or unid_t_in not in IT_UNIDADES_T or unid_t_plot not in IT_UNIDADES_T:
         raise ValueError("Unidade de corrente ou de tempo inválida nos parâmetros de I×t.")
 
-    t_sec = df_it["Time_raw"].values.astype(float) * IT_UNIDADES_T[unid_t_in]
-    i_bruta = df_it["Current_raw"].values.astype(float)
-    if bool(params.get("descartar_ultimo", True)) and len(t_sec) > 3:
-        t_sec, i_bruta = t_sec[:-1], i_bruta[:-1]
-    if bool(params.get("zerar_t0", True)) and len(t_sec) > 0:
-        t_sec = t_sec - t_sec[0]
+    t_sec, i_bruta_si, _, diag_prep = _preparar_serie_temporal_it(
+        df_it,
+        info_escala,
+        fator_t_in_sec=IT_UNIDADES_T[unid_t_in],
+        fator_i_si=IT_UNIDADES_I[unid_i],
+        zerar_t0=bool(params.get("zerar_t0", True)),
+        descartar_ultimo=bool(params.get("descartar_ultimo", True)),
+        isolar_pico_inicial=False,
+    )
+    if len(t_sec) < 3:
+        raise ValueError("Menos de 3 pontos finitos encontrados na série I×t.")
     fator_plot_para_seg = IT_UNIDADES_T[unid_t_plot]
     t_plot_full = t_sec / fator_plot_para_seg
     limite_padrao_x = {"min": 17.0, "h": 17.0 / 60.0, "s": 17.0 * 60.0}[unid_t_plot]
@@ -470,7 +682,7 @@ def _it_lote_calcular_arquivo(arq: Any, params: Dict[str, Any]) -> List[Any]:
     if len(t_plot) < 3:
         raise ValueError("A janela temporal selecionada tem menos de 3 pontos.")
 
-    i_amp_orig = i_bruta[mask_t] * IT_UNIDADES_I[unid_i]
+    i_amp_orig = i_bruta_si[mask_t]
     janelas_validas = sorted(
         [(a, b) for (a, b) in _it_lote_janelas(params) if b > t_min_corte and a < t_max_corte],
         key=lambda par: par[0],
@@ -531,6 +743,21 @@ def _it_lote_calcular_arquivo(arq: Any, params: Dict[str, Any]) -> List[Any]:
             f"{arq.nome}: unidade de corrente escolhida ({unid_i}) difere da sugerida pelo arquivo "
             f"({str(info_escala['unidade_sugerida']).split(' ')[0]})."
         )
+    if diag_prep["n_oflo_descartados"] > 0:
+        avisos.append(
+            f"{arq.nome}: {diag_prep['n_oflo_descartados']} leitura(s) de sobrecarga (OFLO/OVLD) removida(s) "
+            "mantendo a âncora temporal original."
+        )
+    elif diag_prep["n_nao_finitos_descartados"] > 0:
+        avisos.append(
+            f"{arq.nome}: {diag_prep['n_nao_finitos_descartados']} ponto(s) não finito(s) ignorado(s) "
+            "mantendo o eixo temporal."
+        )
+    if diag_prep["tem_pico_inicial"]:
+        avisos.append(
+            f"{arq.nome}: detectado pico inicial de chaveamento/assentamento nos primeiros "
+            f"{diag_prep['n_picos_iniciais']} ponto(s)."
+        )
     meta = {
         "arquivo": arq.nome,
         "unidade_corrente_bruta": unid_i,
@@ -551,7 +778,15 @@ def _it_lote_calcular_arquivo(arq: Any, params: Dict[str, Any]) -> List[Any]:
         "pt90": pt90,
         "ptrec": ptrec,
     }
-    return [SubResultado(metricas=metricas, unidades=dict(_UNIDADES_IT), meta=meta, dados=dados, avisos=avisos)]
+    return [
+        SubResultado(
+            metricas=_filtrar_metricas_finitas_it(metricas),
+            unidades=dict(_UNIDADES_IT),
+            meta=meta,
+            dados=dados,
+            avisos=avisos,
+        )
+    ]
 
 
 def _it_lote_calcular(grupo: List[Any], params: Dict[str, Any]) -> List[Any]:
@@ -573,22 +808,29 @@ def _it_lote_figura(sub: Any, id_saida: str, cfg_plot: dict) -> Figure:
     d = sub.dados
     sigla = d["sigla_t"]
     fig, ax = nova_figura_origin(cfg_plot, _it_lbl_x(sigla), "Corrente, I (µA)", labelpad=7)
-    fig.patch.set_facecolor("white")
-    y_ua = d["i"] * 1e6
-    ax.plot(d["t"], y_ua, "-", color="#000000", linewidth=1.4, label="I × t", zorder=3)
-    if d["pt90"]:
-        ax.plot([p[0] for p in d["pt90"]], [p[1] for p in d["pt90"]], "o", color="#D35400", markersize=5.5, label="Ponto t$_{90}$", zorder=5)
-    y_span = max(1e-12, float(np.max(y_ua) - np.min(y_ua)))
-    ax.set_ylim(float(np.min(y_ua)) - 0.10 * y_span, float(np.max(y_ua)) + 0.16 * y_span)
-    t_min_c = float(d.get("t_min", np.min(d["t"])))
-    t_max_c = float(d.get("t_max", np.max(d["t"])))
-    ax.set_xlim(t_min_c, t_max_c)
-    for (ini, fim) in d["janelas"]:
-        if fim > t_min_c and ini < t_max_c:
-            ax.axvspan(max(t_min_c, ini), min(t_max_c, fim), color="#8CA2FF", alpha=0.55, lw=0, zorder=1)
-    legenda_origin(ax, cfg_plot, loc="lower left")
-    fig.tight_layout()
-    return fig
+    try:
+        fig.patch.set_facecolor("white")
+        y_ua = d["i"] * 1e6
+        ax.plot(d["t"], y_ua, "-", color="#000000", linewidth=1.4, label="I × t", zorder=3)
+        if d["pt90"]:
+            ax.plot([p[0] for p in d["pt90"]], [p[1] for p in d["pt90"]], "o", color="#D35400", markersize=5.5, label="Ponto t$_{90}$", zorder=5)
+        y_fin = y_ua[np.isfinite(y_ua)]
+        if len(y_fin) > 0:
+            y_span = max(1e-12, float(np.max(y_fin) - np.min(y_fin)))
+            ax.set_ylim(float(np.min(y_fin)) - 0.10 * y_span, float(np.max(y_fin)) + 0.16 * y_span)
+        t_min_c = float(d.get("t_min", np.nanmin(d["t"])))
+        t_max_c = float(d.get("t_max", np.nanmax(d["t"])))
+        if np.isfinite(t_min_c) and np.isfinite(t_max_c) and t_max_c > t_min_c:
+            ax.set_xlim(t_min_c, t_max_c)
+        for (ini, fim) in d["janelas"]:
+            if fim > t_min_c and ini < t_max_c:
+                ax.axvspan(max(t_min_c, ini), min(t_max_c, fim), color="#8CA2FF", alpha=0.55, lw=0, zorder=1)
+        legenda_origin(ax, cfg_plot, loc="lower left")
+        fig.tight_layout()
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise
 
 
 def _it_lote_figura_grupo(
@@ -600,71 +842,83 @@ def _it_lote_figura_grupo(
     titulo_custom: Optional[str] = None,
 ) -> Figure:
     del id_saida
+    if not series:
+        raise ValueError("Nenhuma série I×t disponível para o gráfico conjunto.")
     from core.lote import aplicar_titulo_se_houver, rotulo_serie_grupo  # noqa: PLC0415
 
     prim = series[0][1].dados
     sigla = prim["sigla_t"]
     fig, ax = nova_figura_origin(cfg_plot, _it_lbl_x(sigla), "Corrente, I (µA)", labelpad=7)
-    fig.patch.set_facecolor("white")
+    try:
+        fig.patch.set_facecolor("white")
 
-    todos_y = []
-    t_mins = []
-    t_maxs = []
-    lw, _ms = estilo_serie_cfg(cfg_plot)
-    for idx, (amostra, sub) in enumerate(series):
-        d = sub.dados
-        y_ua = d["i"] * 1e6
-        todos_y.append(y_ua)
-        t_mins.append(float(d.get("t_min", np.min(d["t"]))))
-        t_maxs.append(float(d.get("t_max", np.max(d["t"]))))
-        ax.plot(
-            d["t"],
-            y_ua,
-            "-",
-            color=cor_da_paleta(idx, cfg_plot),
-            linewidth=max(1.0, lw * 0.95),
-            label=rotulo_serie_grupo(amostra, sub, idx, rotulos_custom),
-            zorder=3,
-        )
+        todos_y = []
+        t_mins = []
+        t_maxs = []
+        lw, _ms = estilo_serie_cfg(cfg_plot)
+        for idx, (amostra, sub) in enumerate(series):
+            d = sub.dados
+            y_ua = d["i"] * 1e6
+            y_f = y_ua[np.isfinite(y_ua)]
+            if len(y_f) > 0:
+                todos_y.append(y_f)
+            t_mins.append(float(d.get("t_min", np.nanmin(d["t"]))))
+            t_maxs.append(float(d.get("t_max", np.nanmax(d["t"]))))
+            ax.plot(
+                d["t"],
+                y_ua,
+                "-",
+                color=cor_da_paleta(idx, cfg_plot),
+                linewidth=max(1.0, lw * 0.95),
+                label=rotulo_serie_grupo(amostra, sub, idx, rotulos_custom),
+                zorder=3,
+            )
 
-    y_concat = np.concatenate(todos_y)
-    y_span = max(1e-12, float(np.max(y_concat) - np.min(y_concat)))
-    y_inf = float(np.min(y_concat)) - 0.10 * y_span
-    y_sup = float(np.max(y_concat)) + 0.16 * y_span
-    t_lim_min = min(t_mins)
-    t_lim_max = max(t_maxs)
-    ax.set_ylim(y_inf, y_sup)
-    ax.set_xlim(t_lim_min, t_lim_max)
+        if todos_y:
+            y_concat = np.concatenate(todos_y)
+            y_span = max(1e-12, float(np.max(y_concat) - np.min(y_concat)))
+            y_inf = float(np.min(y_concat)) - 0.10 * y_span
+            y_sup = float(np.max(y_concat)) + 0.16 * y_span
+            ax.set_ylim(y_inf, y_sup)
+        else:
+            y_inf, y_sup = -1.0, 1.0
+        t_lim_min = min(t_mins)
+        t_lim_max = max(t_maxs)
+        if np.isfinite(t_lim_min) and np.isfinite(t_lim_max) and t_lim_max > t_lim_min:
+            ax.set_xlim(t_lim_min, t_lim_max)
 
-    janelas = prim.get("janelas", [])
-    for (ini, fim) in janelas:
-        if fim > t_lim_min and ini < t_lim_max:
-            ax.axvspan(max(t_lim_min, ini), min(t_lim_max, fim), color="#8CA2FF", alpha=0.55, lw=0, zorder=1)
+        janelas = prim.get("janelas", [])
+        for (ini, fim) in janelas:
+            if fim > t_lim_min and ini < t_lim_max:
+                ax.axvspan(max(t_lim_min, ini), min(t_lim_max, fim), color="#8CA2FF", alpha=0.55, lw=0, zorder=1)
 
-    if janelas:
-        y_topo_txt = y_inf + 0.94 * (y_sup - y_inf)
-        bordas_purga = [t_lim_min]
-        for j_ini, j_fim in janelas:
-            bordas_purga.append(j_ini)
-            bordas_purga.append(j_fim)
-        bordas_purga.append(t_lim_max)
-        for k_b in range(0, len(bordas_purga) - 1, 2):
-            p_a = max(t_lim_min, bordas_purga[k_b])
-            p_b = min(t_lim_max, bordas_purga[k_b + 1])
-            if (p_b - p_a) > 0.03 * (t_lim_max - t_lim_min):
-                ax.text(
-                    (p_a + p_b) / 2.0,
-                    y_topo_txt,
-                    "N$_2$",
-                    ha="center",
-                    va="center",
-                    fontsize=max(7, int(cfg_plot.get("font_ticks", 11)) - 1),
-                )
+        if janelas:
+            y_topo_txt = y_inf + 0.94 * (y_sup - y_inf)
+            bordas_purga = [t_lim_min]
+            for j_ini, j_fim in janelas:
+                bordas_purga.append(j_ini)
+                bordas_purga.append(j_fim)
+            bordas_purga.append(t_lim_max)
+            for k_b in range(0, len(bordas_purga) - 1, 2):
+                p_a = max(t_lim_min, bordas_purga[k_b])
+                p_b = min(t_lim_max, bordas_purga[k_b + 1])
+                if (p_b - p_a) > 0.03 * (t_lim_max - t_lim_min):
+                    ax.text(
+                        (p_a + p_b) / 2.0,
+                        y_topo_txt,
+                        "N$_2$",
+                        ha="center",
+                        va="center",
+                        fontsize=max(7, int(cfg_plot.get("font_ticks", 11)) - 1),
+                    )
 
-    aplicar_titulo_se_houver(ax, titulo_custom, cfg_plot)
-    legenda_origin(ax, cfg_plot, loc="lower left")
-    fig.tight_layout()
-    return fig
+        aplicar_titulo_se_houver(ax, titulo_custom, cfg_plot)
+        legenda_origin(ax, cfg_plot, loc="lower left")
+        fig.tight_layout()
+        return fig
+    except Exception:
+        plt.close(fig)
+        raise
 
 
 def get_batch_spec() -> Any:
@@ -970,7 +1224,7 @@ def _podar_estado_it(
                 removidas += 1
 
     if modo_ativo == _MODO_FOTORESPOSTA_IT:
-        for k_sens in ("it_slider_corte", "it_cov_sel_todos", "it_cov_sel_sem_1o"):
+        for k_sens in ("it_slider_corte", "it_cov_sel_todos", "it_cov_sel_sem_1o", f"{pref_estado}_isolar_pico_ini"):
             if k_sens in st_state:
                 del st_state[k_sens]
                 removidas += 1
@@ -989,7 +1243,7 @@ def _podar_estado_it(
                     removidas += 1
         else:
             removidas += limpar_estado_controle_series(_KEY_SERIES_IT, estado=st_state)
-            for chave_limpar in ("it_slider_corte", "it_cov_sel_todos", "it_cov_sel_sem_1o"):
+            for chave_limpar in ("it_slider_corte", "it_cov_sel_todos", "it_cov_sel_sem_1o", f"{pref_estado}_isolar_pico_ini"):
                 if chave_limpar in st_state:
                     del st_state[chave_limpar]
                     removidas += 1
@@ -1104,97 +1358,104 @@ def _montar_fig_bloco_it(
     series_cfg: Optional[Sequence[Mapping[str, str]]] = None,
 ) -> Figure:
     fig_it, ax_it = nova_figura_origin(cfg_plot, lbl_x_it, lbl_y_it, labelpad=7)
+    try:
+        y_todos_lim = [y_it_b]
+        y_orig_plot: Optional[np.ndarray] = None
+        y_base_plot: Optional[np.ndarray] = None
+        if curva_base_b is not None and mostrar_base_no_grafico:
+            y_orig_plot, _ = converter_si_fn(i_amp_orig_b)
+            y_base_plot, _ = converter_si_fn(curva_base_b)
+            y_todos_lim.extend([y_orig_plot, y_base_plot])
 
-    y_todos_lim = [y_it_b]
-    y_orig_plot: Optional[np.ndarray] = None
-    y_base_plot: Optional[np.ndarray] = None
-    if curva_base_b is not None and mostrar_base_no_grafico:
-        y_orig_plot, _ = converter_si_fn(i_amp_orig_b)
-        y_base_plot, _ = converter_si_fn(curva_base_b)
-        y_todos_lim.extend([y_orig_plot, y_base_plot])
+        if series_cfg:
+            nome_ref = str(nome_canonico_it or "").strip() or legenda_it
+            pts90_filt = [(tx, ty) for (tx, ty) in pontos_t90_plot if t_ini_plot <= tx <= t_max_corte]
+            ptsrec_filt = [(tx, ty) for (tx, ty) in pontos_trec_plot if t_ini_plot <= tx <= t_max_corte]
+            plotou_principal = False
 
-    if series_cfg:
-        nome_ref = str(nome_canonico_it or "").strip() or legenda_it
-        pts90_filt = [(tx, ty) for (tx, ty) in pontos_t90_plot if t_ini_plot <= tx <= t_max_corte]
-        ptsrec_filt = [(tx, ty) for (tx, ty) in pontos_trec_plot if t_ini_plot <= tx <= t_max_corte]
-        plotou_principal = False
-
-        for pos_s, s_cfg in enumerate(series_cfg):
-            orig_s = str(s_cfg.get("nome_original") or "")
-            rot_s = str(s_cfg.get("rotulo") or orig_s)
-            cor_s = str(s_cfg.get("cor") or cor_curva_it)
-            if orig_s == nome_ref:
-                ax_it.plot(t_plot_b, y_it_b, color=cor_s, linewidth=1.4, label=rot_s, zorder=3 + pos_s)
-                plotou_principal = True
-            elif orig_s == _SERIE_IT_BRUTO and y_orig_plot is not None:
-                ax_it.plot(t_plot_b, y_orig_plot, color=cor_s, alpha=0.55, lw=1.0, label=rot_s, zorder=2 + pos_s)
-            elif orig_s == _SERIE_IT_DERIVA and y_base_plot is not None:
-                ax_it.plot(t_plot_b, y_base_plot, "--", color=cor_s, lw=1.2, label=rot_s, zorder=2 + pos_s)
-            elif orig_s == _SERIE_IT_T90 and marcar_pontos_cinetica and pts90_filt:
-                tx90, ty90 = zip(*pts90_filt)
-                ax_it.plot(tx90, ty90, "o", color=cor_s, markersize=5.5, label=rot_s, zorder=4 + pos_s)
-            elif orig_s == _SERIE_IT_TREC90 and marcar_pontos_cinetica and ptsrec_filt:
-                txr, tyr = zip(*ptsrec_filt)
-                ax_it.plot(txr, tyr, "s", color=cor_s, markersize=5.2, label=rot_s, zorder=4 + pos_s)
-
-        if not plotou_principal:
-            ax_it.plot(t_plot_b, y_it_b, color=cor_curva_it, linewidth=1.4, label=legenda_it, zorder=3)
-    else:
-        if y_orig_plot is not None and y_base_plot is not None:
-            ax_it.plot(t_plot_b, y_orig_plot, color="#888888", alpha=0.55, lw=1.0, label=_SERIE_IT_BRUTO, zorder=2)
-            ax_it.plot(t_plot_b, y_base_plot, "--", color="#C0392B", lw=1.2, label=_SERIE_IT_DERIVA, zorder=2)
-
-        lbl_curva_prin = f"{legenda_it} (Drift Corrigido)" if curva_base_b is not None else legenda_it
-        ax_it.plot(t_plot_b, y_it_b, color=cor_curva_it, linewidth=1.4, label=lbl_curva_prin, zorder=3)
-
-        if marcar_pontos_cinetica:
-            if pontos_t90_plot:
-                pts90_filt = [(tx, ty) for (tx, ty) in pontos_t90_plot if t_ini_plot <= tx <= t_max_corte]
-                if pts90_filt:
+            for pos_s, s_cfg in enumerate(series_cfg):
+                orig_s = str(s_cfg.get("nome_original") or "")
+                rot_s = str(s_cfg.get("rotulo") or orig_s)
+                cor_s = str(s_cfg.get("cor") or cor_curva_it)
+                if orig_s == nome_ref:
+                    ax_it.plot(t_plot_b, y_it_b, color=cor_s, linewidth=1.4, label=rot_s, zorder=3 + pos_s)
+                    plotou_principal = True
+                elif orig_s == _SERIE_IT_BRUTO and y_orig_plot is not None:
+                    ax_it.plot(t_plot_b, y_orig_plot, color=cor_s, alpha=0.55, lw=1.0, label=rot_s, zorder=2 + pos_s)
+                elif orig_s == _SERIE_IT_DERIVA and y_base_plot is not None:
+                    ax_it.plot(t_plot_b, y_base_plot, "--", color=cor_s, lw=1.2, label=rot_s, zorder=2 + pos_s)
+                elif orig_s == _SERIE_IT_T90 and marcar_pontos_cinetica and pts90_filt:
                     tx90, ty90 = zip(*pts90_filt)
-                    ax_it.plot(tx90, ty90, "o", color="#D35400", markersize=5.5, label="Ponto t$_{90}$", zorder=5)
-            if pontos_trec_plot:
-                ptsrec_filt = [(tx, ty) for (tx, ty) in pontos_trec_plot if t_ini_plot <= tx <= t_max_corte]
-                if ptsrec_filt:
+                    ax_it.plot(tx90, ty90, "o", color=cor_s, markersize=5.5, label=rot_s, zorder=4 + pos_s)
+                elif orig_s == _SERIE_IT_TREC90 and marcar_pontos_cinetica and ptsrec_filt:
                     txr, tyr = zip(*ptsrec_filt)
-                    ax_it.plot(txr, tyr, "s", color="#1E8449", markersize=5.2, label="Ponto t$_{rec90}$", zorder=5)
+                    ax_it.plot(txr, tyr, "s", color=cor_s, markersize=5.2, label=rot_s, zorder=4 + pos_s)
 
-    y_concat = np.concatenate(y_todos_lim)
-    y_span_it = max(1e-12, float(np.max(y_concat) - np.min(y_concat)))
-    y_lim_inf = float(np.min(y_concat)) - 0.10 * y_span_it
-    y_lim_sup = float(np.max(y_concat)) + 0.16 * y_span_it
-    ax_it.set_ylim(y_lim_inf, y_lim_sup)
-    ax_it.set_xlim(t_ini_plot, t_max_corte)
+            if not plotou_principal:
+                ax_it.plot(t_plot_b, y_it_b, color=cor_curva_it, linewidth=1.4, label=legenda_it, zorder=3)
+        else:
+            if y_orig_plot is not None and y_base_plot is not None:
+                ax_it.plot(t_plot_b, y_orig_plot, color="#888888", alpha=0.55, lw=1.0, label=_SERIE_IT_BRUTO, zorder=2)
+                ax_it.plot(t_plot_b, y_base_plot, "--", color="#C0392B", lw=1.2, label=_SERIE_IT_DERIVA, zorder=2)
 
-    for j_ini, j_fim in janelas_exibir:
-        if j_fim > t_ini_plot and j_ini < t_max_corte:
-            ax_it.axvspan(max(t_ini_plot, j_ini), min(t_max_corte, j_fim), color=cor_faixa_it, alpha=0.55, lw=0, zorder=1)
+            lbl_curva_prin = f"{legenda_it} (Drift Corrigido)" if curva_base_b is not None else legenda_it
+            ax_it.plot(t_plot_b, y_it_b, color=cor_curva_it, linewidth=1.4, label=lbl_curva_prin, zorder=3)
 
-    y_topo_txt = y_lim_inf + 0.94 * (y_lim_sup - y_lim_inf)
-    if rotulo_purga.strip() and janelas_exibir:
-        bordas_purga = [t_ini_plot]
+            if marcar_pontos_cinetica:
+                if pontos_t90_plot:
+                    pts90_filt = [(tx, ty) for (tx, ty) in pontos_t90_plot if t_ini_plot <= tx <= t_max_corte]
+                    if pts90_filt:
+                        tx90, ty90 = zip(*pts90_filt)
+                        ax_it.plot(tx90, ty90, "o", color="#D35400", markersize=5.5, label="Ponto t$_{90}$", zorder=5)
+                if pontos_trec_plot:
+                    ptsrec_filt = [(tx, ty) for (tx, ty) in pontos_trec_plot if t_ini_plot <= tx <= t_max_corte]
+                    if ptsrec_filt:
+                        txr, tyr = zip(*ptsrec_filt)
+                        ax_it.plot(txr, tyr, "s", color="#1E8449", markersize=5.2, label="Ponto t$_{rec90}$", zorder=5)
+
+        y_concat = np.concatenate(y_todos_lim)
+        y_concat_fin = y_concat[np.isfinite(y_concat)]
+        if len(y_concat_fin) > 0:
+            y_span_it = max(1e-12, float(np.max(y_concat_fin) - np.min(y_concat_fin)))
+            y_lim_inf = float(np.min(y_concat_fin)) - 0.10 * y_span_it
+            y_lim_sup = float(np.max(y_concat_fin)) + 0.16 * y_span_it
+            ax_it.set_ylim(y_lim_inf, y_lim_sup)
+        else:
+            y_lim_inf, y_lim_sup = -1.0, 1.0
+        ax_it.set_xlim(t_ini_plot, t_max_corte)
+
         for j_ini, j_fim in janelas_exibir:
-            bordas_purga.append(j_ini)
-            bordas_purga.append(j_fim)
-        bordas_purga.append(t_max_corte)
-        for k_b in range(0, len(bordas_purga) - 1, 2):
-            p_a = max(t_ini_plot, bordas_purga[k_b])
-            p_b = min(t_max_corte, bordas_purga[k_b + 1])
-            if (p_b - p_a) > 0.03 * (t_max_corte - t_ini_plot):
-                ax_it.text(
-                    (p_a + p_b) / 2.0,
-                    y_topo_txt,
-                    rotulo_purga,
-                    ha="center",
-                    va="center",
-                    fontsize=max(7, cfg_plot["font_ticks"] - 1),
-                )
+            if j_fim > t_ini_plot and j_ini < t_max_corte:
+                ax_it.axvspan(max(t_ini_plot, j_ini), min(t_max_corte, j_fim), color=cor_faixa_it, alpha=0.55, lw=0, zorder=1)
 
-    if titulo_base.strip():
-        ax_it.set_title(titulo_base, fontsize=cfg_plot["font_labels"], pad=8)
-    legenda_origin(ax_it, cfg_plot, loc="lower left")
-    plt.tight_layout()
-    return fig_it
+        y_topo_txt = y_lim_inf + 0.94 * (y_lim_sup - y_lim_inf)
+        if rotulo_purga.strip() and janelas_exibir:
+            bordas_purga = [t_ini_plot]
+            for j_ini, j_fim in janelas_exibir:
+                bordas_purga.append(j_ini)
+                bordas_purga.append(j_fim)
+            bordas_purga.append(t_max_corte)
+            for k_b in range(0, len(bordas_purga) - 1, 2):
+                p_a = max(t_ini_plot, bordas_purga[k_b])
+                p_b = min(t_max_corte, bordas_purga[k_b + 1])
+                if (p_b - p_a) > 0.03 * (t_max_corte - t_ini_plot):
+                    ax_it.text(
+                        (p_a + p_b) / 2.0,
+                        y_topo_txt,
+                        rotulo_purga,
+                        ha="center",
+                        va="center",
+                        fontsize=max(7, cfg_plot["font_ticks"] - 1),
+                    )
+
+        if titulo_base.strip():
+            ax_it.set_title(titulo_base, fontsize=cfg_plot["font_labels"], pad=8)
+        legenda_origin(ax_it, cfg_plot, loc="lower left")
+        fig_it.tight_layout()
+        return fig_it
+    except Exception:
+        plt.close(fig_it)
+        raise
 
 
 def _render_bloco_grafico(
@@ -1274,21 +1535,21 @@ def _render_bloco_grafico(
         )
 
     fig_it = _gerar_fig_bloco()
-    df_serie_export = pd.DataFrame(
-        {
-            "Amostra": legenda_it,
-            "Arquivo": nome_arquivo_it,
-            f"Tempo ({sigla_t_plot})": t_plot_b,
-            "Corrente_Original (uA)": i_amp_orig_b * 1e6,
-            "Corrente_Processada (uA)": i_amp_si_b * 1e6,
-            lbl_y_it: y_it_b,
-        }
-    )
-    if curva_base_b is not None:
-        df_serie_export["Linha_Base_Estimada (uA)"] = curva_base_b * 1e6
-
     df_mc: Optional[pd.DataFrame] = None
     try:
+        df_serie_export = pd.DataFrame(
+            {
+                "Amostra": legenda_it,
+                "Arquivo": nome_arquivo_it,
+                f"Tempo ({sigla_t_plot})": t_plot_b,
+                "Corrente_Original (uA)": i_amp_orig_b * 1e6,
+                "Corrente_Processada (uA)": i_amp_si_b * 1e6,
+                lbl_y_it: y_it_b,
+            }
+        )
+        if curva_base_b is not None:
+            df_serie_export["Linha_Base_Estimada (uA)"] = curva_base_b * 1e6
+
         cg_it, cm_it = st.columns([2.15, 1.15])
         with cg_it:
             st.pyplot(fig_it)
@@ -1313,15 +1574,15 @@ def _render_bloco_grafico(
 
                 mc1, mc2 = st.columns(2)
                 if df_mc["Sensib. ΔI/I₀ (%)"].notna().any():
-                    mc1.metric("Sensib. Média", f"{fmt_num(float(df_mc['Sensib. ΔI/I₀ (%)'].mean()), 2, usar_virgula)} %")
+                    mc1.metric("Sensib. Média", _fmt_metrica_num_it(float(df_mc["Sensib. ΔI/I₀ (%)"].mean()), 2, "%", usar_virgula))
                 if df_mc["Recuperação (%)"].notna().any():
-                    mc2.metric("Recuperação Média", f"{fmt_num(float(df_mc['Recuperação (%)'].mean()), 1, usar_virgula)} %")
+                    mc2.metric("Recuperação Média", _fmt_metrica_num_it(float(df_mc["Recuperação (%)"].mean()), 1, "%", usar_virgula))
 
                 mc3, mc4 = st.columns(2)
                 if df_mc["t90 (s)"].notna().any():
-                    mc3.metric("t90 Médio", f"{fmt_num(float(df_mc['t90 (s)'].mean()), 1, usar_virgula)} s")
+                    mc3.metric("t90 Médio", _fmt_metrica_num_it(float(df_mc["t90 (s)"].mean()), 1, "s", usar_virgula))
                 if df_mc["t_rec90 (s)"].notna().any():
-                    mc4.metric("t_rec90 Médio", f"{fmt_num(float(df_mc['t_rec90 (s)'].mean()), 1, usar_virgula)} s")
+                    mc4.metric("t_rec90 Médio", _fmt_metrica_num_it(float(df_mc["t_rec90 (s)"].mean()), 1, "s", usar_virgula))
                 else:
                     mc4.metric("t_rec90 Médio", "< 90%")
 
@@ -1418,28 +1679,28 @@ def _render_bloco_estabilidade_it(
         )
 
     fig_est = _gerar_fig_estab()
-    df_est_csv = pd.DataFrame(
-        {
-            f"Tempo ({sigla_t_plot})": res_est["t_full"] / fator_plot_para_seg,
-            "Tempo (s)": res_est["t_full"],
-            "Corrente_Bruta (A)": res_est["i_full"],
-            "I_sobre_I_t0": res_est["i_norm_full"],
-            "Variacao_Acumulada (%)": res_est["variacao_acumulada_pct_full"],
-            "No_Patamar_Calculo": res_est["mask_calc"],
-        }
-    )
-
     try:
+        df_est_csv = pd.DataFrame(
+            {
+                f"Tempo ({sigla_t_plot})": res_est["t_full"] / fator_plot_para_seg,
+                "Tempo (s)": res_est["t_full"],
+                "Corrente_Bruta (A)": res_est["i_full"],
+                "I_sobre_I_t0": res_est["i_norm_full"],
+                "Variacao_Acumulada (%)": res_est["variacao_acumulada_pct_full"],
+                "No_Patamar_Calculo": res_est["mask_calc"],
+            }
+        )
+
         cg, cm = st.columns([2.0, 1.2])
         with cg:
             st.pyplot(fig_est)
         with cm:
-            st.metric("I(t₀) de Referência", f"{fmt_cientifico(res_est['i_t0_a'], 3, None, usar_virgula)} A")
-            st.metric("Razão Final I / I(t₀)", fmt_num(res_est["razao_final_i_i0"], 4, usar_virgula))
-            st.metric("Variação Acumulada Final", f"{fmt_num(res_est['variacao_acumulada_final_pct'], 2, usar_virgula)} %")
-            st.metric("Variação Máx. |ΔI/I(t₀)|", f"{fmt_num(res_est['variacao_max_abs_pct'], 2, usar_virgula)} %")
-            if np.isfinite(res_est["cov_patamar_pct"]):
-                st.metric("CoV no Patamar Ativo", f"{fmt_num(res_est['cov_patamar_pct'], 2, usar_virgula)} %")
+            st.metric("I(t₀) de Referência", _fmt_metrica_cientifica_it(res_est.get("i_t0_a"), 3, "A", usar_virgula))
+            st.metric("Razão Final I / I(t₀)", _fmt_metrica_num_it(res_est.get("razao_final_i_i0"), 4, "", usar_virgula))
+            st.metric("Variação Acumulada Final", _fmt_metrica_num_it(res_est.get("variacao_acumulada_final_pct"), 2, "%", usar_virgula))
+            st.metric("Variação Máx. |ΔI/I(t₀)|", _fmt_metrica_num_it(res_est.get("variacao_max_abs_pct"), 2, "%", usar_virgula))
+            if np.isfinite(res_est.get("cov_patamar_pct", np.nan)):
+                st.metric("CoV no Patamar Ativo", _fmt_metrica_num_it(res_est["cov_patamar_pct"], 2, "%", usar_virgula))
             st.caption(
                 f"Pontos analisados no patamar: `{res_est['n_pontos_patamar']}` / `{res_est['n_pontos_brutos']}` brutos."
             )
@@ -1524,27 +1785,27 @@ def _render_bloco_dinamica_it(
         )
 
     fig_din = _gerar_fig_din()
-    df_din_csv = pd.DataFrame(
-        {
-            f"Tempo ({sigla_t_plot})": res_din["t_sec"] / fator_plot_para_seg,
-            "Tempo (s)": res_din["t_sec"],
-            "Corrente (A)": res_din["i_si"],
-            "dI_dt (A/s)": res_din["di_dt_a_s"],
-        }
-    )
-
     try:
+        df_din_csv = pd.DataFrame(
+            {
+                f"Tempo ({sigla_t_plot})": res_din["t_sec"] / fator_plot_para_seg,
+                "Tempo (s)": res_din["t_sec"],
+                "Corrente (A)": res_din["i_si"],
+                "dI_dt (A/s)": res_din["di_dt_a_s"],
+            }
+        )
+
         cg, cm = st.columns([2.0, 1.2])
         with cg:
             st.pyplot(fig_din)
         with cm:
-            st.metric("Taxa de Deriva", f"{fmt_num(res_din['taxa_deriva_pct_min'], 3, usar_virgula)} %/min")
-            st.metric("dI/dt Médio", f"{fmt_cientifico(res_din['di_dt_media_a_s'], 2, None, usar_virgula)} A/s")
+            st.metric("Taxa de Deriva", _fmt_metrica_num_it(res_din.get("taxa_deriva_pct_min"), 3, "%/min", usar_virgula))
+            st.metric("dI/dt Médio", _fmt_metrica_cientifica_it(res_din.get("di_dt_media_a_s"), 2, "A/s", usar_virgula))
             st.metric("Picos / Vales Detectados", f"{res_din['n_picos']} / {res_din['n_vales']}")
             if res_din["n_picos"] > 0 and res_din["n_vales"] > 0:
-                st.metric("Modulação Pico–Vale", f"{fmt_num(res_din['modulacao_pct'], 2, usar_virgula)} %")
-            if np.isfinite(res_din["periodo_medio_s"]):
-                st.metric("Período Médio", f"{fmt_num(res_din['periodo_medio_s'], 1, usar_virgula)} s")
+                st.metric("Modulação Pico–Vale", _fmt_metrica_num_it(res_din.get("modulacao_pct"), 2, "%", usar_virgula))
+            if np.isfinite(res_din.get("periodo_medio_s", np.nan)):
+                st.metric("Período Médio", _fmt_metrica_num_it(res_din["periodo_medio_s"], 1, "s", usar_virgula))
 
             botao_download_figura(fig_din, f"Dinamica_Ixt_{legenda_it}", cfg_efetivo, estado.key("din_fig"))
             botao_download_csv(
@@ -1592,9 +1853,10 @@ def _render_modo_fotoresposta_it(
 
     with st.expander("☀️ Parâmetros de Fotoresposta (AM 1,5G), Ciclos ON/OFF e Estilo Visual", expanded=True):
         info_v_txt = f" | Coluna de tensão detectada: `{col_v_0}`" if col_v_0 else ""
+        med_f0_txt = f"{info_escala_0['mediana_abs_bruta']:.4g}" if np.isfinite(info_escala_0.get("mediana_abs_bruta", np.nan)) else "—"
         st.caption(
             f"🔎 **Inspeção do 1º arquivo (`{lidos[0].nome}` · `{info_escala_0['col_i']}`):** "
-            f"mediana bruta = `{info_escala_0['mediana_abs_bruta']:.4g}` | "
+            f"mediana bruta = `{med_f0_txt}` | "
             f"Unidade sugerida: **`{info_escala_0['unidade_sugerida']}`**{info_v_txt}."
         )
 
@@ -1707,16 +1969,26 @@ def _render_modo_fotoresposta_it(
     for arq_l, nome_can in zip(lidos, nomes_can):
         df_c, meta_c, info_c = arq_l.resultado
         v_raw_c, _ = extrair_coluna_tensao_it(meta_c, df_c, info_c)
-        t_sec_c = df_c["Time_raw"].to_numpy(dtype=float) * fator_t_in_sec
-        i_si_c = df_c["Current_raw"].to_numpy(dtype=float) * fator_i_bruta_si
-        v_arr_c = v_raw_c.copy() if v_raw_c is not None else None
-        if zerar_t0 and len(t_sec_c) > 0:
-            t_sec_c = t_sec_c - t_sec_c[0]
-        if descartar_ultimo and len(t_sec_c) > 3:
-            t_sec_c = t_sec_c[:-1]
-            i_si_c = i_si_c[:-1]
-            if v_arr_c is not None:
-                v_arr_c = v_arr_c[:-1]
+        t_sec_c, i_si_c, v_arr_c, diag_c = _preparar_serie_temporal_it(
+            df_c,
+            info_c,
+            fator_t_in_sec=fator_t_in_sec,
+            fator_i_si=fator_i_bruta_si,
+            v_raw=v_raw_c,
+            zerar_t0=zerar_t0,
+            descartar_ultimo=descartar_ultimo,
+            isolar_pico_inicial=False,
+        )
+        if diag_c["n_oflo_descartados"] > 0:
+            msg_aviso(
+                f"{arq_l.nome}: {diag_c['n_oflo_descartados']} leitura(s) de sobrecarga (OFLO/OVLD) removida(s) "
+                "preservando o alinhamento temporal original."
+            )
+        elif diag_c["n_nao_finitos_descartados"] > 0:
+            msg_aviso(
+                f"{arq_l.nome}: {diag_c['n_nao_finitos_descartados']} ponto(s) não finito(s) ignorado(s) "
+                "preservando o alinhamento temporal."
+            )
         t_plot_c = t_sec_c / fator_plot_para_seg
         if len(t_plot_c) < 2 or float(np.max(t_plot_c)) <= float(np.min(t_plot_c)):
             continue
@@ -1998,32 +2270,26 @@ def _render_modo_fotoresposta_it(
             )
 
     st.divider()
-    assinatura_zip_foto = hashlib.sha1(
-        "|".join(
-            [f"{s['nome_original']}|{s['rotulo']}|{s['cor']}" for s in cfg_series_foto]
-            + [
-                _MODO_FOTORESPOSTA_IT,
-                titulo_foto,
-                unid_i_bruta,
-                modo_y_foto,
-                unid_tempo_entrada,
-                unid_tempo_plot,
-                str(zerar_t0),
-                str(descartar_ultimo),
-                str(janelas_validas),
-                cor_faixa_foto,
-                rotulo_luz,
-                rotulo_escuro,
-                str(t_min_corte),
-                str(t_max_corte),
-                str(cfg_efetivo.get("preset_id")),
-                str(cfg_efetivo.get("palette_id")),
-                str(cfg_efetivo.get("export_fmt")),
-                str(cfg_efetivo.get("export_dpi")),
-                str(cfg_efetivo.get("csv_br")),
-            ]
-        ).encode("utf-8")
-    ).hexdigest()[:12]
+    assinatura_zip_foto = _montar_assinatura_zip_it(
+        cfg_series_foto,
+        [(s["t_plot"], s["i_si"]) for s in series_foto],
+        entrada.opcoes,
+        cfg_efetivo,
+        _MODO_FOTORESPOSTA_IT,
+        titulo_foto,
+        unid_i_bruta,
+        modo_y_foto,
+        unid_tempo_entrada,
+        unid_tempo_plot,
+        zerar_t0,
+        descartar_ultimo,
+        janelas_validas,
+        cor_faixa_foto,
+        rotulo_luz,
+        rotulo_escuro,
+        t_min_corte,
+        t_max_corte,
+    )
 
     def _construir_zip_foto() -> bytes:
         tabelas_zip: Dict[str, pd.DataFrame] = {
@@ -2141,9 +2407,10 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     with st.expander("🎛️ Escala Bruta, Drift de Linha de Base, Ciclos, Unidades e Estilo Visual", expanded=True):
         if info_escala is not None:
             info_v_txt = f" | Coluna de tensão detectada: `{col_v_nome}`" if col_v_nome else ""
+            med_it_txt = f"{info_escala['mediana_abs_bruta']:.4g}" if np.isfinite(info_escala.get("mediana_abs_bruta", np.nan)) else "—"
             st.caption(
                 f"🔎 **Inspeção da coluna `{info_escala['col_i']}`:** "
-                f"mediana numérica bruta = `{info_escala['mediana_abs_bruta']:.4g}` | "
+                f"mediana numérica bruta = `{med_it_txt}` | "
                 f"Unidade sugerida pelo cabeçalho/magnitude: **`{info_escala['unidade_sugerida']}`** "
                 f"(confirme explicitamente no seletor abaixo){info_v_txt}."
             )
@@ -2290,12 +2557,39 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     # 1. Conversão explícita de tempo para segundos mantendo uma cópia bruta intacta
     fator_t_in_sec = {"Segundos (s)": 1.0, "Minutos (min)": 60.0, "Horas (h)": 3600.0}[unid_tempo_entrada]
-    t_sec_raw_intact = df_it["Time_raw"].values.astype(float) * fator_t_in_sec
-    i_bruta_raw_intact = df_it["Current_raw"].values.astype(float)
-    v_raw_intact = v_raw_bruto.copy() if v_raw_bruto is not None else None
+    t_sec_raw_intact, i_bruta_raw_intact, v_raw_intact, diag_raw_it = _preparar_serie_temporal_it(
+        df_it,
+        info_escala,
+        fator_t_in_sec=fator_t_in_sec,
+        fator_i_si=1.0,
+        v_raw=v_raw_bruto,
+        zerar_t0=zerar_t0,
+        descartar_ultimo=False,
+        isolar_pico_inicial=False,
+    )
 
-    if zerar_t0 and len(t_sec_raw_intact) > 0:
-        t_sec_raw_intact = t_sec_raw_intact - t_sec_raw_intact[0]
+    if diag_raw_it["n_oflo_descartados"] > 0:
+        msg_aviso(
+            f"{nome_arquivo_it}: {diag_raw_it['n_oflo_descartados']} leitura(s) de sobrecarga (OFLO/OVLD) removida(s) "
+            "mantendo o eixo temporal ancorado ao t₀ original."
+        )
+    elif diag_raw_it["n_nao_finitos_descartados"] > 0:
+        msg_aviso(
+            f"{nome_arquivo_it}: {diag_raw_it['n_nao_finitos_descartados']} ponto(s) não finito(s) ignorado(s) "
+            "mantendo o eixo temporal."
+        )
+
+    isolar_pico_ini = False
+    if diag_raw_it["tem_pico_inicial"]:
+        st.info(
+            f"ℹ️ Detectado pico inicial de chaveamento/assentamento nos primeiros "
+            f"{diag_raw_it['n_picos_iniciais']} ponto(s) (estável a partir de t ≈ {diag_raw_it['t_inicio_estavel_s']:.2f} s)."
+        )
+        isolar_pico_ini = st.checkbox(
+            "Isolar pico inicial nos cálculos de ciclos/deriva (sem deslocar o eixo de tempo t)",
+            value=False,
+            key=estado.key("isolar_pico_ini"),
+        )
 
     t_sec_full = t_sec_raw_intact.copy()
     i_bruta_full = i_bruta_raw_intact.copy()
@@ -2309,6 +2603,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     if descartar_ultimo and len(t_sec_full) > 3:
         t_sec_full = t_sec_full[:-1]
         i_bruta_full = i_bruta_full[:-1]
+
+    if isolar_pico_ini and diag_raw_it["tem_pico_inicial"]:
+        pico_info_ciclos = detectar_transitorio_inicial_it(t_sec_full, i_bruta_full)
+        if pico_info_ciclos["tem_pico_inicial"] and int(np.sum(pico_info_ciclos["mask_sem_pico_inicial"])) >= 3:
+            m_sem_pico = pico_info_ciclos["mask_sem_pico_inicial"]
+            t_sec_full = t_sec_full[m_sem_pico]
+            i_bruta_full = i_bruta_full[m_sem_pico]
 
     if unid_tempo_plot.startswith("Minutos"):
         fator_plot_para_seg = 60.0
@@ -2474,7 +2775,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
         coletor.adicionar(
             nome_canonico_it,
-            payload_registro,
+            _filtrar_metricas_finitas_it(payload_registro),
             unidades=_UNIDADES_IT,
             meta={
                 "arquivo": nome_arquivo_it,
@@ -2667,37 +2968,40 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     # 8. Exportação consolidada em `.zip`
     st.divider()
-    assinatura_zip_it = hashlib.sha1(
-        "|".join(
-            [f"{s['nome_original']}|{s['rotulo']}|{s['cor']}" for s in cfg_series_it]
-            + [
-                _MODO_SENSORES_IT,
-                nome_arquivo_it,
-                nome_canonico_it,
-                rotulo_curva_it,
-                cor_curva_it,
-                cor_faixa_it,
-                titulo_it,
-                rotulo_purga,
-                str(marcar_pontos_cinetica),
-                str(mostrar_base_no_grafico),
-                unid_i_bruta,
-                modo_y_it,
-                modo_drift,
-                str(t_min_corte),
-                str(t_max_corte),
-                str(descartar_ultimo),
-                str(ativar_v_t),
-                str(ativar_estab),
-                str(ativar_din),
-                str(cfg_efetivo.get("preset_id")),
-                str(cfg_efetivo.get("palette_id")),
-                str(cfg_efetivo.get("export_fmt")),
-                str(cfg_efetivo.get("export_dpi")),
-                str(cfg_efetivo.get("csv_br")),
-            ]
-        ).encode("utf-8")
-    ).hexdigest()[:12]
+    dados_zip_sens = [(t_plot, i_amp_si)]
+    if res_vt_opt is not None:
+        dados_zip_sens.append((t_plot_opt, v_opt if v_opt is not None else np.array([], dtype=float)))
+    assinatura_zip_it = _montar_assinatura_zip_it(
+        cfg_series_it,
+        dados_zip_sens,
+        entrada.opcoes,
+        cfg_efetivo,
+        _MODO_SENSORES_IT,
+        nome_arquivo_it,
+        nome_canonico_it,
+        rotulo_curva_it,
+        cor_curva_it,
+        cor_faixa_it,
+        titulo_it,
+        rotulo_purga,
+        marcar_pontos_cinetica,
+        mostrar_base_no_grafico,
+        unid_i_bruta,
+        unid_tempo_entrada,
+        unid_tempo_plot,
+        modo_y_it,
+        modo_drift,
+        criterio_trec,
+        zerar_t0,
+        isolar_pico_ini,
+        janelas_validas,
+        t_min_corte,
+        t_max_corte,
+        descartar_ultimo,
+        ativar_v_t,
+        ativar_estab,
+        ativar_din,
+    )
 
     def _construir_zip_it() -> bytes:
         tabelas_zip: Dict[str, pd.DataFrame] = {
