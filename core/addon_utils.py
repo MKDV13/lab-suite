@@ -57,6 +57,10 @@ from core.presets_export import (
     aplicar_preset_cfg,
     empacotar_zip_em_memoria,
 )
+from core.upload_store import (
+    restaurar_widgets_sem_default_sessao,
+    salvar_param_sessao,
+)
 
 if TYPE_CHECKING:
     from core.ui import EntradaArquivos
@@ -957,6 +961,24 @@ def seletor_preset_ui(
     st_mod = _obter_streamlit()
     alvo = container if container is not None else st_mod
     opcoes_presets = list(PRESETS_VISUALIZACAO.keys())
+    opcoes_pal = ["_preset_"] + list(PALETAS_CORES.keys())
+    ns_preset = f"preset_{estado.prefixo}"
+
+    try:
+        store_alvo = estado._store
+    except Exception:
+        store_alvo = getattr(st_mod, "session_state", None)
+    if not isinstance(store_alvo, MutableMapping):
+        store_alvo = None
+
+    if store_alvo is not None:
+        specs_pre: Dict[str, Dict[str, Any]] = {
+            estado.key("preset_vis"): {"param": "preset_vis", "tipo": "opcao", "opcoes": opcoes_presets},
+        }
+        if mostrar_paleta:
+            specs_pre[estado.key("preset_pal")] = {"param": "preset_pal", "tipo": "opcao", "opcoes": opcoes_pal}
+        restaurar_widgets_sem_default_sessao(store_alvo, ns_preset, specs_pre)
+
     if estado.has("preset_vis") and estado.get("preset_vis") not in PRESETS_VISUALIZACAO:
         estado.pop("preset_vis", None)
     preset_atual = estado.get("preset_vis", "sidebar_global")
@@ -977,10 +999,11 @@ def seletor_preset_ui(
     if not estado.has("preset_vis"):
         kwargs_preset["index"] = opcoes_presets.index(preset_atual)
     preset_id = c1.selectbox("Preset de Visualização e Exportação", **kwargs_preset)
+    if store_alvo is not None:
+        salvar_param_sessao(store_alvo, ns_preset, "preset_vis", str(preset_id))
 
     pal_override: Optional[str] = None
     if mostrar_paleta and c2 is not None:
-        opcoes_pal = ["_preset_"] + list(PALETAS_CORES.keys())
         if estado.has("preset_pal") and estado.get("preset_pal") not in opcoes_pal:
             estado.pop("preset_pal", None)
         kwargs_pal: Dict[str, Any] = {
@@ -991,6 +1014,8 @@ def seletor_preset_ui(
         if not estado.has("preset_pal"):
             kwargs_pal["index"] = 0
         pal_sel = c2.selectbox("Paleta de Cores", **kwargs_pal)
+        if store_alvo is not None:
+            salvar_param_sessao(store_alvo, ns_preset, "preset_pal", str(pal_sel))
         pal_override = None if pal_sel == "_preset_" else pal_sel
 
     return aplicar_preset_cfg(cfg_plot, preset_id, palette_override=pal_override)

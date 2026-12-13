@@ -65,6 +65,10 @@ from core.ui import (
     sessao_resultados,
     uploader_arquivos,
 )
+from core.upload_store import (
+    obter_indice_opcao_sessao,
+    salvar_param_sessao,
+)
 
 TITLE = "Preditor Circuito ZView"
 ICON = "🧠"
@@ -1780,24 +1784,35 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
     else:
         faixa_log_f = (log_f_min, log_f_max)
+    opcoes_peso_zv = ["Modulus (Padrão ZView)", "Proporcional à Escala Máxima"]
+    opcoes_l1_zv = [
+        "Automático (Se Z'' > 0 em alta f)",
+        "Forçar inclusão de L1 em série",
+        "Sem indutor L1 (Apenas R/C/CPE/W)",
+    ]
+    opcoes_unid_zv = ["kΩ", "Ω", "MΩ"]
     modo_peso_zv = zc2.selectbox(
         "Ponderação CNLS",
-        ["Modulus (Padrão ZView)", "Proporcional à Escala Máxima"],
-        index=0,
+        opcoes_peso_zv,
+        index=obter_indice_opcao_sessao(st.session_state, "zview", "zv_peso", opcoes_peso_zv, 0),
         key="zv_peso",
     )
     modo_indutor_zv = zc3.selectbox(
         "Indutor Série L1 (Alta Freq.)",
-        [
-            "Automático (Se Z'' > 0 em alta f)",
-            "Forçar inclusão de L1 em série",
-            "Sem indutor L1 (Apenas R/C/CPE/W)",
-        ],
-        index=0,
+        opcoes_l1_zv,
+        index=obter_indice_opcao_sessao(st.session_state, "zview", "zv_l1_mode", opcoes_l1_zv, 0),
         help="Compensa a reatância indutiva dos cabos/ponteiras da Solartron em altas frequências.",
         key="zv_l1_mode",
     )
-    unid_zv_plot = zc4.selectbox("Unidade Gráfica", ["kΩ", "Ω", "MΩ"], index=0, key="zv_unid_p")
+    unid_zv_plot = zc4.selectbox(
+        "Unidade Gráfica",
+        opcoes_unid_zv,
+        index=obter_indice_opcao_sessao(st.session_state, "zview", "zv_unid_p", opcoes_unid_zv, 0),
+        key="zv_unid_p",
+    )
+    salvar_param_sessao(st.session_state, "zview", "zv_peso", str(modo_peso_zv))
+    salvar_param_sessao(st.session_state, "zview", "zv_l1_mode", str(modo_indutor_zv))
+    salvar_param_sessao(st.session_state, "zview", "zv_unid_p", str(unid_zv_plot))
 
     df_fit = (
         df_alvo_zv[

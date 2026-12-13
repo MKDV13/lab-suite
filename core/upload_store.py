@@ -14,24 +14,34 @@ from __future__ import annotations
 
 import hashlib
 import io
+import math
 from dataclasses import dataclass
-from typing import Any, List, Mapping, MutableMapping, Optional, Sequence, Tuple
+from typing import Any, List, Mapping, MutableMapping, Optional, Sequence, Tuple, Union
 
 CHAVE_STORE_UPLOADS = "_suite_uploads_sessao"
+CHAVE_STORE_PARAMS = "_suite_params_sessao"
 LIMITE_BYTES_SLOT = 50 * 1024 * 1024  # 50 MB por slot/add-on
 LIMITE_BYTES_SESSAO = 150 * 1024 * 1024  # 150 MB totais na sessão
+_AUSENTE = object()
 
 __all__ = [
     "ArquivoEmMemoria",
+    "CHAVE_STORE_PARAMS",
     "CHAVE_STORE_UPLOADS",
     "LIMITE_BYTES_SESSAO",
     "LIMITE_BYTES_SLOT",
     "ResultadoResolucaoUpload",
     "chave_widget_uploader",
     "limpar_uploads_slot",
+    "obter_bool_sessao",
+    "obter_indice_opcao_sessao",
+    "obter_numero_sessao",
+    "obter_param_sessao",
     "obter_revisao_slot",
     "obter_uploads_slot",
     "resolver_uploads_slot",
+    "restaurar_widgets_sem_default_sessao",
+    "salvar_param_sessao",
     "salvar_uploads_slot",
     "total_bytes_sessao",
 ]
@@ -352,3 +362,230 @@ def resolver_uploads_slot(
         key_widget=key_w,
         rev=rev_atual,
     )
+
+
+# ==============================================================================
+# ESPELHO PURO DE PARÂMETROS FIXOS (SEM STREAMLIT, APENAS TIPOS PRIMITIVOS)
+# ==============================================================================
+def _valor_primitivo_param(valor: Any) -> Any:
+    """Converte `valor` para tipo primitivo seguro (`bool`, `int`, `float` finito ou `str`)."""
+    if hasattr(valor, "item") and callable(getattr(valor, "item", None)):
+        try:
+            valor = valor.item()
+        except Exception:
+            return None
+    if isinstance(valor, bool):
+        return bool(valor)
+    if isinstance(valor, int):
+        return int(valor)
+    if isinstance(valor, float):
+        return float(valor) if math.isfinite(valor) else None
+    if isinstance(valor, str):
+        return str(valor)
+    return None
+
+
+def obter_param_sessao(
+    estado: Optional[Mapping[str, Any]],
+    namespace: str,
+    chave: str,
+    padrao: Any = None,
+) -> Any:
+    """Lê um parâmetro primitivo salvo em `estado[CHAVE_STORE_PARAMS][namespace][chave]`."""
+    if not isinstance(estado, Mapping):
+        return padrao
+    raiz = estado.get(CHAVE_STORE_PARAMS)
+    if not isinstance(raiz, Mapping):
+        return padrao
+    ns_map = raiz.get(str(namespace))
+    if not isinstance(ns_map, Mapping):
+        return padrao
+    ch = str(chave)
+    if ch not in ns_map:
+        return padrao
+    return ns_map[ch]
+
+
+def salvar_param_sessao(
+    estado: Optional[MutableMapping[str, Any]],
+    namespace: str,
+    chave: str,
+    valor: Any,
+) -> bool:
+    """Grava apenas tipos primitivos finitos no espelho não-widget `CHAVE_STORE_PARAMS`."""
+    if not isinstance(estado, MutableMapping):
+        return False
+    prim = _valor_primitivo_param(valor)
+    if prim is None:
+        return False
+    raiz = estado.get(CHAVE_STORE_PARAMS)
+    if not isinstance(raiz, dict):
+        raiz = {}
+        estado[CHAVE_STORE_PARAMS] = raiz
+    ns = str(namespace)
+    ns_map = raiz.get(ns)
+    if not isinstance(ns_map, dict):
+        ns_map = {}
+        raiz[ns] = ns_map
+    ns_map[str(chave)] = prim
+    return True
+
+
+def obter_indice_opcao_sessao(
+    estado: Optional[Mapping[str, Any]],
+    namespace: str,
+    chave: str,
+    opcoes: Sequence[Any],
+    padrao_index: int = 0,
+) -> int:
+    """Retorna o índice válido em `opcoes` para o valor salvo, com fallback seguro para `padrao_index`."""
+    lista = list(opcoes)
+    if not lista:
+        return 0
+    def_idx = max(0, min(len(lista) - 1, int(padrao_index)))
+    salvo = obter_param_sessao(estado, namespace, chave, _AUSENTE)
+    if salvo is _AUSENTE:
+        return def_idx
+    for idx, opt in enumerate(lista):
+        if isinstance(salvo, bool) or isinstance(opt, bool):
+            if type(salvo) is type(opt) and salvo == opt:
+                return idx
+        elif salvo == opt:
+            return idx
+    return def_idx
+
+
+def obter_numero_sessao(
+    estado: Optional[Mapping[str, Any]],
+    namespace: str,
+    chave: str,
+    padrao: Union[int, float],
+    *,
+    min_val: Optional[Union[int, float]] = None,
+    max_val: Optional[Union[int, float]] = None,
+    tipo: Optional[type] = None,
+) -> Union[int, float]:
+    """Lê número salvo validando `math.isfinite`, `[min_val, max_val]` e tipo exato (`int` vs. `float`)."""
+    if tipo in (int, float):
+        alvo_tipo: type = tipo
+    elif isinstance(padrao, int) and not isinstance(padrao, bool):
+        alvo_tipo = int
+    else:
+        alvo_tipo = float
+
+    if alvo_tipo is int:
+        padrao_norm: Union[int, float] = int(round(float(padrao)))
+        if min_val is not None and padrao_norm < int(min_val):
+            padrao_norm = int(min_val)
+        if max_val is not None and padrao_norm > int(max_val):
+            padrao_norm = int(max_val)
+    else:
+        padrao_norm = float(padrao)
+        if not math.isfinite(padrao_norm):
+            padrao_norm = 0.0
+        if min_val is not None and padrao_norm < float(min_val):
+            padrao_norm = float(min_val)
+        if max_val is not None and padrao_norm > float(max_val):
+            padrao_norm = float(max_val)
+
+    salvo = obter_param_sessao(estado, namespace, chave, _AUSENTE)
+    if hasattr(salvo, "item") and callable(getattr(salvo, "item", None)):
+        try:
+            salvo = salvo.item()
+        except Exception:
+            return padrao_norm
+    if salvo is _AUSENTE or salvo is None or isinstance(salvo, bool) or not isinstance(salvo, (int, float)):
+        return padrao_norm
+
+    fv = float(salvo)
+    if not math.isfinite(fv):
+        return padrao_norm
+    if min_val is not None and fv < float(min_val):
+        return padrao_norm
+    if max_val is not None and fv > float(max_val):
+        return padrao_norm
+
+    if alvo_tipo is int:
+        if not fv.is_integer():
+            return padrao_norm
+        return int(fv)
+    return float(fv)
+
+
+def obter_bool_sessao(
+    estado: Optional[Mapping[str, Any]],
+    namespace: str,
+    chave: str,
+    padrao: bool = False,
+) -> bool:
+    """Lê booleano salvo estritamente (`isinstance(..., bool)`), com fallback para `padrao`."""
+    salvo = obter_param_sessao(estado, namespace, chave, _AUSENTE)
+    if isinstance(salvo, bool):
+        return bool(salvo)
+    return bool(padrao)
+
+
+def restaurar_widgets_sem_default_sessao(
+    estado: Optional[MutableMapping[str, Any]],
+    namespace: str,
+    specs: Mapping[str, Mapping[str, Any]],
+) -> int:
+    """
+    Padrão B: restaura `estado[widget_key]` a partir de `CHAVE_STORE_PARAMS` apenas quando
+    `widget_key not in estado`, validando opções, finitude, faixa e tipo.
+    """
+    if not isinstance(estado, MutableMapping):
+        return 0
+    restauradas = 0
+    for widget_key, spec in specs.items():
+        wk = str(widget_key)
+        if wk in estado:
+            continue
+        param_nome = str(spec.get("param", wk))
+        salvo = obter_param_sessao(estado, namespace, param_nome, _AUSENTE)
+        if salvo is _AUSENTE or salvo is None:
+            continue
+
+        tipo = str(spec.get("tipo", "")).strip().lower()
+        if tipo == "opcao":
+            opcoes = list(spec.get("opcoes") or ())
+            for opt in opcoes:
+                iguais = (
+                    (type(salvo) is type(opt) and salvo == opt)
+                    if (isinstance(salvo, bool) or isinstance(opt, bool))
+                    else (salvo == opt)
+                )
+                if iguais:
+                    estado[wk] = opt
+                    restauradas += 1
+                    break
+        elif tipo == "bool":
+            if isinstance(salvo, bool):
+                estado[wk] = bool(salvo)
+                restauradas += 1
+        elif tipo in ("int", "float"):
+            if hasattr(salvo, "item") and callable(getattr(salvo, "item", None)):
+                try:
+                    salvo = salvo.item()
+                except Exception:
+                    continue
+            if isinstance(salvo, bool) or not isinstance(salvo, (int, float)):
+                continue
+            fv = float(salvo)
+            if not math.isfinite(fv):
+                continue
+            min_v = spec.get("min_val")
+            max_v = spec.get("max_val")
+            if min_v is not None and fv < float(min_v):
+                continue
+            if max_v is not None and fv > float(max_v):
+                continue
+            if tipo == "int":
+                if not fv.is_integer():
+                    continue
+                estado[wk] = int(fv)
+                restauradas += 1
+            else:
+                estado[wk] = float(fv)
+                restauradas += 1
+    return restauradas

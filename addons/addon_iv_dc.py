@@ -30,6 +30,12 @@ from core.addon_utils import (
     render_botao_exportacao_zip,
     seletor_preset_ui,
 )
+from core.upload_store import (
+    obter_bool_sessao,
+    obter_indice_opcao_sessao,
+    obter_numero_sessao,
+    salvar_param_sessao,
+)
 from core.iv_core import (
     FATOR_ENTRADA_CORRENTE,
     FATOR_ENTRADA_TENSAO,
@@ -2067,9 +2073,28 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 legenda_grupo_iv = c1.text_input("Nome do Grupo (Curva Média)", key=estado.key("leg"))
             else:
                 c1.caption("🎨 Rótulo e cor controlados em *Ordem, Legendas e Cores das Curvas I×V* abaixo.")
-            unid_v = c2.selectbox("Unidade de Tensão", list(UNIDADES_TENSAO.keys()), index=0, key=estado.key("unid_v"))
-            unid_i = c3.selectbox("Unidade de Corrente", ["µA", "mA", "nA", "A"], index=0, key=estado.key("unid_i"))
-            usar_j = c4.checkbox("Plotar Densidade J × V", value=False, key=estado.key("usar_j"))
+            opcoes_unid_v_sens = list(UNIDADES_TENSAO.keys())
+            opcoes_unid_i_sens = ["µA", "mA", "nA", "A"]
+            unid_v = c2.selectbox(
+                "Unidade de Tensão",
+                opcoes_unid_v_sens,
+                index=obter_indice_opcao_sessao(st.session_state, "iv_dc", "unid_v", opcoes_unid_v_sens, 0),
+                key=estado.key("unid_v"),
+            )
+            unid_i = c3.selectbox(
+                "Unidade de Corrente",
+                opcoes_unid_i_sens,
+                index=obter_indice_opcao_sessao(st.session_state, "iv_dc", "unid_i", opcoes_unid_i_sens, 0),
+                key=estado.key("unid_i"),
+            )
+            usar_j = c4.checkbox(
+                "Plotar Densidade J × V",
+                value=obter_bool_sessao(st.session_state, "iv_dc", "usar_j", False),
+                key=estado.key("usar_j"),
+            )
+            salvar_param_sessao(st.session_state, "iv_dc", "unid_v", str(unid_v))
+            salvar_param_sessao(st.session_state, "iv_dc", "unid_i", str(unid_i))
+            salvar_param_sessao(st.session_state, "iv_dc", "usar_j", bool(usar_j))
 
             area_cm2: Optional[float] = None
             if usar_j:
@@ -2078,25 +2103,38 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                         "Área ativa para J = I / A (cm²)",
                         min_value=1e-9,
                         max_value=1e5,
-                        value=0.10,
+                        value=float(
+                            obter_numero_sessao(
+                                st.session_state,
+                                "iv_dc",
+                                "area_j_cm2",
+                                0.10,
+                                min_val=1e-9,
+                                max_val=1e5,
+                                tipo=float,
+                            )
+                        ),
                         step=0.01,
                         format="%.5f",
                         key=estado.key("area_j_cm2"),
                     )
                 )
+                salvar_param_sessao(st.session_state, "iv_dc", "area_j_cm2", area_cm2)
             rotulo_unid_y = f"{unid_i}/cm²" if area_cm2 is not None else unid_i
 
             g1, g2, g3 = st.columns([1.2, 1.0, 1.0])
+            opcoes_modo_geom = [
+                "Fator Geométrico k (m⁻¹)",
+                "Espessura L e Área A (cm / cm²)",
+                "Sem geometria (apenas R e G)",
+            ]
             modo_geom = g1.selectbox(
                 "Geometria para σ e ρ (Opcional)",
-                [
-                    "Fator Geométrico k (m⁻¹)",
-                    "Espessura L e Área A (cm / cm²)",
-                    "Sem geometria (apenas R e G)",
-                ],
-                index=0,
+                opcoes_modo_geom,
+                index=obter_indice_opcao_sessao(st.session_state, "iv_dc", "modo_geom", opcoes_modo_geom, 0),
                 key=estado.key("modo_geom"),
             )
+            salvar_param_sessao(st.session_state, "iv_dc", "modo_geom", str(modo_geom))
             fator_geom_meta = 5.1
             if modo_geom.startswith("Fator Geométrico"):
                 fator_geom = float(
@@ -2104,18 +2142,69 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                         "Fator Geométrico k (m⁻¹)",
                         min_value=0.0001,
                         max_value=1e7,
-                        value=5.1000,
+                        value=float(
+                            obter_numero_sessao(
+                                st.session_state,
+                                "iv_dc",
+                                "k_geom",
+                                5.1000,
+                                min_val=0.0001,
+                                max_val=1e7,
+                                tipo=float,
+                            )
+                        ),
                         step=0.1,
                         format="%.4f",
                         help="σ = k × G (ΔI/ΔV). Padrão IDE = 5,1 m⁻¹.",
                         key=estado.key("k_geom"),
                     )
                 )
+                salvar_param_sessao(st.session_state, "iv_dc", "k_geom", fator_geom)
                 kw_geom["fator_geom"] = fator_geom
                 fator_geom_meta = fator_geom
             elif modo_geom.startswith("Espessura L"):
-                esp_cm = float(g2.number_input("Espessura / Distância L (cm)", min_value=1e-7, max_value=100.0, value=0.01, format="%.5f", key=estado.key("esp_cm")))
-                area_geom_cm2 = float(g3.number_input("Área transversal A (cm²)", min_value=1e-7, max_value=1e4, value=0.10, format="%.5f", key=estado.key("area_geom_cm2")))
+                esp_cm = float(
+                    g2.number_input(
+                        "Espessura / Distância L (cm)",
+                        min_value=1e-7,
+                        max_value=100.0,
+                        value=float(
+                            obter_numero_sessao(
+                                st.session_state,
+                                "iv_dc",
+                                "esp_cm",
+                                0.01,
+                                min_val=1e-7,
+                                max_val=100.0,
+                                tipo=float,
+                            )
+                        ),
+                        format="%.5f",
+                        key=estado.key("esp_cm"),
+                    )
+                )
+                area_geom_cm2 = float(
+                    g3.number_input(
+                        "Área transversal A (cm²)",
+                        min_value=1e-7,
+                        max_value=1e4,
+                        value=float(
+                            obter_numero_sessao(
+                                st.session_state,
+                                "iv_dc",
+                                "area_geom_cm2",
+                                0.10,
+                                min_val=1e-7,
+                                max_val=1e4,
+                                tipo=float,
+                            )
+                        ),
+                        format="%.5f",
+                        key=estado.key("area_geom_cm2"),
+                    )
+                )
+                salvar_param_sessao(st.session_state, "iv_dc", "esp_cm", esp_cm)
+                salvar_param_sessao(st.session_state, "iv_dc", "area_geom_cm2", area_geom_cm2)
                 kw_geom["espessura_cm"] = esp_cm
                 kw_geom["area_cm2"] = area_geom_cm2
                 fator_geom_meta = (esp_cm / area_geom_cm2) * 100.0
@@ -2131,25 +2220,38 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                     "V₀ Retificação (V)",
                     min_value=1e-4,
                     max_value=1000.0,
-                    value=1.0,
+                    value=float(
+                        obter_numero_sessao(
+                            st.session_state,
+                            "iv_dc",
+                            "v0_retif",
+                            1.0,
+                            min_val=1e-4,
+                            max_val=1000.0,
+                            tipo=float,
+                        )
+                    ),
                     step=0.1,
                     disabled=not ativar_semilog,
                     key=estado.key("v0_retif"),
                 )
             )
+            salvar_param_sessao(st.session_state, "iv_dc", "v0_retif", v0_retif)
 
             c5, c6, c7, c8 = st.columns(4)
+            opcoes_modo_hist = [
+                "Curva Média Consolidada (Ida + Volta)",
+                "Separar Ida (ΔV > 0) e Volta (ΔV < 0) — Histerese",
+                "Apenas Ramo de Ida (ΔV > 0)",
+                "Apenas Ramo de Volta (ΔV < 0)",
+            ]
             modo_varredura = c5.selectbox(
                 "Tratamento na Curva Linear",
-                options=[
-                    "Curva Média Consolidada (Ida + Volta)",
-                    "Separar Ida (ΔV > 0) e Volta (ΔV < 0) — Histerese",
-                    "Apenas Ramo de Ida (ΔV > 0)",
-                    "Apenas Ramo de Volta (ΔV < 0)",
-                ],
-                index=0,
+                options=opcoes_modo_hist,
+                index=obter_indice_opcao_sessao(st.session_state, "iv_dc", "modo_hist", opcoes_modo_hist, 0),
                 key=estado.key("modo_hist"),
             )
+            salvar_param_sessao(st.session_state, "iv_dc", "modo_hist", str(modo_varredura))
             fmt_res_sel = c6.selectbox(
                 "Formato da Resistência (R)",
                 ["Notação Científica (Ω)", "kΩ", "MΩ", "Ω", "GΩ"],
@@ -2209,12 +2311,25 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     else:
         with st.expander("☀️ Parâmetros Fotovoltaicos (OPV), Condições de Medida e Estilo Visual", expanded=True):
             op1, op2, op3, op4, op5 = st.columns([1.0, 0.75, 1.05, 0.8, 0.9])
+            opcoes_area_opv = list(UNIDADES_AREA_PV.keys())
+            opcoes_irr_opv = list(UNIDADES_IRRADIANCIA_PV.keys())
+            opcoes_v_opv = list(UNIDADES_TENSAO.keys())
             area_opv_val = float(
                 op1.number_input(
                     "Área ativa",
                     min_value=1e-7,
                     max_value=1e5,
-                    value=0.10,
+                    value=float(
+                        obter_numero_sessao(
+                            st.session_state,
+                            "iv_dc",
+                            "opv_area_val",
+                            0.10,
+                            min_val=1e-7,
+                            max_val=1e5,
+                            tipo=float,
+                        )
+                    ),
                     step=0.01,
                     format="%.5f",
                     key=estado.key("opv_area_val"),
@@ -2222,8 +2337,8 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             )
             area_opv_unid = op2.selectbox(
                 "Unid. Área",
-                list(UNIDADES_AREA_PV.keys()),
-                index=0,
+                opcoes_area_opv,
+                index=obter_indice_opcao_sessao(st.session_state, "iv_dc", "opv_area_unid", opcoes_area_opv, 0),
                 key=estado.key("opv_area_unid"),
             )
             irr_opv_val = float(
@@ -2231,7 +2346,17 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                     "Irradiância (AM 1,5G)",
                     min_value=1e-4,
                     max_value=1e6,
-                    value=float(IRRADIANCIA_AM15G_MW_CM2),
+                    value=float(
+                        obter_numero_sessao(
+                            st.session_state,
+                            "iv_dc",
+                            "opv_irr_val",
+                            float(IRRADIANCIA_AM15G_MW_CM2),
+                            min_val=1e-4,
+                            max_val=1e6,
+                            tipo=float,
+                        )
+                    ),
                     step=5.0,
                     format="%.3f",
                     key=estado.key("opv_irr_val"),
@@ -2239,16 +2364,21 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             )
             irr_opv_unid = op4.selectbox(
                 "Unid. Irradiância",
-                list(UNIDADES_IRRADIANCIA_PV.keys()),
-                index=0,
+                opcoes_irr_opv,
+                index=obter_indice_opcao_sessao(st.session_state, "iv_dc", "opv_irr_unid", opcoes_irr_opv, 0),
                 key=estado.key("opv_irr_unid"),
             )
             unid_v = op5.selectbox(
                 "Unidade de Tensão",
-                list(UNIDADES_TENSAO.keys()),
-                index=0,
+                opcoes_v_opv,
+                index=obter_indice_opcao_sessao(st.session_state, "iv_dc", "opv_unid_v", opcoes_v_opv, 0),
                 key=estado.key("opv_unid_v"),
             )
+            salvar_param_sessao(st.session_state, "iv_dc", "opv_area_val", area_opv_val)
+            salvar_param_sessao(st.session_state, "iv_dc", "opv_area_unid", str(area_opv_unid))
+            salvar_param_sessao(st.session_state, "iv_dc", "opv_irr_val", irr_opv_val)
+            salvar_param_sessao(st.session_state, "iv_dc", "opv_irr_unid", str(irr_opv_unid))
+            salvar_param_sessao(st.session_state, "iv_dc", "opv_unid_v", str(unid_v))
 
             area_opv_cm2 = executar_com_aviso_ui(
                 converter_area_para_cm2,
@@ -2271,16 +2401,24 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 "mA/cm²",
             )
             op_t1, op_t2 = st.columns([1.65, 1.0])
+            opcoes_tipo_entrada_opv = [
+                "Automático (detectar cabeçalho I vs. J)",
+                "Corrente I (dividir pela área ativa)",
+                "Já em Densidade de Corrente J (não dividir pela área)",
+            ]
             tipo_entrada_opv = op_t1.selectbox(
                 "Grandeza gravada no arquivo",
-                [
-                    "Automático (detectar cabeçalho I vs. J)",
-                    "Corrente I (dividir pela área ativa)",
-                    "Já em Densidade de Corrente J (não dividir pela área)",
-                ],
-                index=0,
+                opcoes_tipo_entrada_opv,
+                index=obter_indice_opcao_sessao(
+                    st.session_state,
+                    "iv_dc",
+                    "opv_tipo_entrada",
+                    opcoes_tipo_entrada_opv,
+                    0,
+                ),
                 key=estado.key("opv_tipo_entrada"),
             )
+            salvar_param_sessao(st.session_state, "iv_dc", "opv_tipo_entrada", str(tipo_entrada_opv))
             if tipo_entrada_opv.startswith("Automático"):
                 entrada_eh_j_opv: Optional[bool] = None
             elif tipo_entrada_opv.startswith("Corrente I"):
@@ -2299,13 +2437,20 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             )
 
             op6, op7, op8, op9 = st.columns([1.2, 1.0, 1.0, 1.0])
+            opcoes_ramo_opv = ["Consolidado (Ida + Volta)", "Apenas Ida (ΔV > 0)", "Apenas Volta (ΔV < 0)"]
             ramo_opv = op6.selectbox(
                 "Ramo analisado",
-                ["Consolidado (Ida + Volta)", "Apenas Ida (ΔV > 0)", "Apenas Volta (ΔV < 0)"],
-                index=0,
+                opcoes_ramo_opv,
+                index=obter_indice_opcao_sessao(st.session_state, "iv_dc", "opv_ramo", opcoes_ramo_opv, 0),
                 key=estado.key("opv_ramo"),
             )
-            inv_j_opv = op7.checkbox("Inverter sinal de corrente (-J)", value=False, key=estado.key("opv_inv_j"))
+            inv_j_opv = op7.checkbox(
+                "Inverter sinal de corrente (-J)",
+                value=obter_bool_sessao(st.session_state, "iv_dc", "opv_inv_j", False),
+                key=estado.key("opv_inv_j"),
+            )
+            salvar_param_sessao(st.session_state, "iv_dc", "opv_ramo", str(ramo_opv))
+            salvar_param_sessao(st.session_state, "iv_dc", "opv_inv_j", bool(inv_j_opv))
             destacar_mpp = op8.checkbox("Destacar MPP (Vmax, Jmax)", value=True, key=estado.key("opv_dest_mpp"))
             eixos_zero_opv = op9.checkbox("Cruzar eixos em (0, 0)", value=True, key=estado.key("opv_eixos_zero"))
 

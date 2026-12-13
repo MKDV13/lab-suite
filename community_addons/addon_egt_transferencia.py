@@ -67,6 +67,13 @@ from core.ui import (
     painel_entrada,
     sessao_resultados,
 )
+from core.upload_store import (
+    obter_bool_sessao,
+    obter_indice_opcao_sessao,
+    obter_numero_sessao,
+    restaurar_widgets_sem_default_sessao,
+    salvar_param_sessao,
+)
 
 # ==============================================================================
 # CONTRATO OBRIGATÓRIO DO ADD-ON (validado por app.py e tests/test_addon_contract.py)
@@ -4769,27 +4776,124 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     # Controles de extração física, geometria/capacitância (W, L, Ci) e preset visual (sem st.sidebar)
     with st.expander("⚙️ Parâmetros de Extração Física, Geometria (W, L, Ci) e Estilo Visual", expanded=False):
         p1, p2, p3, p4 = st.columns(4)
+        opcoes_tipo_canal = ["Tipo-n (VGS crescente liga)", "Tipo-p (VGS decrescente liga)"]
         tipo_canal_lbl = p1.selectbox(
             "Tipo de Canal",
-            options=["Tipo-n (VGS crescente liga)", "Tipo-p (VGS decrescente liga)"],
-            index=0,
+            options=opcoes_tipo_canal,
+            index=obter_indice_opcao_sessao(st.session_state, "egt_ext", "tipo_canal", opcoes_tipo_canal, 0),
             key=estado.key("tipo_canal"),
         )
         tipo_canal = "p" if tipo_canal_lbl.startswith("Tipo-p") else "n"
-        janela_ss = int(p2.number_input("Janela SS (pts)", min_value=3, max_value=20, value=6, step=1, key=estado.key("win_ss")))
-        r2_min_ss = float(p3.number_input("R² mínimo (SS)", min_value=0.80, max_value=0.9999, value=0.98, step=0.005, format="%.4f", key=estado.key("r2_ss")))
-        janela_vth = int(p4.number_input("Janela Vth (pts)", min_value=3, max_value=30, value=8, step=1, key=estado.key("win_vth")))
+        janela_ss = int(
+            p2.number_input(
+                "Janela SS (pts)",
+                min_value=3,
+                max_value=20,
+                value=int(obter_numero_sessao(st.session_state, "egt_ext", "win_ss", 6, min_val=3, max_val=20, tipo=int)),
+                step=1,
+                key=estado.key("win_ss"),
+            )
+        )
+        r2_min_ss = float(
+            p3.number_input(
+                "R² mínimo (SS)",
+                min_value=0.80,
+                max_value=0.9999,
+                value=float(obter_numero_sessao(st.session_state, "egt_ext", "r2_ss", 0.98, min_val=0.80, max_val=0.9999, tipo=float)),
+                step=0.005,
+                format="%.4f",
+                key=estado.key("r2_ss"),
+            )
+        )
+        janela_vth = int(
+            p4.number_input(
+                "Janela Vth (pts)",
+                min_value=3,
+                max_value=30,
+                value=int(obter_numero_sessao(st.session_state, "egt_ext", "win_vth", 8, min_val=3, max_val=30, tipo=int)),
+                step=1,
+                key=estado.key("win_vth"),
+            )
+        )
 
         q1, q2, q3, q4 = st.columns(4)
-        r2_min_vth = float(q1.number_input("R² mínimo (Vth)", min_value=0.80, max_value=0.9999, value=0.99, step=0.005, format="%.4f", key=estado.key("r2_vth")))
-        suavizar_gm = bool(q2.checkbox("Suavizar gm (Savitzky-Golay)", value=False, key=estado.key("sg_on")))
-        savgol_win = int(q3.number_input("Janela Savitzky-Golay", min_value=5, max_value=21, value=7, step=2, disabled=not suavizar_gm, key=estado.key("sg_win")))
-        ignorar_bordas_gm = int(q4.number_input("Ignorar bordas em gm (pts)", min_value=0, max_value=5, value=0, step=1, key=estado.key("gm_edge")))
+        r2_min_vth = float(
+            q1.number_input(
+                "R² mínimo (Vth)",
+                min_value=0.80,
+                max_value=0.9999,
+                value=float(obter_numero_sessao(st.session_state, "egt_ext", "r2_vth", 0.99, min_val=0.80, max_val=0.9999, tipo=float)),
+                step=0.005,
+                format="%.4f",
+                key=estado.key("r2_vth"),
+            )
+        )
+        suavizar_gm = bool(
+            q2.checkbox(
+                "Suavizar gm (Savitzky-Golay)",
+                value=obter_bool_sessao(st.session_state, "egt_ext", "sg_on", False),
+                key=estado.key("sg_on"),
+            )
+        )
+        sg_win_def = int(obter_numero_sessao(st.session_state, "egt_ext", "sg_win", 7, min_val=5, max_val=21, tipo=int))
+        if sg_win_def % 2 == 0:
+            sg_win_def = 7
+        savgol_win = int(
+            q3.number_input(
+                "Janela Savitzky-Golay",
+                min_value=5,
+                max_value=21,
+                value=sg_win_def,
+                step=2,
+                disabled=not suavizar_gm,
+                key=estado.key("sg_win"),
+            )
+        )
+        ignorar_bordas_gm = int(
+            q4.number_input(
+                "Ignorar bordas em gm (pts)",
+                min_value=0,
+                max_value=5,
+                value=int(obter_numero_sessao(st.session_state, "egt_ext", "gm_edge", 0, min_val=0, max_val=5, tipo=int)),
+                step=1,
+                key=estado.key("gm_edge"),
+            )
+        )
+        salvar_param_sessao(st.session_state, "egt_ext", "tipo_canal", str(tipo_canal_lbl))
+        salvar_param_sessao(st.session_state, "egt_ext", "win_ss", janela_ss)
+        salvar_param_sessao(st.session_state, "egt_ext", "r2_ss", r2_min_ss)
+        salvar_param_sessao(st.session_state, "egt_ext", "win_vth", janela_vth)
+        salvar_param_sessao(st.session_state, "egt_ext", "r2_vth", r2_min_vth)
+        salvar_param_sessao(st.session_state, "egt_ext", "sg_on", bool(suavizar_gm))
+        salvar_param_sessao(st.session_state, "egt_ext", "sg_win", savgol_win)
+        salvar_param_sessao(st.session_state, "egt_ext", "gm_edge", ignorar_bordas_gm)
 
         st.markdown("**Geometria do Canal e Capacitância (Mobilidade de Saturação)**")
         opcoes_preset_keys = [k for k, _, _ in PRESETS_GEOMETRIA_EGT]
         rotulos_preset_map = {k: rot for k, rot, _ in PRESETS_GEOMETRIA_EGT}
         cfg_preset_map = {k: cfg for k, _, cfg in PRESETS_GEOMETRIA_EGT}
+
+        preset_era_ausente = not estado.has("mob_preset")
+        restaurar_widgets_sem_default_sessao(
+            st.session_state,
+            "egt_mob",
+            {
+                estado.key("mob_preset"): {"param": "mob_preset", "tipo": "opcao", "opcoes": opcoes_preset_keys},
+                estado.key("mob_tipo_entrada"): {"param": "mob_tipo_entrada", "tipo": "opcao", "opcoes": ["direto", "ide_dedos"]},
+                estado.key("mob_origem"): {"param": "mob_origem", "tipo": "opcao", "opcoes": list(OPCOES_ORIGEM_GEOMETRIA)},
+                estado.key("mob_w"): {"param": "mob_w", "tipo": "float", "min_val": 0.0},
+                estado.key("mob_un_w"): {"param": "mob_un_w", "tipo": "opcao", "opcoes": list(UNIDADES_COMPRIMENTO_W)},
+                estado.key("mob_l"): {"param": "mob_l", "tipo": "float", "min_val": 0.0},
+                estado.key("mob_un_l"): {"param": "mob_un_l", "tipo": "opcao", "opcoes": list(UNIDADES_COMPRIMENTO_L)},
+                estado.key("mob_ide_modo"): {"param": "mob_ide_modo", "tipo": "opcao", "opcoes": ["canais", "dedos"]},
+                estado.key("mob_canais"): {"param": "mob_canais", "tipo": "int", "min_val": 1},
+                estado.key("mob_dedos"): {"param": "mob_dedos", "tipo": "int", "min_val": 2},
+                estado.key("mob_ci"): {"param": "mob_ci", "tipo": "float", "min_val": 0.0},
+                estado.key("mob_un_ci"): {"param": "mob_un_ci", "tipo": "opcao", "opcoes": ["µF/cm²", "F/cm²"]},
+            },
+        )
+        if preset_era_ausente and estado.has("mob_preset"):
+            estado.set("mob_preset_prev", str(estado.get("mob_preset")))
 
         estado.setdefault("mob_preset", "personalizado")
         if estado.get("mob_preset") not in opcoes_preset_keys:
@@ -4948,6 +5052,22 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 )
         else:
             canais_padrao = 1
+
+        salvar_param_sessao(st.session_state, "egt_mob", "mob_preset", preset_geo)
+        salvar_param_sessao(st.session_state, "egt_mob", "mob_tipo_entrada", tipo_entrada)
+        salvar_param_sessao(st.session_state, "egt_mob", "mob_origem", origem_geometria)
+        salvar_param_sessao(st.session_state, "egt_mob", "mob_w", w_padrao)
+        salvar_param_sessao(st.session_state, "egt_mob", "mob_un_w", unidade_w)
+        salvar_param_sessao(st.session_state, "egt_mob", "mob_l", l_padrao)
+        salvar_param_sessao(st.session_state, "egt_mob", "mob_un_l", unidade_l)
+        salvar_param_sessao(st.session_state, "egt_mob", "mob_ci", ci_padrao)
+        salvar_param_sessao(st.session_state, "egt_mob", "mob_un_ci", unidade_ci)
+        if tipo_entrada == "ide_dedos":
+            salvar_param_sessao(st.session_state, "egt_mob", "mob_ide_modo", ide_modo)
+            if ide_modo == "dedos":
+                salvar_param_sessao(st.session_state, "egt_mob", "mob_dedos", n_dedos_padrao)
+            else:
+                salvar_param_sessao(st.session_state, "egt_mob", "mob_canais", canais_padrao)
 
         geo_padrao = resumir_geometria_canal(
             w_padrao,

@@ -68,6 +68,11 @@ from core.ui import (
     render_controle_series,
     sessao_resultados,
 )
+from core.upload_store import (
+    obter_bool_sessao,
+    obter_indice_opcao_sessao,
+    salvar_param_sessao,
+)
 
 TITLE = "Sensoriamento I × t (Ciclos)"
 ICON = "⏱️"
@@ -1866,59 +1871,75 @@ def _render_modo_fotoresposta_it(
             value="",
             key=estado.key("foto_titulo"),
         )
+        opcoes_unid_bruta_foto = [
+            "A (Ampere — Padrão Keithley)",
+            "µA (Microampere)",
+            "mA (Miliampere)",
+            "nA (Nanoampere)",
+        ]
+        opcoes_modo_y_foto = [
+            "Corrente Absoluta (µA)",
+            "Corrente Absoluta (nA)",
+            "Corrente Absoluta (mA)",
+            "Corrente Absoluta (A)",
+            "Resposta Relativa ΔI/I₀ (%)",
+            "Corrente Normalizada (I/I₀)",
+        ]
         unid_i_bruta = p2.selectbox(
             "Unidade de Corrente Bruta no Arquivo",
-            options=[
-                "A (Ampere — Padrão Keithley)",
-                "µA (Microampere)",
-                "mA (Miliampere)",
-                "nA (Nanoampere)",
-            ],
-            index=0,
+            options=opcoes_unid_bruta_foto,
+            index=obter_indice_opcao_sessao(st.session_state, "it_trans", "foto_unid_bruta", opcoes_unid_bruta_foto, 0),
             key=estado.key("foto_unid_bruta"),
         )
         modo_y_foto = p3.selectbox(
             "Grandeza Exibida no Eixo Y",
-            options=[
-                "Corrente Absoluta (µA)",
-                "Corrente Absoluta (nA)",
-                "Corrente Absoluta (mA)",
-                "Corrente Absoluta (A)",
-                "Resposta Relativa ΔI/I₀ (%)",
-                "Corrente Normalizada (I/I₀)",
-            ],
-            index=0,
+            options=opcoes_modo_y_foto,
+            index=obter_indice_opcao_sessao(st.session_state, "it_trans", "foto_modo_y", opcoes_modo_y_foto, 0),
             key=estado.key("foto_modo_y"),
         )
 
         p4, p5, p6, p7 = st.columns(4)
+        opcoes_t_in_foto = ["Segundos (s)", "Minutos (min)", "Horas (h)"]
+        opcoes_t_out_foto = ["Minutos (min)", "Segundos (s)", "Horas (h)"]
         unid_tempo_entrada = p4.selectbox(
             "Unidade de Tempo no Arquivo",
-            ["Segundos (s)", "Minutos (min)", "Horas (h)"],
-            index=0,
+            opcoes_t_in_foto,
+            index=obter_indice_opcao_sessao(st.session_state, "it_trans", "foto_t_in", opcoes_t_in_foto, 0),
             key=estado.key("foto_t_in"),
         )
         unid_tempo_plot = p5.selectbox(
             "Unidade de Tempo no Eixo X",
-            ["Minutos (min)", "Segundos (s)", "Horas (h)"],
-            index=0,
+            opcoes_t_out_foto,
+            index=obter_indice_opcao_sessao(st.session_state, "it_trans", "foto_t_out", opcoes_t_out_foto, 0),
             key=estado.key("foto_t_out"),
         )
-        zerar_t0 = p6.checkbox("Zerar tempo inicial (t₀ = 0)", value=True, key=estado.key("foto_z_t0"))
+        zerar_t0 = p6.checkbox(
+            "Zerar tempo inicial (t₀ = 0)",
+            value=obter_bool_sessao(st.session_state, "it_trans", "foto_z_t0", True),
+            key=estado.key("foto_z_t0"),
+        )
         descartar_ultimo = p7.checkbox(
             "Descartar último ponto (queda final)",
-            value=True,
+            value=obter_bool_sessao(st.session_state, "it_trans", "foto_drop_last", True),
             key=estado.key("foto_drop_last"),
         )
 
         st.markdown("**Janelas de Iluminação ON/OFF (AM 1,5G):**")
         j1, j2, j3, j4, j5 = st.columns([1.2, 1.75, 0.7, 0.65, 0.65])
+        opcoes_ciclos_foto = ["Lista Manual de Intervalos", "Periódico Automático", "Sem Faixas (Estabilidade Contínua)"]
         modo_ciclos_foto = j1.radio(
             "Definição ON/OFF",
-            ["Lista Manual de Intervalos", "Periódico Automático", "Sem Faixas (Estabilidade Contínua)"],
-            index=0,
+            opcoes_ciclos_foto,
+            index=obter_indice_opcao_sessao(st.session_state, "it_trans", "foto_modo_ciclos", opcoes_ciclos_foto, 0),
             key=estado.key("foto_modo_ciclos"),
         )
+        salvar_param_sessao(st.session_state, "it_trans", "foto_unid_bruta", str(unid_i_bruta))
+        salvar_param_sessao(st.session_state, "it_trans", "foto_modo_y", str(modo_y_foto))
+        salvar_param_sessao(st.session_state, "it_trans", "foto_t_in", str(unid_tempo_entrada))
+        salvar_param_sessao(st.session_state, "it_trans", "foto_t_out", str(unid_tempo_plot))
+        salvar_param_sessao(st.session_state, "it_trans", "foto_z_t0", bool(zerar_t0))
+        salvar_param_sessao(st.session_state, "it_trans", "foto_drop_last", bool(descartar_ultimo))
+        salvar_param_sessao(st.session_state, "it_trans", "foto_modo_ciclos", str(modo_ciclos_foto))
 
         if unid_tempo_plot.startswith("Minutos"):
             sigla_t_plot = "min"
@@ -2425,29 +2446,31 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             value="S1 - P3HT (Drop-casting) – Exposição à Umidade",
             key="it_titulo",
         )
+        opcoes_unid_bruta_it = [
+            "A (Ampere — Padrão Keithley)",
+            "µA (Microampere)",
+            "mA (Miliampere)",
+            "nA (Nanoampere)",
+        ]
+        opcoes_modo_y_it = [
+            "Corrente Absoluta (µA)",
+            "Corrente Absoluta (nA)",
+            "Corrente Absoluta (mA)",
+            "Corrente Absoluta (A)",
+            "Resposta Relativa ΔI/I₀ (%)",
+            "Corrente Normalizada (I/I₀)",
+        ]
         unid_i_bruta = t3.selectbox(
             "Unidade de Corrente Bruta no Arquivo",
-            options=[
-                "A (Ampere — Padrão Keithley)",
-                "µA (Microampere)",
-                "mA (Miliampere)",
-                "nA (Nanoampere)",
-            ],
-            index=0,
+            options=opcoes_unid_bruta_it,
+            index=obter_indice_opcao_sessao(st.session_state, "it_trans", "it_unid_bruta", opcoes_unid_bruta_it, 0),
             help="Define a unidade real em que os números foram gravados no arquivo de entrada.",
             key="it_unid_bruta",
         )
         modo_y_it = t4.selectbox(
             "Grandeza Exibida no Eixo Y",
-            options=[
-                "Corrente Absoluta (µA)",
-                "Corrente Absoluta (nA)",
-                "Corrente Absoluta (mA)",
-                "Corrente Absoluta (A)",
-                "Resposta Relativa ΔI/I₀ (%)",
-                "Corrente Normalizada (I/I₀)",
-            ],
-            index=0,
+            options=opcoes_modo_y_it,
+            index=obter_indice_opcao_sessao(st.session_state, "it_trans", "it_modo_y", opcoes_modo_y_it, 0),
             key="it_modo_y",
         )
 
@@ -2463,44 +2486,52 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 )
 
         t5, t6, t7, t8 = st.columns(4)
+        opcoes_t_in_it = ["Segundos (s)", "Minutos (min)", "Horas (h)"]
+        opcoes_t_out_it = ["Minutos (min)", "Segundos (s)", "Horas (h)"]
+        opcoes_drift_it = [
+            "Desativada (Sinal Original)",
+            "Âncoras Pré-Pulso (Interpolação Linear)",
+            "Regressão Linear nas Zonas de Purga",
+            "Polinomial Grau 2 nas Zonas de Purga",
+            "Reta Simples Início–Fim da Janela",
+        ]
+        opcoes_trec_it = [
+            "90% de retorno à base pré-pulso (Padrão)",
+            "90% da amplitude recuperada na purga",
+        ]
         unid_tempo_entrada = t5.selectbox(
             "Unidade de Tempo no Arquivo",
-            ["Segundos (s)", "Minutos (min)", "Horas (h)"],
-            index=0,
+            opcoes_t_in_it,
+            index=obter_indice_opcao_sessao(st.session_state, "it_trans", "it_t_in", opcoes_t_in_it, 0),
             key="it_t_in",
         )
         unid_tempo_plot = t6.selectbox(
             "Unidade de Tempo no Eixo X",
-            ["Minutos (min)", "Segundos (s)", "Horas (h)"],
-            index=0,
+            opcoes_t_out_it,
+            index=obter_indice_opcao_sessao(st.session_state, "it_trans", "it_t_out", opcoes_t_out_it, 0),
             key="it_t_out",
         )
         modo_drift = t7.selectbox(
             "Correção de Drift de Linha de Base",
-            options=[
-                "Desativada (Sinal Original)",
-                "Âncoras Pré-Pulso (Interpolação Linear)",
-                "Regressão Linear nas Zonas de Purga",
-                "Polinomial Grau 2 nas Zonas de Purga",
-                "Reta Simples Início–Fim da Janela",
-            ],
-            index=0,
+            options=opcoes_drift_it,
+            index=obter_indice_opcao_sessao(st.session_state, "it_trans", "it_drift_mode", opcoes_drift_it, 0),
             help="Remove a deriva lenta da linha de base preservando o patamar inicial I₀.",
             key="it_drift_mode",
         )
         criterio_trec = t8.selectbox(
             "Critério de Recuperação (t_rec90)",
-            options=[
-                "90% de retorno à base pré-pulso (Padrão)",
-                "90% da amplitude recuperada na purga",
-            ],
-            index=0,
+            options=opcoes_trec_it,
+            index=obter_indice_opcao_sessao(st.session_state, "it_trans", "it_crit_trec", opcoes_trec_it, 0),
             help="No padrão clássico, exige retorno de 90% em direção ao I_base pré-pulso; no modo relativo à purga, mede 90% da relaxação efetivamente ocorrida no intervalo de purga.",
             key="it_crit_trec",
         )
 
         t9, t10, t12 = st.columns([1.0, 1.2, 0.9])
-        zerar_t0 = t9.checkbox("Zerar tempo inicial (t₀ = 0)", value=True, key="it_z_t0")
+        zerar_t0 = t9.checkbox(
+            "Zerar tempo inicial (t₀ = 0)",
+            value=obter_bool_sessao(st.session_state, "it_trans", "it_z_t0", True),
+            key="it_z_t0",
+        )
         marcar_pontos_cinetica = t10.checkbox(
             "Destacar pontos t90 e t_rec90 no gráfico",
             value=False,
@@ -2510,12 +2541,21 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
         st.markdown("**Configuração das Janelas de Exposição ao Analito (Faixas Verticais):**")
         f1, f2, f3 = st.columns([1.25, 2.15, 1.0])
+        opcoes_ciclos_it = ["Lista Manual de Intervalos", "Periódico Automático", "Sem Faixas"]
         modo_ciclos = f1.radio(
             "Definição dos Ciclos",
-            ["Lista Manual de Intervalos", "Periódico Automático", "Sem Faixas"],
-            index=0,
+            opcoes_ciclos_it,
+            index=obter_indice_opcao_sessao(st.session_state, "it_trans", "it_modo_ciclos", opcoes_ciclos_it, 0),
             key="it_modo_ciclos",
         )
+        salvar_param_sessao(st.session_state, "it_trans", "it_unid_bruta", str(unid_i_bruta))
+        salvar_param_sessao(st.session_state, "it_trans", "it_modo_y", str(modo_y_it))
+        salvar_param_sessao(st.session_state, "it_trans", "it_t_in", str(unid_tempo_entrada))
+        salvar_param_sessao(st.session_state, "it_trans", "it_t_out", str(unid_tempo_plot))
+        salvar_param_sessao(st.session_state, "it_trans", "it_drift_mode", str(modo_drift))
+        salvar_param_sessao(st.session_state, "it_trans", "it_crit_trec", str(criterio_trec))
+        salvar_param_sessao(st.session_state, "it_trans", "it_z_t0", bool(zerar_t0))
+        salvar_param_sessao(st.session_state, "it_trans", "it_modo_ciclos", str(modo_ciclos))
 
         janelas_gas: List[Tuple[float, float]] = []
         sigla_t_plot = unid_tempo_plot.split(" ")[0]
@@ -2601,9 +2641,10 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     # Remover o último ponto apenas nos gráficos de ciclos (bug de queda no fim da aquisição)
     descartar_ultimo = st.checkbox(
         "Descartar o último ponto (bug de fim de aquisição)",
-        value=True,
+        value=obter_bool_sessao(st.session_state, "it_trans", "it_drop_last", True),
         key="it_drop_last",
     )
+    salvar_param_sessao(st.session_state, "it_trans", "it_drop_last", bool(descartar_ultimo))
     if descartar_ultimo and len(t_sec_full) > 3:
         t_sec_full = t_sec_full[:-1]
         i_bruta_full = i_bruta_full[:-1]

@@ -64,6 +64,12 @@ from core.ui import (
     render_controle_series,
     sessao_resultados,
 )
+from core.upload_store import (
+    obter_bool_sessao,
+    obter_indice_opcao_sessao,
+    obter_numero_sessao,
+    salvar_param_sessao,
+)
 from core.uvvis_core import (
     analisar_beer_lambert,
     calcular_derivada_espectral,
@@ -2074,10 +2080,11 @@ def _render_aba_beer_lambert_uv(
     )
 
     bc1, bc2, bc3, bc4 = st.columns([1.25, 1.0, 0.9, 1.0])
+    opcoes_bl_modo = ["Comprimento de onda fixo λ_ref (nm)", "Pico máximo individual (A_máx)"]
     modo_wl_bl = bc1.selectbox(
         "Critério de absorbância",
-        ["Comprimento de onda fixo λ_ref (nm)", "Pico máximo individual (A_máx)"],
-        index=0,
+        opcoes_bl_modo,
+        index=obter_indice_opcao_sessao(st.session_state, "uvvis", "bl_modo_wl", opcoes_bl_modo, 0),
         key=estado.key("bl_modo_wl"),
     )
     wl_ref_cand = float(espectros_proc[0]["metricas_registro"]["lambda_max"])
@@ -2097,12 +2104,29 @@ def _render_aba_beer_lambert_uv(
             "Caminho óptico ℓ (cm)",
             min_value=1e-4,
             max_value=100.0,
-            value=1.0,
+            value=float(
+                obter_numero_sessao(
+                    st.session_state,
+                    "uvvis",
+                    "bl_ell",
+                    1.0,
+                    min_val=1e-4,
+                    max_val=100.0,
+                    tipo=float,
+                )
+            ),
             step=0.1,
             key=estado.key("bl_ell"),
         )
     )
-    forcar_orig = bc4.checkbox("Forçar reta pela origem", value=False, key=estado.key("bl_orig"))
+    forcar_orig = bc4.checkbox(
+        "Forçar reta pela origem",
+        value=obter_bool_sessao(st.session_state, "uvvis", "bl_orig", False),
+        key=estado.key("bl_orig"),
+    )
+    salvar_param_sessao(st.session_state, "uvvis", "bl_modo_wl", str(modo_wl_bl))
+    salvar_param_sessao(st.session_state, "uvvis", "bl_ell", caminho_cm)
+    salvar_param_sessao(st.session_state, "uvvis", "bl_orig", bool(forcar_orig))
 
     unidades_inf = [
         inferir_valor_serie_uvvis(sp["label"])[1]
@@ -2327,14 +2351,15 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
         subtrair_offset = u2.checkbox(
             "Zerar espalhamento em λ longo (800–850 nm)",
-            value=False,
+            value=obter_bool_sessao(st.session_state, "uvvis", "sub_off", False),
             help="Subtrai a absorbância residual média na região transparente acima do bandgap antes de calcular A0-0/A0-1 e Tauc.",
             key=estado.key("sub_off"),
         )
+        opcoes_norm_uv = list(_OPCOES_NORM_UV.keys())
         modo_norm_label = u3.selectbox(
             "Normalização (Opcional)",
-            options=list(_OPCOES_NORM_UV.keys()),
-            index=0,
+            options=opcoes_norm_uv,
+            index=obter_indice_opcao_sessao(st.session_state, "uvvis", "modo_norm", opcoes_norm_uv, 0),
             key=estado.key("modo_norm"),
         )
         modo_norm_id = _OPCOES_NORM_UV[modo_norm_label]
@@ -2350,7 +2375,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 "Posição A₀₋₀ (nm)",
                 400.0,
                 1200.0,
-                605.0,
+                float(obter_numero_sessao(st.session_state, "uvvis", "wl00", 605.0, min_val=400.0, max_val=1200.0, tipo=float)),
                 step=1.0,
                 help="Transição vibrônica 0–0 associada a cadeias agregadas π-π (~600–610 nm em P3HT/P3DT).",
                 key=estado.key("wl00"),
@@ -2361,16 +2386,17 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 "Posição A₀₋₁ (nm)",
                 350.0,
                 1100.0,
-                555.0,
+                float(obter_numero_sessao(st.session_state, "uvvis", "wl01", 555.0, min_val=350.0, max_val=1100.0, tipo=float)),
                 step=1.0,
                 help="Transição vibrônica 0–1 (~550–560 nm em politiofenos regiorregulares).",
                 key=estado.key("wl01"),
             )
         )
+        opcoes_modo_vib = ["Valor exato nos λ informados", "Máximo local (±6 nm) em torno de λ"]
         busca_local_vib = u7.selectbox(
             "Leitura de A₀₋₀ e A₀₋₁",
-            ["Valor exato nos λ informados", "Máximo local (±6 nm) em torno de λ"],
-            index=0,
+            opcoes_modo_vib,
+            index=obter_indice_opcao_sessao(st.session_state, "uvvis", "modo_vib", opcoes_modo_vib, 0),
             key=estado.key("modo_vib"),
         )
         ep_spano_ev = float(
@@ -2378,13 +2404,19 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 "Energia fonônica C=C Ep (eV)",
                 0.140,
                 0.220,
-                0.180,
+                float(obter_numero_sessao(st.session_state, "uvvis", "ep_ev", 0.180, min_val=0.140, max_val=0.220, tipo=float)),
                 step=0.005,
                 format="%.3f",
                 help="Modo de estiramento simétrico C=C aromático usado no modelo de Spano (padrão politiofenos = 0,180 eV).",
                 key=estado.key("ep_ev"),
             )
         )
+        salvar_param_sessao(st.session_state, "uvvis", "sub_off", bool(subtrair_offset))
+        salvar_param_sessao(st.session_state, "uvvis", "modo_norm", str(modo_norm_label))
+        salvar_param_sessao(st.session_state, "uvvis", "wl00", wl_00)
+        salvar_param_sessao(st.session_state, "uvvis", "wl01", wl_01)
+        salvar_param_sessao(st.session_state, "uvvis", "modo_vib", str(busca_local_vib))
+        salvar_param_sessao(st.session_state, "uvvis", "ep_ev", ep_spano_ev)
 
         st.markdown("**Análises Adicionais Opcionais:**")
         op_uv1, op_uv2 = st.columns(2)
@@ -2626,33 +2658,36 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
         sp_alvo = mapa_tauc_sp[can_alvo_sel]
 
+        opcoes_tauc_trans = [
+            "Direta Permitida — (αhν)² [Padrão P3HT/P3DT]",
+            "Indireta Permitida — (αhν)¹/²",
+            "Direta Proibida — (αhν)²/³",
+            "Onset Linear Direto — Absorbância (γ = 1)",
+        ]
         tipo_transicao = tc2.selectbox(
             "Natureza da Transição Eletrônica",
-            options=[
-                "Direta Permitida — (αhν)² [Padrão P3HT/P3DT]",
-                "Indireta Permitida — (αhν)¹/²",
-                "Direta Proibida — (αhν)²/³",
-                "Onset Linear Direto — Absorbância (γ = 1)",
-            ],
-            index=0,
+            options=opcoes_tauc_trans,
+            index=obter_indice_opcao_sessao(st.session_state, "uvvis", "tauc_trans_type", opcoes_tauc_trans, 0),
             key=estado.key("tauc_trans_type"),
         )
+        opcoes_tauc_fit = [
+            "Automático (Máxima Inflexão na Borda)",
+            "Janela Manual de Energia [E₁, E₂]",
+        ]
         modo_ajuste_eg = tc3.selectbox(
             "Seleção da Região Linear da Tangente",
-            options=[
-                "Automático (Máxima Inflexão na Borda)",
-                "Janela Manual de Energia [E₁, E₂]",
-            ],
-            index=0,
+            options=opcoes_tauc_fit,
+            index=obter_indice_opcao_sessao(st.session_state, "uvvis", "tauc_fit_mode", opcoes_tauc_fit, 0),
             key=estado.key("tauc_fit_mode"),
         )
+        opcoes_tauc_base = [
+            "Interseção com eixo Y = 0 (Tauc Clássico)",
+            "Interseção com Reta de Base Sub-gap (Makuła)",
+        ]
         modo_base_tauc = tc4.selectbox(
             "Critério de Extrapolação de Eg",
-            options=[
-                "Interseção com eixo Y = 0 (Tauc Clássico)",
-                "Interseção com Reta de Base Sub-gap (Makuła)",
-            ],
-            index=0,
+            options=opcoes_tauc_base,
+            index=obter_indice_opcao_sessao(st.session_state, "uvvis", "tauc_base_mode", opcoes_tauc_base, 0),
             help="O método de Makuła corrige caudas de espalhamento/pólarons abaixo do bandgap intersectando a tangente principal com a linha de base pré-borda.",
             key=estado.key("tauc_base_mode"),
         )
@@ -2660,7 +2695,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         tc5, tc6, tc7 = st.columns([1.4, 1.3, 1.3])
         usar_espessura = tc5.checkbox(
             "Informar espessura do filme d (nm — Perfilometria) para α real em cm⁻¹",
-            value=False,
+            value=obter_bool_sessao(st.session_state, "uvvis", "tauc_use_d", False),
             key=estado.key("tauc_use_d"),
         )
         espessura_nm = (
@@ -2669,13 +2704,29 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 "Espessura d (nm)",
                 min_value=5.0,
                 max_value=50000.0,
-                default_value=150.0,
+                default_value=float(
+                    obter_numero_sessao(
+                        st.session_state,
+                        "uvvis",
+                        "tauc_d_nm",
+                        150.0,
+                        min_val=5.0,
+                        max_val=50000.0,
+                        tipo=float,
+                    )
+                ),
                 step=10.0,
                 key=estado.key("tauc_d_nm"),
             )
             if usar_espessura
             else None
         )
+        salvar_param_sessao(st.session_state, "uvvis", "tauc_trans_type", str(tipo_transicao))
+        salvar_param_sessao(st.session_state, "uvvis", "tauc_fit_mode", str(modo_ajuste_eg))
+        salvar_param_sessao(st.session_state, "uvvis", "tauc_base_mode", str(modo_base_tauc))
+        salvar_param_sessao(st.session_state, "uvvis", "tauc_use_d", bool(usar_espessura))
+        if espessura_nm is not None:
+            salvar_param_sessao(st.session_state, "uvvis", "tauc_d_nm", float(espessura_nm))
         sobrepor_todas_tauc = tc7.checkbox(
             "Comparar Eg de todas as amostras ativas em tabela",
             value=len(espectros_proc) > 1,

@@ -50,6 +50,10 @@ from core.ui import (
     render_controle_series,
     uploader_arquivos,
 )
+from core.upload_store import (
+    obter_indice_opcao_sessao,
+    salvar_param_sessao,
+)
 
 TITLE = "Gráficos EIS (Bode & Nyquist)"
 ICON = "📈"
@@ -463,29 +467,42 @@ def render(cfg_plot: dict) -> None:
 
     with st.expander("🎛️ Unidades, Formato de Bode/Nyquist, Frequências e Rótulos", expanded=True):
         e1, e2, e3, e4 = st.columns(4)
-        unid_z_eis = e1.selectbox("Unidade de Impedância", ["kΩ", "Ω", "MΩ"], index=0, key="eis_unid_z")
+        opcoes_unid_z_eis = ["kΩ", "Ω", "MΩ"]
+        opcoes_modo_bode_eis = [
+            "Z' (esq) e -Z'' (dir) — Padrão Lab",
+            "|Z| (esq) e Fase -θ (dir) — Bode Clássico",
+            "log₁₀|Z| (esq) e Fase -θ (dir)",
+        ]
+        opcoes_asp_nyq_eis = ["Livre (Estilo Origin)", "Isométrica 1:1 (Ortonormal)"]
+        opcoes_inv_zim_eis = ["Detecção Automática", "Forçar inversão (-Z'')", "Manter bruto"]
+        unid_z_eis = e1.selectbox(
+            "Unidade de Impedância",
+            opcoes_unid_z_eis,
+            index=obter_indice_opcao_sessao(st.session_state, "eis_sol", "eis_unid_z", opcoes_unid_z_eis, 0),
+            key="eis_unid_z",
+        )
         modo_bode_sel = e2.selectbox(
             "Formato do Diagrama de Bode",
-            [
-                "Z' (esq) e -Z'' (dir) — Padrão Lab",
-                "|Z| (esq) e Fase -θ (dir) — Bode Clássico",
-                "log₁₀|Z| (esq) e Fase -θ (dir)",
-            ],
-            index=0,
+            opcoes_modo_bode_eis,
+            index=obter_indice_opcao_sessao(st.session_state, "eis_sol", "eis_modo_bode", opcoes_modo_bode_eis, 0),
             key="eis_modo_bode",
         )
         aspecto_nyq = e3.selectbox(
             "Proporção de Eixos no Nyquist",
-            ["Livre (Estilo Origin)", "Isométrica 1:1 (Ortonormal)"],
-            index=0,
+            opcoes_asp_nyq_eis,
+            index=obter_indice_opcao_sessao(st.session_state, "eis_sol", "eis_aspect_nyq", opcoes_asp_nyq_eis, 0),
             key="eis_aspect_nyq",
         )
         inverter_zim_manual = e4.selectbox(
             "Convenção de Sinal Z'' no Arquivo",
-            ["Detecção Automática", "Forçar inversão (-Z'')", "Manter bruto"],
-            index=0,
+            opcoes_inv_zim_eis,
+            index=obter_indice_opcao_sessao(st.session_state, "eis_sol", "eis_inv_zim", opcoes_inv_zim_eis, 0),
             key="eis_inv_zim",
         )
+        salvar_param_sessao(st.session_state, "eis_sol", "eis_unid_z", str(unid_z_eis))
+        salvar_param_sessao(st.session_state, "eis_sol", "eis_modo_bode", str(modo_bode_sel))
+        salvar_param_sessao(st.session_state, "eis_sol", "eis_aspect_nyq", str(aspecto_nyq))
+        salvar_param_sessao(st.session_state, "eis_sol", "eis_inv_zim", str(inverter_zim_manual))
 
         e5, e6, e7, e8 = st.columns(4)
         titulo_bode = e5.text_input("Título do Diagrama de Bode", value="S1 - Diagrama de Bode", key="eis_tit_b")

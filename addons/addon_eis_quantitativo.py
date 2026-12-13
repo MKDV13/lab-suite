@@ -57,6 +57,12 @@ from core.eis_core import (
     validar_kramers_kronig,
 )
 from core.parsers import OpcoesParser, exibir_diagnostico_leitura
+from core.upload_store import (
+    obter_bool_sessao,
+    obter_indice_opcao_sessao,
+    obter_numero_sessao,
+    salvar_param_sessao,
+)
 from core.plotting import botao_download_csv, botao_download_figura, fmt_num
 from core.presets_export import (
     PALETAS_CORES,
@@ -817,17 +823,19 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     with st.expander("⚙️ Configuração da Leitura, Kramers-Kronig, Circuito Equivalente e Gráficos", expanded=True):
         c1, c2, c3 = st.columns([1.6, 1.1, 1.1])
+        opcoes_modelos_eec = list(MODELOS_EEC.keys())
+        opcoes_peso_eec = list(MODOS_PESO_EEC)
         modelo_eec = c1.selectbox(
             "Topologia de Circuito Equivalente (EEC)",
-            options=list(MODELOS_EEC.keys()),
-            index=1,
+            options=opcoes_modelos_eec,
+            index=obter_indice_opcao_sessao(st.session_state, "eisq", "modelo_eec", opcoes_modelos_eec, 1),
             format_func=lambda k: MODELOS_EEC[k]["rotulo"],
             key=chave(_KEY, "modelo_eec"),
         )
         modo_peso = c2.selectbox(
             "Ponderação do ajuste (CNLS)",
-            options=list(MODOS_PESO_EEC),
-            index=0,
+            options=opcoes_peso_eec,
+            index=obter_indice_opcao_sessao(st.session_state, "eisq", "modo_peso", opcoes_peso_eec, 0),
             format_func=lambda k: ROTULOS_PESO_EEC[k],
             key=chave(_KEY, "modo_peso"),
         )
@@ -836,10 +844,11 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             "inverter": "Inverter sinal de Z''",
             "manter": "Manter sinal bruto de Z''",
         }
+        opcoes_sinal_eisq = list(sinal_opcoes.keys())
         sinal_sel = c3.selectbox(
             "Convenção de Z''",
-            options=list(sinal_opcoes.keys()),
-            index=0,
+            options=opcoes_sinal_eisq,
+            index=obter_indice_opcao_sessao(st.session_state, "eisq", "sinal_zim", opcoes_sinal_eisq, 0),
             format_func=lambda k: sinal_opcoes[k],
             key=chave(_KEY, "sinal_zim"),
         )
@@ -851,18 +860,32 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 "Tolerância KK (%)",
                 min_value=0.1,
                 max_value=25.0,
-                value=2.0,
+                value=float(obter_numero_sessao(st.session_state, "eisq", "tol_kk", 2.0, min_val=0.1, max_val=25.0, tipo=float)),
                 step=0.5,
                 format="%.1f",
                 key=chave(_KEY, "tol_kk"),
             )
         )
         incluir_ind_kk = bool(
-            k2.checkbox("Termo L em série no KK", value=True, key=chave(_KEY, "kk_ind"))
+            k2.checkbox(
+                "Termo L em série no KK",
+                value=obter_bool_sessao(st.session_state, "eisq", "kk_ind", True),
+                key=chave(_KEY, "kk_ind"),
+            )
         )
         incluir_cap_kk = bool(
-            k3.checkbox("Termo 1/(jωC) em série no KK", value=True, key=chave(_KEY, "kk_cap"))
+            k3.checkbox(
+                "Termo 1/(jωC) em série no KK",
+                value=obter_bool_sessao(st.session_state, "eisq", "kk_cap", True),
+                key=chave(_KEY, "kk_cap"),
+            )
         )
+        salvar_param_sessao(st.session_state, "eisq", "modelo_eec", str(modelo_eec))
+        salvar_param_sessao(st.session_state, "eisq", "modo_peso", str(modo_peso))
+        salvar_param_sessao(st.session_state, "eisq", "sinal_zim", str(sinal_sel))
+        salvar_param_sessao(st.session_state, "eisq", "tol_kk", tolerancia_kk)
+        salvar_param_sessao(st.session_state, "eisq", "kk_ind", bool(incluir_ind_kk))
+        salvar_param_sessao(st.session_state, "eisq", "kk_cap", bool(incluir_cap_kk))
         restringir_freq = bool(
             k4.checkbox("Restringir faixa log₁₀(f)", value=False, key=chave(_KEY, "usar_faixa_f"))
         )
@@ -891,13 +914,16 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
 
         p1, p2 = st.columns([1.4, 1.0])
+        opcoes_presets_eisq = list(PRESETS_VISUALIZACAO.keys())
+        idx_preset_eisq = obter_indice_opcao_sessao(st.session_state, "eisq", "preset_vis", opcoes_presets_eisq, 0)
+        preset_help_key = st.session_state.get(chave(_KEY, "preset_vis"), opcoes_presets_eisq[idx_preset_eisq])
         preset_id = p1.selectbox(
             "Preset de Visualização e Exportação",
-            options=list(PRESETS_VISUALIZACAO.keys()),
-            index=0,
+            options=opcoes_presets_eisq,
+            index=idx_preset_eisq,
             format_func=lambda k: PRESETS_VISUALIZACAO[k].nome,
-            help=PRESETS_VISUALIZACAO[st.session_state.get(chave(_KEY, "preset_vis"), "sidebar_global")].descricao
-            if st.session_state.get(chave(_KEY, "preset_vis"), "sidebar_global") in PRESETS_VISUALIZACAO
+            help=PRESETS_VISUALIZACAO[preset_help_key].descricao
+            if preset_help_key in PRESETS_VISUALIZACAO
             else "",
             key=chave(_KEY, "preset_vis"),
         )
@@ -905,10 +931,12 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         pal_sel = p2.selectbox(
             "Paleta de Cores (Daltonismo / Contraste)",
             options=opcoes_paleta,
-            index=0,
+            index=obter_indice_opcao_sessao(st.session_state, "eisq", "preset_pal", opcoes_paleta, 0),
             format_func=lambda k: "Automática do Preset" if k == "_preset_" else ROTULOS_PALETAS[k],
             key=chave(_KEY, "preset_pal"),
         )
+        salvar_param_sessao(st.session_state, "eisq", "preset_vis", str(preset_id))
+        salvar_param_sessao(st.session_state, "eisq", "preset_pal", str(pal_sel))
         pal_override = None if pal_sel == "_preset_" else pal_sel
         cfg_efetivo = aplicar_preset_cfg(cfg_plot, preset_id, palette_override=pal_override)
         usar_virgula = bool(cfg_efetivo.get("usar_virgula", True))

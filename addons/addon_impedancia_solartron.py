@@ -93,6 +93,12 @@ from core.ui import (
     seletor_abas_lazy,
     sessao_resultados,
 )
+from core.upload_store import (
+    obter_bool_sessao,
+    obter_indice_opcao_sessao,
+    obter_numero_sessao,
+    salvar_param_sessao,
+)
 
 # ==============================================================================
 # CONTRATO OBRIGATÓRIO DO ADD-ON
@@ -3133,10 +3139,11 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             "inverter": "Inverter sinal de Z''",
             "manter": "Manter sinal bruto",
         }
+        chaves_sinal_imp = list(sinal_opcoes.keys())
         sinal_sel = c1.selectbox(
             "Convenção de sinal Z''",
-            options=list(sinal_opcoes.keys()),
-            index=0,
+            options=chaves_sinal_imp,
+            index=obter_indice_opcao_sessao(st.session_state, "impsol", "sinal_zim", chaves_sinal_imp, 0),
             format_func=lambda k: sinal_opcoes[k],
             key=estado.key("sinal_zim"),
         )
@@ -3144,27 +3151,84 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         excluir_duv = bool(
             c2.checkbox(
                 "Excluir pontos sinalizados nos cálculos de resumo/pico",
-                value=False,
+                value=obter_bool_sessao(st.session_state, "impsol", "exc_duv", False),
                 help="Preserva todos os pontos brutos na tabela e nos gráficos, filtrando apenas o cálculo de picos e métricas.",
                 key=estado.key("exc_duv"),
             )
         )
+        salvar_param_sessao(st.session_state, "impsol", "sinal_zim", str(sinal_sel))
+        salvar_param_sessao(st.session_state, "impsol", "exc_duv", bool(excluir_duv))
 
         g1, g2, g3, g4 = st.columns([1.0, 1.0, 1.0, 1.0])
-        usar_area = bool(g1.checkbox("Informar Área ativa A (cm²)", value=False, key=estado.key("use_area")))
+        usar_area = bool(
+            g1.checkbox(
+                "Informar Área ativa A (cm²)",
+                value=obter_bool_sessao(st.session_state, "impsol", "use_area", False),
+                key=estado.key("use_area"),
+            )
+        )
+        salvar_param_sessao(st.session_state, "impsol", "use_area", bool(usar_area))
         area_cm2 = (
-            float(g2.number_input("Área A (cm²)", min_value=1e-8, max_value=1e4, value=0.10, format="%.5f", key=estado.key("area_cm2")))
+            float(
+                g2.number_input(
+                    "Área A (cm²)",
+                    min_value=1e-8,
+                    max_value=1e4,
+                    value=float(
+                        obter_numero_sessao(
+                            st.session_state,
+                            "impsol",
+                            "area_cm2",
+                            0.10,
+                            min_val=1e-8,
+                            max_val=1e4,
+                            tipo=float,
+                        )
+                    ),
+                    format="%.5f",
+                    key=estado.key("area_cm2"),
+                )
+            )
             if usar_area
             else None
         )
+        if area_cm2 is not None:
+            salvar_param_sessao(st.session_state, "impsol", "area_cm2", float(area_cm2))
         usar_esp = bool(
-            g3.checkbox("Informar Espessura d (nm)", value=False, disabled=not usar_area, key=estado.key("use_esp"))
+            g3.checkbox(
+                "Informar Espessura d (nm)",
+                value=obter_bool_sessao(st.session_state, "impsol", "use_esp", False),
+                disabled=not usar_area,
+                key=estado.key("use_esp"),
+            )
         )
+        salvar_param_sessao(st.session_state, "impsol", "use_esp", bool(usar_esp))
         espessura_nm = (
-            float(g4.number_input("Espessura d (nm)", min_value=1.0, max_value=1e7, value=150.0, step=10.0, key=estado.key("esp_nm")))
+            float(
+                g4.number_input(
+                    "Espessura d (nm)",
+                    min_value=1.0,
+                    max_value=1e7,
+                    value=float(
+                        obter_numero_sessao(
+                            st.session_state,
+                            "impsol",
+                            "esp_nm",
+                            150.0,
+                            min_val=1.0,
+                            max_val=1e7,
+                            tipo=float,
+                        )
+                    ),
+                    step=10.0,
+                    key=estado.key("esp_nm"),
+                )
+            )
             if (usar_area and usar_esp)
             else None
         )
+        if espessura_nm is not None:
+            salvar_param_sessao(st.session_state, "impsol", "esp_nm", float(espessura_nm))
         geometria = GeometriaDispositivo(area_cm2=area_cm2, espessura_nm=espessura_nm)
 
         cfg_efetivo = seletor_preset_ui(cfg_plot, estado, mostrar_paleta=True)

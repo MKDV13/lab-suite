@@ -15,10 +15,16 @@ import io
 import math
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, MutableMapping, Optional, Tuple
 
 import numpy as np
 import pandas as pd
+
+from core.upload_store import (
+    obter_indice_opcao_sessao,
+    obter_numero_sessao,
+    salvar_param_sessao,
+)
 
 st: Any = None
 
@@ -1550,6 +1556,10 @@ def extrair_cary_uvvis(
 # ==============================================================================
 def render_painel_override_parser(key_prefix: str) -> Tuple[OpcoesParser, Any]:
     st_mod = _obter_streamlit()
+    ss_raw = getattr(st_mod, "session_state", None)
+    ss = ss_raw if isinstance(ss_raw, MutableMapping) else None
+    ns_p = f"parser_{key_prefix}"
+
     exp = st_mod.expander("🛠️ Inspecionar Leitura Bruta / Override Manual de Separador e Decimal", expanded=False)
     with exp:
         c1, c2, c3, c4 = st_mod.columns(4)
@@ -1572,11 +1582,25 @@ def render_painel_override_parser(key_prefix: str) -> Tuple[OpcoesParser, Any]:
             "Latin-1 (ISO-8859-1)": "latin-1",
             "UTF-16": "utf-16",
         }
+        sep_opcoes = list(sep_map.keys())
+        dec_opcoes = list(dec_map.keys())
+        enc_opcoes = list(enc_map.keys())
 
-        sep_lbl = c1.selectbox("Separador de Colunas", list(sep_map.keys()), index=0, key=f"p_sep_{key_prefix}")
-        dec_lbl = c2.selectbox("Separador Decimal", list(dec_map.keys()), index=0, key=f"p_dec_{key_prefix}")
-        enc_lbl = c3.selectbox("Codificação de Texto", list(enc_map.keys()), index=0, key=f"p_enc_{key_prefix}")
-        skip_ex = c4.number_input("Pular linhas extras (topo)", 0, 500, 0, step=1, key=f"p_skp_{key_prefix}")
+        idx_sep = obter_indice_opcao_sessao(ss, ns_p, "sep", sep_opcoes, padrao_index=0)
+        idx_dec = obter_indice_opcao_sessao(ss, ns_p, "dec", dec_opcoes, padrao_index=0)
+        idx_enc = obter_indice_opcao_sessao(ss, ns_p, "enc", enc_opcoes, padrao_index=0)
+        skip_def = int(obter_numero_sessao(ss, ns_p, "skp", 0, min_val=0, max_val=500, tipo=int))
+
+        sep_lbl = c1.selectbox("Separador de Colunas", sep_opcoes, index=idx_sep, key=f"p_sep_{key_prefix}")
+        dec_lbl = c2.selectbox("Separador Decimal", dec_opcoes, index=idx_dec, key=f"p_dec_{key_prefix}")
+        enc_lbl = c3.selectbox("Codificação de Texto", enc_opcoes, index=idx_enc, key=f"p_enc_{key_prefix}")
+        skip_ex = c4.number_input("Pular linhas extras (topo)", 0, 500, skip_def, step=1, key=f"p_skp_{key_prefix}")
+
+        if ss is not None:
+            salvar_param_sessao(ss, ns_p, "sep", sep_lbl)
+            salvar_param_sessao(ss, ns_p, "dec", dec_lbl)
+            salvar_param_sessao(ss, ns_p, "enc", enc_lbl)
+            salvar_param_sessao(ss, ns_p, "skp", int(skip_ex))
 
         slot_diag = st_mod.container()
 
