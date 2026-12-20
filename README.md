@@ -14,6 +14,14 @@
 </p>
 
 <p>
+  🇧🇷 <strong>Português</strong> ·
+  <a href="docs/README.en.md">🇺🇸 English</a> ·
+  <a href="docs/README.es.md">🇪🇸 Español</a> ·
+  <a href="docs/README.fr.md">🇫🇷 Français</a> ·
+  <a href="docs/README.ru.md">🇷🇺 Русский</a>
+</p>
+
+<p>
   <a href="#visão-geral">Visão Geral</a> ·
   <a href="#mapa-de-módulos-e-recursos">Mapa de Módulos</a> ·
   <a href="#instalação-e-início-rápido">Instalação e Início Rápido</a> ·
@@ -51,13 +59,13 @@ Carregadas dinamicamente por [`app.py`](app.py), ordenadas por `ORDER` e gerenci
 
 | Módulo | Técnica / Finalidade | Lote (`get_batch_spec`) | `ORDER` |
 | :--- | :--- | :---: | :---: |
-| [`addons/addon_iv_dc.py`](addons/addon_iv_dc.py) | **Curvas I × V DC (Universal / Keithley)** — alternância entre **Modo 1 — Sensores** (regime ôhmico, semilog/retificação, histerese, condutância diferencial $dI/dV$, resíduo linear e $J \times V$) e **Modo 2 — Células Fotovoltaicas / OPVs** ($J_{\text{sc}}$, $V_{\text{oc}}$, $FF$, $\eta$, MPP, $R_s$, $R_{\text{sh}}$, gráficos $J \times V$, $P \times V$ e $\log\|J\| \times V$, aceitando $I$ ou $J$). | Sim | 10 |
+| [`addons/addon_iv_dc.py`](addons/addon_iv_dc.py) | **Curvas I × V DC (Universal / Keithley)** — alternância entre **Modo 1 — Sensores** (regime ôhmico, semilog/retificação, histerese, condutância diferencial $dI/dV$, resíduo linear e $J \times V$) e **Modo 2 — Células Fotovoltaicas / OPVs** ($J_{\text{sc}}$, $V_{\text{oc}}$, $FF$, $\eta$, MPP, $R_s$, $R_{\text{sh}}$, gráficos $J \times V$, $P \times V$ e $\log\lvert J\rvert \times V$, aceitando $I$ ou $J$). | Sim | 10 |
 | [`addons/addon_it_transiente.py`](addons/addon_it_transiente.py) | **Sensoriamento I × t (Ciclos)** — alternância entre **Modo 1 — Sensores** (deriva de linha de base, sensibilidade $\Delta I/I_0$, $t_{90}$, $t_{\text{rec}90}$, estabilidade e dinâmica temporal) e **Modo 2 — Fotoresposta / Luz (AM 1,5G)** (ciclos ON/OFF, razão $I_{\text{ON}}/I_{\text{OFF}}$, fotocorrente $\Delta I$, tempos de subida/descida e comparação multi-amostra). | Sim | 20 |
 | [`addons/addon_eis_solartron.py`](addons/addon_eis_solartron.py) | **Gráficos EIS (Bode & Nyquist)** — sobreposição de espectros Solartron, controle de séries/presets, compartilhamento opcional de espectros EIS e integração com o preditor ZView. | Sim | 30 |
 | [`addons/addon_zview_preditor.py`](addons/addon_zview_preditor.py) | **Preditor Circuito ZView** — validação Kramers–Kronig (Lin-KK), seleção AIC/BIC, sugestão de circuito equivalente, exportação `.z`, controle de séries/presets e compartilhamento EIS. | Sim | 40 |
 | [`addons/addon_uvvis.py`](addons/addon_uvvis.py) | **Espectroscopia UV-Vis & Tauc** — leitura Cary WinUV/CSV, normalização espectral, razão vibrônica e modelo de Spano ($W$), Tauc Plot ($E_g$, clássico e Makuła), derivada $dA/d\lambda$, Beer–Lambert e controle de séries/presets. | Sim | 50 |
 | [`addons/addon_eis_quantitativo.py`](addons/addon_eis_quantitativo.py) | **EIS Quantitativo (EEC & KK)** — validação Lin-KK, ajuste CNLS (`randles_c`, `randles_cpe`, `two_arcs_cpe`), capacitâncias efetivas (Hsu–Mansfeld e Brug), compartilhamento EIS e exportação `.zip`. | Sim | 60 |
-| [`addons/addon_impedancia_solartron.py`](addons/addon_impedancia_solartron.py) | **Impedância & Capacitância (Solartron)** — $Z'$, $Z''$, $\|Z\|$, fase, admitância ($Y$, $\sigma_{\text{AC}}$), capacitância complexa ($C'$, $C''$, $\tan\delta$), normalização geométrica ($\varepsilon'$, $\varepsilon''$, $C'/A$, $Z \cdot A$), métricas de relaxação e compartilhamento EIS. | Sim | 80 |
+| [`addons/addon_impedancia_solartron.py`](addons/addon_impedancia_solartron.py) | **Impedância & Capacitância (Solartron)** — $Z'$, $Z''$, $\lvert Z\rvert$, fase, admitância ($Y$, $\sigma_{\text{AC}}$), capacitância complexa ($C'$, $C''$, $\tan\delta$), normalização geométrica ($\varepsilon'$, $\varepsilon''$, $C'/A$, $Z \cdot A$), métricas de relaxação e compartilhamento EIS. | Sim | 80 |
 | [`addons/addon_lote_amostras.py`](addons/addon_lote_amostras.py) | **Processamento em Lote** — descoberta dinâmica de técnicas via `get_batch_spec()` nos add-ons ativos (oficiais e comunitários), agrupamento por amostra canônica, gráficos conjuntos e exportação `.zip`. | — | 980 |
 | [`addons/addon_relatorio_consolidado.py`](addons/addon_relatorio_consolidado.py) | **Relatório Consolidado** — tabela única cruzando métricas entre técnicas, importação/exportação de sessão JSON e execução de extensões de [`report_extensions/`](report_extensions/). | — | 990 |
 | [`addons/addon_montador_paineis.py`](addons/addon_montador_paineis.py) | **Montador de Painéis** — composição de figuras capturadas na sessão (`➕ Painel`) e imagens enviadas em grades configuráveis com rótulos de subfigura e exportação em alta resolução/vetorial. | — | 995 |
@@ -185,7 +193,7 @@ lab-suite/
 ├── addons/                         # 10 abas oficiais ativas + _template_addon.py
 ├── community_addons/               # Biblioteca opcional da comunidade (ativável pela barra lateral)
 ├── report_extensions/              # Scripts acopláveis ao Relatório Consolidado
-├── docs/                           # CRIANDO_ADDONS.md e CRIAR_ADDON_COM_IA.md
+├── docs/                           # Guias (CRIANDO_ADDONS.md, CRIAR_ADDON_COM_IA.md) e READMEs traduzidos (README.en/es/fr/ru.md)
 ├── tests/                          # Suíte pytest (contratos, headless, persistência, núcleos, parsers e scripts)
 ├── .github/                        # Workflow tests.yml e PULL_REQUEST_TEMPLATE.md
 ├── Preparar_LabSuite.bat / .ps1    # Preparador completo para Windows
@@ -220,7 +228,7 @@ lab-suite/
   - Estabilidade temporal $I(t)/I(t_0)$, variação acumulada, sensibilidade $\Delta I/I_0$, tempos $t_{90}$ e $t_{\text{rec}90}$, deriva linear (`A/s` e `%/min`), detecção de picos/vales (`scipy.signal.find_peaks`) e análise de ciclos ON/OFF ($I_{\text{ON}}/I_{\text{OFF}}$, $\Delta I$, retenção/decaimento e CoV).
 - **EIS, Lin-KK, CNLS e Dielétrica (`core/eis_core.py`, `addons/addon_zview_preditor.py`, `addons/addon_impedancia_solartron.py`):**
   - Validação causal linear Kramers–Kronig (circuito Voigt linearizado com seleção pelo critério $\mu$ de Schönleber).
-  - Ajuste não linear CNLS (`scipy.optimize.least_squares`) com ponderações `modulus` ($1/|Z|$), `unitario` e `escala_max` ($1/|Z|_{\max}$), erro padrão via matriz Jacobiana (SVD) e $\chi^2$ reduzido para `randles_c` ($R_s + R_1 \| C_1$), `randles_cpe` ($R_s + R_1 \| \text{CPE}_1$) e `two_arcs_cpe` ($R_s + R_1 \| \text{CPE}_1 + R_2 \| \text{CPE}_2$).
+  - Ajuste não linear CNLS (`scipy.optimize.least_squares`) com ponderações `modulus` ($1/|Z|$), `unitario` e `escala_max` ($1/|Z|_{\max}$), erro padrão via matriz Jacobiana (SVD) e $\chi^2$ reduzido para `randles_c` ($R_s + R_1 \parallel C_1$), `randles_cpe` ($R_s + R_1 \parallel \text{CPE}_1$) e `two_arcs_cpe` ($R_s + R_1 \parallel \text{CPE}_1 + R_2 \parallel \text{CPE}_2$).
   - Capacitância efetiva de Hsu–Mansfeld $C_{\text{HM}} = Q^{1/n} R^{(1-n)/n}$, de Brug $C_{\text{Brug}} = Q^{1/n} (R_s^{-1} + R^{-1})^{(n-1)/n}$ e frequência característica de relaxação:
 
 $$f_c = \frac{1}{2\pi (RQ)^{1/n}}$$
@@ -262,8 +270,7 @@ No Linux / macOS:
 
 O workflow de CI [`.github/workflows/tests.yml`](.github/workflows/tests.yml) executa `pytest tests -v` em Python 3.12 (`MPLBACKEND=Agg`) a cada `push` e `pull_request` para a branch `main`.
 
-> [!NOTE]
-> **Checagens automáticas de contrato:** [`tests/test_addon_contract.py`](tests/test_addon_contract.py) valida por AST a presença de `TITLE`, `ICON`, `ORDER` e `render(cfg_plot)` e bloqueia `st.sidebar` em `addons/` e `community_addons/`. Já [`tests/test_headless_core.py`](tests/test_headless_core.py) garante que os módulos puros de `core/` importem sem `streamlit` e sem imports privados cruzados.
+> **Nota — Checagens automáticas de contrato:** [`tests/test_addon_contract.py`](tests/test_addon_contract.py) valida por AST a presença de `TITLE`, `ICON`, `ORDER` e `render(cfg_plot)` e bloqueia `st.sidebar` em `addons/` e `community_addons/`. Já [`tests/test_headless_core.py`](tests/test_headless_core.py) garante que os módulos puros de `core/` importem sem `streamlit` e sem imports privados cruzados.
 
 **Como contribuir:**
 
