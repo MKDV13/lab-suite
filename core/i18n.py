@@ -16,10 +16,12 @@ from types import MappingProxyType
 from typing import Any, Dict, Mapping, Tuple
 
 DEFAULT_LOCALE: str = "pt_br"
-SUPPORTED_LOCALES: Tuple[str, ...] = ("pt_br", "en")
+SUPPORTED_LOCALES: Tuple[str, ...] = ("pt_br", "en", "es", "fr")
 LOCALE_LABELS: Dict[str, str] = {
     "pt_br": "Português (BR)",
     "en": "English",
+    "es": "Español",
+    "fr": "Français",
 }
 LOCALES_DIR: Path = Path(__file__).resolve().parent.parent / "locales"
 

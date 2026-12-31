@@ -3,7 +3,7 @@
 tests/test_i18n.py
 Testes da fundação de internacionalização (i18n) do Lab Suite:
   1. Pureza 100% headless de `core.i18n` (e `core.plotting`) sem `streamlit`.
-  2. Paridade exata de chaves e placeholders `{...}` entre `locales/pt_br.json` e `locales/en.json`.
+  2. Paridade exata de chaves e placeholders `{...}` entre todos os idiomas em `SUPPORTED_LOCALES`.
   3. Fallbacks seguros de `t()` e `translate_addon_title()`, normalização e interpolação.
   4. Persistência e retrocompatibilidade de `"idioma"` em `.lab_suite_prefs.json` + callback de `app.py`.
   5. Integração de tradução em EN para `app._rotulos_abas_unicos`, `core.plotting` e `core.ui`,
@@ -58,9 +58,10 @@ from core import i18n
 from core import plotting
 
 assert i18n.DEFAULT_LOCALE == "pt_br"
-assert "pt_br" in i18n.SUPPORTED_LOCALES
-assert "en" in i18n.SUPPORTED_LOCALES
+assert i18n.SUPPORTED_LOCALES == ("pt_br", "en", "es", "fr")
 assert i18n.t("app.page_title", lang="en") == "Modular Analytical Suite"
+assert i18n.t("app.page_title", lang="es") != "app.page_title"
+assert i18n.t("app.page_title", lang="fr") != "app.page_title"
 assert i18n.translate_addon_title("addon_lote_amostras", "Fallback", lang="en") == "Batch Processing"
 assert plotting is not None
 assert sys.modules.get("streamlit") is None
@@ -75,44 +76,44 @@ assert sys.modules.get("streamlit") is None
 
 
 class TestParidadeCatalogos:
-    def test_paridade_exata_de_chaves_e_placeholders_entre_pt_br_e_en(self):
-        assert i18n.SUPPORTED_LOCALES == ("pt_br", "en")
+    def test_paridade_exata_de_chaves_e_placeholders_entre_todos_idiomas(self):
+        assert i18n.SUPPORTED_LOCALES == ("pt_br", "en", "es", "fr")
         i18n.clear_locale_cache()
 
-        pt = i18n.load_locale("pt_br")
-        en = i18n.load_locale("en")
+        catalogos = {loc: i18n.load_locale(loc) for loc in i18n.SUPPORTED_LOCALES}
+        pt = catalogos["pt_br"]
         assert len(pt) > 0
-        assert len(en) > 0
-
         chaves_pt = set(pt.keys())
-        chaves_en = set(en.keys())
-        assert chaves_pt == chaves_en, (
-            f"Diferença de chaves entre pt_br e en:\n"
-            f"  Apenas em pt_br: {sorted(chaves_pt - chaves_en)}\n"
-            f"  Apenas em en: {sorted(chaves_en - chaves_pt)}"
-        )
 
-        # Todos os valores devem ser strings não vazias e manter os mesmos placeholders
-        for chave in sorted(chaves_pt):
-            assert isinstance(pt[chave], str) and pt[chave].strip(), f"Valor vazio em pt_br: {chave}"
-            assert isinstance(en[chave], str) and en[chave].strip(), f"Valor vazio em en: {chave}"
-            assert _extrair_placeholders(pt[chave]) == _extrair_placeholders(en[chave]), (
-                f"Placeholders divergentes para '{chave}': "
-                f"pt_br={_extrair_placeholders(pt[chave])} vs en={_extrair_placeholders(en[chave])}"
+        for loc, cat in catalogos.items():
+            assert len(cat) > 0, f"Catálogo vazio: {loc}"
+            chaves_loc = set(cat.keys())
+            assert chaves_pt == chaves_loc, (
+                f"Diferença de chaves entre pt_br e {loc}:\n"
+                f"  Apenas em pt_br: {sorted(chaves_pt - chaves_loc)}\n"
+                f"  Apenas em {loc}: {sorted(chaves_loc - chaves_pt)}"
             )
+
+            # Todos os valores devem ser strings não vazias e manter os mesmos placeholders
+            for chave in sorted(chaves_pt):
+                assert isinstance(cat[chave], str) and cat[chave].strip(), f"Valor vazio em {loc}: {chave}"
+                assert _extrair_placeholders(pt[chave]) == _extrair_placeholders(cat[chave]), (
+                    f"Placeholders divergentes para '{chave}': "
+                    f"pt_br={_extrair_placeholders(pt[chave])} vs {loc}={_extrair_placeholders(cat[chave])}"
+                )
 
         # Todos os namespaces obrigatórios estão presentes
         for prefixo in ("app.", "sidebar.", "ui.", "plotting.", "addons."):
             assert any(k.startswith(prefixo) for k in chaves_pt), f"Namespace ausente: {prefixo}"
 
-        # Todos os add-ons oficiais e comunitários atuais possuem título traduzido
+        # Todos os add-ons oficiais e comunitários atuais possuem título traduzido em todos os idiomas
         for pasta in ("addons", "community_addons"):
             for arq in sorted((RAIZ_PROJETO / pasta).glob("*.py")):
                 if arq.name.startswith("_"):
                     continue
                 chave_addon = f"addons.{arq.stem}.title"
-                assert chave_addon in chaves_pt, f"Faltando tradução para {chave_addon}"
-                assert chave_addon in chaves_en, f"Faltando tradução EN para {chave_addon}"
+                for loc, cat in catalogos.items():
+                    assert chave_addon in cat, f"Faltando tradução {loc} para {chave_addon}"
 
     def test_arquivos_json_sao_validos_e_utf8(self):
         for loc in i18n.SUPPORTED_LOCALES:
@@ -127,12 +128,18 @@ class TestFallbacksEInterpolacao:
         assert i18n.normalize_locale("en") == "en"
         assert i18n.normalize_locale("  EN ") == "en"
         assert i18n.normalize_locale("pt-BR") == "pt_br"
-        assert i18n.normalize_locale("es") == "pt_br"
+        assert i18n.normalize_locale("es") == "es"
+        assert i18n.normalize_locale("  ES ") == "es"
+        assert i18n.normalize_locale("fr") == "fr"
+        assert i18n.normalize_locale("  FR ") == "fr"
+        assert i18n.normalize_locale("de") == "pt_br"
         assert i18n.normalize_locale(None) == "pt_br"
         assert i18n.normalize_locale(123) == "pt_br"
 
         assert i18n.get_locale_label("pt_br") == "Português (BR)"
         assert i18n.get_locale_label("en") == "English"
+        assert i18n.get_locale_label("es") == "Español"
+        assert i18n.get_locale_label("fr") == "Français"
         assert i18n.get_locale_label("invalido") == "Português (BR)"
 
         # Chave ausente -> própria chave
@@ -231,6 +238,35 @@ class TestPersistenciaIdioma:
 
         assert estado["idioma"] == "en"
         assert ui_theme.carregar_preferencias(arq)["idioma"] == "en"
+
+    @pytest.mark.parametrize("idioma", ["es", "fr"])
+    def test_normalizacao_e_persistencia_es_e_fr(self, tmp_path, idioma):
+        arq = tmp_path / ".lab_suite_prefs.json"
+
+        assert ui_theme.IDIOMAS_VALIDOS == ("pt_br", "en", "es", "fr")
+        assert ui_theme.normalizar_idioma(idioma) == idioma
+        assert ui_theme.normalizar_idioma(f"  {idioma.upper()} ") == idioma
+
+        sanit = ui_theme.sanitizar_preferencias(
+            {"theme": "lab_light", "enabled_community_addons": [], "idioma": f" {idioma.upper()} "}
+        )
+        assert sanit["idioma"] == idioma
+
+        base = {"theme": "lab_dark", "enabled_community_addons": ["x.py"]}
+        prefs, mudou = ui_theme.atualizar_idioma(base, idioma)
+        assert mudou is True
+        assert prefs["idioma"] == idioma
+        assert ui_theme.salvar_preferencias(prefs, arq) is True
+
+        recarregado = ui_theme.carregar_preferencias(arq)
+        assert recarregado["idioma"] == idioma
+        assert ui_theme.obter_idioma(recarregado) == idioma
+
+        _, mudou_igual = ui_theme.atualizar_idioma(recarregado, idioma.upper())
+        assert mudou_igual is False
+
+        resetado = ui_theme.resetar_plot_prefs(recarregado)
+        assert resetado["idioma"] == idioma
 
 
 class TestIntegracaoTraducaoShellECore:
