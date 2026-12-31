@@ -1149,9 +1149,9 @@
       "plot_susceptancia": "Susceptance, |B| (S)",
       "plot_admitancia": "Admittance, G & |B| (S)",
       "col_rotulo": "Rotulo",
-      "col_amostra": "Amostra",
+      "col_amostra": "Échantillon",
       "col_condicao": "Condicao",
-      "col_arquivo": "Arquivo",
+      "col_arquivo": "Fichier",
       "col_r_hf_ohm": "R_HF_Ohm",
       "col_z_mod_lf_ohm": "Z_mod_LF_Ohm",
       "col_f_pico_zim_hz": "f_pico_zim_Hz",
@@ -1894,4 +1894,3 @@
     }
   }
 }
-
