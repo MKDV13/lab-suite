@@ -39,7 +39,7 @@
 
 **Practical workflow:**
 
-1. Launch the application locally and select the theme and global plot preferences in the sidebar.
+1. Launch the application locally and select the theme, interface language, and global plot preferences in the sidebar.
 2. Load files exported from instruments such as **Keithley**, **Solartron / SMaRT / ZPlot**, or **Cary 100 WinUV** (as well as CSV/TXT/TSV/DAT/XLS/XLSX spreadsheets) directly inside the corresponding technique tab.
 3. Analyze and fit curves in isolated tabs (`@st.fragment`) with *lazy* navigation, preserving uploads, fixed parameters (geometry, physical constants, `OpcoesParser`), and working mode when switching tabs.
 4. When working with impedance, optionally share spectra across the 4 EIS modules without re-uploading.
@@ -47,7 +47,7 @@
 6. Export CSV tables (International or Brazilian Excel format), figures (`PNG`, `PDF`, `SVG`, `TIFF`, including standalone legend), and in-memory `.zip` archives.
 
 > [!IMPORTANT]
-> **Two-layer architecture:** **Layer 1** (`core/*_core.py`, `core/parsers.py`, `core/estilo.py`, `core/presets_export.py`, `core/lote.py`, `core/upload_store.py`, and `get_batch_spec()` functions) is 100% *headless* (zero `st.*` calls, directly testable with `pytest`). **Layer 2** (`app.py`, `addons/`, `community_addons/`) handles UI only, never uses hardcoded local paths, forbids `st.sidebar` inside add-ons, and stores only primitives, `bytes`, or `DataFrame` objects in `st.session_state`.
+> **Two-layer architecture:** **Layer 1** (`core/*_core.py`, `core/i18n.py`, `core/parsers.py`, `core/estilo.py`, `core/presets_export.py`, `core/lote.py`, `core/upload_store.py`, and `get_batch_spec()` functions) is 100% *headless* (zero `st.*` calls, directly testable with `pytest`). **Layer 2** (`app.py`, `addons/`, `community_addons/`) handles UI only, never uses hardcoded local paths, forbids `st.sidebar` inside add-ons, and stores only primitives, `bytes`, or `DataFrame` objects in `st.session_state`.
 
 ---
 
@@ -177,6 +177,7 @@ lab-suite/
 │   ├── eis_core.py                 #   Pure EIS core (Lin-KK, CNLS, effective capacitance, and figures)
 │   ├── eis_share.py                #   Optional spectrum sharing across the 4 EIS modules
 │   ├── estilo.py                   #   Pure/headless OriginPro styling engine, number formatting, and legends
+│   ├── i18n.py                     #   Headless interface translation catalog for PT-BR, EN, ES, FR, and RU
 │   ├── it_core.py                  #   Pure I × t core (stability, temporal dynamics, and ON/OFF photoresponse)
 │   ├── iv_core.py                  #   Pure DC I × V core (Sensors and OPVs)
 │   ├── lote.py                     #   Pure Batch Processing engine by canonical sample
@@ -190,11 +191,12 @@ lab-suite/
 │   ├── upload_store.py             #   Headless persistence of uploads and fixed parameters across tabs
 │   ├── uvvis_core.py               #   Pure UV-Vis core (normalization, dA/dλ derivative, and Beer–Lambert)
 │   └── versao.py                   #   Read-only lookup of local version and Git updates
+├── locales/                        # Interface JSON translation catalogs (pt_br.json, en.json, es.json, fr.json, and ru.json)
 ├── addons/                         # 10 active official tabs + _template_addon.py
 ├── community_addons/               # Optional community library (enabled from the sidebar)
 ├── report_extensions/              # Pluggable scripts for the Consolidated Report
 ├── docs/                           # Guides (CRIANDO_ADDONS.md, CRIAR_ADDON_COM_IA.md) and translated READMEs (README.en/es/fr/ru.md)
-├── tests/                          # pytest suite (contracts, headless, persistence, cores, parsers, and scripts)
+├── tests/                          # pytest suite (contracts, headless, persistence, i18n, cores, parsers, and scripts)
 ├── .github/                        # CI workflow tests.yml and PULL_REQUEST_TEMPLATE.md
 ├── Preparar_LabSuite.bat / .ps1    # Full Windows setup script
 ├── Instalar_Suite.bat              # Lightweight Windows .venv installer
@@ -210,7 +212,7 @@ lab-suite/
 
 - **Session persistence (`core/upload_store.py`):** preserves uploads (caps of **50 MB/slot** and **150 MB global**, primitives only in `session_state`) and fixed parameters across tab switches.
 - **EIS sharing (`core/eis_share.py`):** publishes and consumes spectra across `addon_eis_solartron.py`, `addon_zview_preditor.py`, `addon_eis_quantitativo.py`, and `addon_impedancia_solartron.py`.
-- **Themes and preferences (`core/ui_theme.py`, `core/versao.py`):** 4 themes (`Lab Dark`, `Preto Clássico`, `Lab Light`, and `🇧🇷 Brasil`), plot preferences, and active community add-ons saved in `.lab_suite_prefs.json`, plus read-only Git update checks.
+- **Themes, languages, and preferences (`core/ui_theme.py`, `core/i18n.py`, `core/versao.py`):** the complete interface — shell, 10 official add-ons, shared helpers, and the community add-on — supports 5 languages (`Português (BR)`, `English`, `Español`, `Français`, `Русский`), selectable from the sidebar and persisted locally in `.lab_suite_prefs.json`; it also includes 4 themes (`Lab Dark`, `Preto Clássico`, `Lab Light`, and `🇧🇷 Brasil`), plot preferences, active community add-ons, and read-only Git update checks.
 - **Batch integration (`core/lote.py`, `core/lote_tecnicas.py`):** any active official or community add-on participates in **Batch Processing** (**Processamento em Lote**) by exposing `get_batch_spec() -> TecnicaLote` without modifying `core/`.
 
 </details>

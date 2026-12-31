@@ -39,7 +39,7 @@
 
 **Flux de travail pratique :**
 
-1. Lancez l'application localement puis choisissez le thème et les préférences graphiques globales dans la barre latérale.
+1. Lancez l'application localement puis choisissez le thème, la langue de l'interface et les préférences graphiques globales dans la barre latérale.
 2. Chargez des fichiers exportés par des instruments tels que **Keithley**, **Solartron / SMaRT / ZPlot** ou **Cary 100 WinUV** (ainsi que des tableurs CSV/TXT/TSV/DAT/XLS/XLSX) directement dans l'onglet de la technique.
 3. Analysez et ajustez les courbes dans des onglets isolés (`@st.fragment`) avec navigation *lazy*, en conservant les fichiers chargés, les paramètres fixes (géométrie, constantes physiques, `OpcoesParser`) et le mode de travail lors du changement d'onglet.
 4. En impédance, partagez optionnellement les spectres entre les 4 modules EIS sans nouveau téléversement.
@@ -47,7 +47,7 @@
 6. Exportez des tableaux CSV (format International ou Excel BR), des figures (`PNG`, `PDF`, `SVG`, `TIFF`, y compris la légende isolée) et des archives `.zip` générées en mémoire.
 
 > [!IMPORTANT]
-> **Architecture en deux couches :** la **Couche 1** (`core/*_core.py`, `core/parsers.py`, `core/estilo.py`, `core/presets_export.py`, `core/lote.py`, `core/upload_store.py` et les fonctions `get_batch_spec()`) est 100% *headless* (aucun appel `st.*`, directement testable avec `pytest`). La **Couche 2** (`app.py`, `addons/`, `community_addons/`) gère uniquement l'interface, n'utilise jamais de chemins locaux codés en dur, interdit `st.sidebar` dans les extensions et ne stocke que des types primitifs, `bytes` ou `DataFrame` dans `st.session_state`.
+> **Architecture en deux couches :** la **Couche 1** (`core/*_core.py`, `core/i18n.py`, `core/parsers.py`, `core/estilo.py`, `core/presets_export.py`, `core/lote.py`, `core/upload_store.py` et les fonctions `get_batch_spec()`) est 100% *headless* (aucun appel `st.*`, directement testable avec `pytest`). La **Couche 2** (`app.py`, `addons/`, `community_addons/`) gère uniquement l'interface, n'utilise jamais de chemins locaux codés en dur, interdit `st.sidebar` dans les extensions et ne stocke que des types primitifs, `bytes` ou `DataFrame` dans `st.session_state`.
 
 ---
 
@@ -177,6 +177,7 @@ lab-suite/
 │   ├── eis_core.py                 #   Noyau pur EIS (Lin-KK, CNLS, capacité effective et figures)
 │   ├── eis_share.py                #   Partage optionnel de spectres entre les 4 modules EIS
 │   ├── estilo.py                   #   Moteur pur/headless de style OriginPro, formatage numérique et légendes
+│   ├── i18n.py                     #   Catalogue de traduction headless de l'interface pour PT-BR, EN, ES, FR et RU
 │   ├── it_core.py                  #   Noyau pur I × t (stabilité, dynamique temporelle et photoréponse ON/OFF)
 │   ├── iv_core.py                  #   Noyau pur I × V DC (Capteurs et OPV)
 │   ├── lote.py                     #   Noyau pur du Traitement par lots par échantillon canonique
@@ -190,11 +191,12 @@ lab-suite/
 │   ├── upload_store.py             #   Persistance headless des fichiers chargés et paramètres fixes entre onglets
 │   ├── uvvis_core.py               #   Noyau pur UV-Vis (normalisation, dérivée dA/dλ et Beer–Lambert)
 │   └── versao.py                   #   Consultation en lecture seule de la version locale et des mises à jour Git
+├── locales/                        # Catalogues JSON de traduction de l'interface (pt_br.json, en.json, es.json, fr.json et ru.json)
 ├── addons/                         # 10 onglets officiels actifs + _template_addon.py
 ├── community_addons/               # Bibliothèque communautaire optionnelle (activable depuis la barre latérale)
 ├── report_extensions/              # Scripts connectables au Rapport consolidé
 ├── docs/                           # Guides (CRIANDO_ADDONS.md, CRIAR_ADDON_COM_IA.md) et README traduits (README.en/es/fr/ru.md)
-├── tests/                          # Suite pytest (contrats, headless, persistance, noyaux, parsers et scripts)
+├── tests/                          # Suite pytest (contrats, headless, persistance, i18n, noyaux, parsers et scripts)
 ├── .github/                        # Workflow tests.yml et PULL_REQUEST_TEMPLATE.md
 ├── Preparar_LabSuite.bat / .ps1    # Installateur complet pour Windows
 ├── Instalar_Suite.bat              # Installateur léger du .venv sous Windows
@@ -210,7 +212,7 @@ lab-suite/
 
 - **Persistance en session (`core/upload_store.py`) :** conserve les fichiers chargés (plafonds de **50 Mo/emplacement** et **150 Mo au total**, types primitifs uniquement dans `session_state`) et les paramètres fixes entre les changements d'onglet.
 - **Partage EIS (`core/eis_share.py`) :** permet de publier et de consommer des spectres entre `addon_eis_solartron.py`, `addon_zview_preditor.py`, `addon_eis_quantitativo.py` et `addon_impedancia_solartron.py`.
-- **Thèmes et préférences (`core/ui_theme.py`, `core/versao.py`) :** 4 thèmes (`Lab Dark`, `Preto Clássico`, `Lab Light` et `🇧🇷 Brasil`), préférences graphiques et extensions communautaires actives enregistrés dans `.lab_suite_prefs.json`, ainsi qu'une vérification en lecture seule des mises à jour Git.
+- **Thèmes, langues et préférences (`core/ui_theme.py`, `core/i18n.py`, `core/versao.py`) :** l'interface complète — shell, 10 extensions officielles, composants UI partagés et extension communautaire — prend en charge 5 langues (`Português (BR)`, `English`, `Español`, `Français`, `Русский`), sélectionnables dans la barre latérale et enregistrées localement dans `.lab_suite_prefs.json` ; elle comprend aussi 4 thèmes (`Lab Dark`, `Preto Clássico`, `Lab Light` et `🇧🇷 Brasil`), les préférences graphiques, les extensions communautaires actives et la vérification en lecture seule des mises à jour Git.
 - **Intégration par lots (`core/lote.py`, `core/lote_tecnicas.py`) :** toute extension officielle ou communautaire active participe au **Traitement par lots** (**Processamento em Lote**) en exposant `get_batch_spec() -> TecnicaLote` sans modifier `core/`.
 
 </details>

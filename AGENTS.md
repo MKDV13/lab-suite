@@ -10,16 +10,18 @@ Este arquivo define as regras inegociáveis para criar ou manter módulos na pla
 - `core/`: motor compartilhado da suíte:
   - `core/addon_utils.py`: estado isolado, leitura tabular flexível, metadados, presets na UI, estilo OriginPro e exportação `.zip`.
   - `core/estilo.py` & `core/presets_export.py`: motor puro/headless de estilo OriginPro, formatação numérica, paletas acessíveis (Okabe-Ito, Paul Tol) e `PacoteExportacaoZip`.
+  - `core/i18n.py`: catálogo de internacionalização 100% *headless* (sem importar `streamlit`), carregando `locales/{pt_br,en,es,fr,ru}.json`.
   - `core/ui.py` & `core/plotting.py`: `painel_entrada`, `uploader_arquivos`, `render_controle_series`, `cabecalho_secao`, `linha_metricas`, `sessao_resultados`, `botao_download_csv`/`figura` e `aplicar_estilo_origin`/`fmt_num`.
   - `core/upload_store.py`: persistência headless em sessão para uploads (`_suite_uploads_sessao`) e parâmetros fixos (`_suite_params_sessao`) apenas com tipos primitivos.
   - `core/parsers.py`: detector multi-dialeto de tabelas científicas (`ler_arquivo_cientifico`, `OpcoesParser`).
   - `core/resultados.py`, `core/eis_share.py`, `core/ui_theme.py`, `core/versao.py`, `core/lote.py`, `core/lote_tecnicas.py`: registro consolidado entre abas, compartilhamento EIS, temas/preferências e motor de lote dinâmico via `get_batch_spec()`.
   - `core/eis_core.py`, `core/iv_core.py`, `core/it_core.py`, `core/uvvis_core.py`: núcleos quantitativos puros (EIS, I×V, I×t e UV-Vis).
+- `locales/`: catálogos JSON de tradução da interface (`pt_br.json`, `en.json`, `es.json`, `fr.json` e `ru.json`).
 - `addons/`: módulos ativos carregados como abas sem numeração no arquivo (`addon_iv_dc.py`, `addon_it_transiente.py`, `addon_eis_solartron.py`, `addon_zview_preditor.py`, `addon_uvvis.py`, `addon_eis_quantitativo.py`, `addon_impedancia_solartron.py` com `ORDER` `10`–`80`; `addon_lote_amostras.py` `980`; `addon_relatorio_consolidado.py` `990`; `addon_montador_paineis.py` `995`) e `addons/_template_addon.py`.
   - **Regra de nomenclatura:** novos módulos **não devem** usar numeração fixa no nome do arquivo (use `snake_case`, sem `_` inicial, ex.: `addon_ofet_transistores.py`), controlando a posição da aba por `ORDER` (faixa livre `90`–`970`; `70` é usado pelo EGT comunitário).
 - `community_addons/`: biblioteca opcional de add-ons da comunidade (`community_addons/README.md`), ativável pela barra lateral (**🌐 Biblioteca da Comunidade**) sem copiar para `addons/` e validada por `tests/test_addon_contract.py`.
 - `report_extensions/`: scripts opcionais acopláveis ao Relatório Consolidado (`addon_relatorio_consolidado.py`).
-- `tests/`: suíte `pytest` cobrindo contratos (`test_addon_contract.py`), pureza *headless* (`test_headless_core.py`), persistência (`test_persistencia_uploads.py`, `test_persistencia_parametros.py`), núcleos, parsers, lote e casos de borda.
+- `tests/`: suíte `pytest` cobrindo contratos (`test_addon_contract.py`), pureza *headless* (`test_headless_core.py`), persistência (`test_persistencia_uploads.py`, `test_persistencia_parametros.py`), i18n (`test_i18n.py`), núcleos, parsers, lote e casos de borda.
 - `docs/`: `docs/CRIANDO_ADDONS.md` e `docs/CRIAR_ADDON_COM_IA.md`.
 - `.github/`: CI automatizado em `.github/workflows/tests.yml` (`push` e `pull_request` para `main`) e `.github/PULL_REQUEST_TEMPLATE.md`.
 
@@ -35,6 +37,14 @@ Todo módulo em `addons/addon_<tecnica>.py` ou `community_addons/addon_<tecnica>
 4. `def render(cfg_plot: dict) -> None:` aceitando ao menos 1 parâmetro posicional (`cfg_plot`).
 
 **Ponto de partida obrigatório:** copie e adapte [`addons/_template_addon.py`](addons/_template_addon.py). Não invente uma estrutura paralela do zero.
+
+### Contrato de Internacionalização
+
+- Toda string visível ao usuário em add-ons e helpers de UI deve passar por `_tr(...)` / `core.i18n.t(...)`, usando chaves presentes nos cinco catálogos em `locales/`.
+- Em seletores (`st.radio`, `st.selectbox`, `st.multiselect`), mantenha valores internos estáveis e traduza somente a exibição via `format_func`.
+- Traduza cabeçalhos exibidos em `st.dataframe` por `column_config`, sem renomear as colunas exportadas.
+- Inclua o idioma ativo em caches e assinaturas de arquivos `.zip`.
+- Toda chave nova deve existir nos cinco catálogos e ter paridade validada por `tests/test_i18n.py`.
 
 ### Contrato Opcional de Integração em Lote (`get_batch_spec()`)
 
@@ -71,9 +81,10 @@ Para que um add-on (oficial em `addons/` ou comunitário ativo em `community_add
 
 Separe estritamente cálculo científico de interface gráfica:
 
-1. **Camada 1 — Funções puras (física, matemática, parsing de domínio e plotagem):**
+1. **Camada 1 — Funções puras (física, matemática, parsing de domínio, plotagem e i18n):**
    - Declaradas no topo do add-on (ou em `core/<tecnica>_core.py` se reutilizadas pelo lote).
    - **Zero chamadas `st.*`.** Recebem `pd.DataFrame`, `np.ndarray` e `cfg_plot` e retornam métricas (`dict`/`pd.DataFrame`) ou `matplotlib.figure.Figure`.
+   - `core/i18n.py` também pertence à Camada 1: é 100% *headless*, não importa `streamlit` e carrega os catálogos JSON de `locales/`.
    - Devem ser testáveis diretamente via `pytest` sem servidor Streamlit.
 2. **Camada 2 — Camada de UI (`_render_corpo(cfg_plot)` + `render(cfg_plot)`):**
    - Apenas coleta arquivos/parâmetros na aba, executa as funções puras via `executar_com_aviso_ui(...)` e exibe gráficos, tabelas e botões de download.

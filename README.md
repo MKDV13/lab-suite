@@ -39,7 +39,7 @@ O **`lab-suite`** centraliza o tratamento de curvas elétricas ($I \times V$, $I
 
 **Fluxo prático de uso:**
 
-1. Inicie a aplicação localmente e escolha o tema e as preferências globais de gráfico na barra lateral.
+1. Inicie a aplicação localmente e escolha o tema, o idioma da interface e as preferências globais de gráfico na barra lateral.
 2. Carregue arquivos exportados por instrumentos como **Keithley**, **Solartron / SMaRT / ZPlot** ou **Cary 100 WinUV** (além de planilhas CSV/TXT/TSV/DAT/XLS/XLSX) diretamente dentro da aba da técnica.
 3. Analise e ajuste curvas em abas isoladas (`@st.fragment`) com navegação *lazy*, mantendo uploads, parâmetros fixos (geometria, constantes físicas, `OpcoesParser`) e o modo de trabalho preservados ao trocar de aba.
 4. Quando trabalhar com impedância, compartilhe espectros opcionalmente entre os 4 módulos EIS sem reupload.
@@ -47,7 +47,7 @@ O **`lab-suite`** centraliza o tratamento de curvas elétricas ($I \times V$, $I
 6. Exporte tabelas CSV (padrão Internacional ou Excel BR), figuras (`PNG`, `PDF`, `SVG`, `TIFF`, incluindo legenda isolada) e pacotes `.zip` gerados em memória.
 
 > [!IMPORTANT]
-> **Arquitetura em duas camadas:** a **Camada 1** (`core/*_core.py`, `core/parsers.py`, `core/estilo.py`, `core/presets_export.py`, `core/lote.py`, `core/upload_store.py` e funções `get_batch_spec()`) é 100% *headless* (zero chamadas `st.*`, testável diretamente com `pytest`). A **Camada 2** (`app.py`, `addons/`, `community_addons/`) cuida apenas de interface, nunca usa caminhos locais fixos, proíbe `st.sidebar` dentro de add-ons e armazena apenas primitivos, `bytes` ou `DataFrame` em `st.session_state`.
+> **Arquitetura em duas camadas:** a **Camada 1** (`core/*_core.py`, `core/i18n.py`, `core/parsers.py`, `core/estilo.py`, `core/presets_export.py`, `core/lote.py`, `core/upload_store.py` e funções `get_batch_spec()`) é 100% *headless* (zero chamadas `st.*`, testável diretamente com `pytest`). A **Camada 2** (`app.py`, `addons/`, `community_addons/`) cuida apenas de interface, nunca usa caminhos locais fixos, proíbe `st.sidebar` dentro de add-ons e armazena apenas primitivos, `bytes` ou `DataFrame` em `st.session_state`.
 
 ---
 
@@ -177,6 +177,7 @@ lab-suite/
 │   ├── eis_core.py                 #   Núcleo puro de EIS (Lin-KK, CNLS, capacitância efetiva e figuras)
 │   ├── eis_share.py                #   Compartilhamento opcional de espectros entre os 4 módulos EIS
 │   ├── estilo.py                   #   Motor puro/headless de estilo OriginPro, formatação numérica e legendas
+│   ├── i18n.py                     #   Catálogo headless de internacionalização para PT-BR, EN, ES, FR e RU
 │   ├── it_core.py                  #   Núcleo puro de I × t (estabilidade, dinâmica temporal e fotoresposta ON/OFF)
 │   ├── iv_core.py                  #   Núcleo puro de I × V DC (Sensores e OPVs)
 │   ├── lote.py                     #   Motor puro do Processamento em Lote por amostra canônica
@@ -190,11 +191,12 @@ lab-suite/
 │   ├── upload_store.py             #   Persistência headless de uploads e parâmetros fixos entre abas
 │   ├── uvvis_core.py               #   Núcleo puro de UV-Vis (normalização, derivada dA/dλ e Beer–Lambert)
 │   └── versao.py                   #   Consulta somente-leitura de versão local e atualizações Git
+├── locales/                        # Catálogos JSON da interface (pt_br.json, en.json, es.json, fr.json e ru.json)
 ├── addons/                         # 10 abas oficiais ativas + _template_addon.py
 ├── community_addons/               # Biblioteca opcional da comunidade (ativável pela barra lateral)
 ├── report_extensions/              # Scripts acopláveis ao Relatório Consolidado
 ├── docs/                           # Guias (CRIANDO_ADDONS.md, CRIAR_ADDON_COM_IA.md) e READMEs traduzidos (README.en/es/fr/ru.md)
-├── tests/                          # Suíte pytest (contratos, headless, persistência, núcleos, parsers e scripts)
+├── tests/                          # Suíte pytest (contratos, headless, persistência, i18n, núcleos, parsers e scripts)
 ├── .github/                        # Workflow tests.yml e PULL_REQUEST_TEMPLATE.md
 ├── Preparar_LabSuite.bat / .ps1    # Preparador completo para Windows
 ├── Instalar_Suite.bat              # Instalador leve do .venv no Windows
@@ -210,7 +212,7 @@ lab-suite/
 
 - **Persistência em sessão (`core/upload_store.py`):** mantém uploads (teto de **50 MB/slot** e **150 MB globais**, apenas primitivos em `session_state`) e parâmetros fixos entre trocas de aba.
 - **Compartilhamento EIS (`core/eis_share.py`):** permite publicar e consumir espectros entre `addon_eis_solartron.py`, `addon_zview_preditor.py`, `addon_eis_quantitativo.py` e `addon_impedancia_solartron.py`.
-- **Temas e preferências (`core/ui_theme.py`, `core/versao.py`):** 4 temas (`Lab Dark`, `Preto Clássico`, `Lab Light` e `🇧🇷 Brasil`), preferências gráficas e add-ons comunitários ativos salvos em `.lab_suite_prefs.json`, além de verificação somente-leitura de atualizações Git.
+- **Temas, idiomas e preferências (`core/ui_theme.py`, `core/i18n.py`, `core/versao.py`):** a interface completa — shell, 10 add-ons oficiais, helpers compartilhados e add-on comunitário — suporta 5 idiomas (`Português (BR)`, `English`, `Español`, `Français`, `Русский`), selecionáveis pela barra lateral e persistidos localmente em `.lab_suite_prefs.json`; também inclui 4 temas (`Lab Dark`, `Preto Clássico`, `Lab Light` e `🇧🇷 Brasil`), preferências gráficas, add-ons comunitários ativos e verificação somente-leitura de atualizações Git.
 - **Integração em lote (`core/lote.py`, `core/lote_tecnicas.py`):** qualquer add-on oficial ou comunitário ativo participa do **Processamento em Lote** expondo `get_batch_spec() -> TecnicaLote` sem alterar `core/`.
 
 </details>
