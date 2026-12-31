@@ -28,6 +28,7 @@ BASE_DIR = Path(__file__).resolve().parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
+from core import i18n as core_i18n  # noqa: E402
 from core import plotting as core_plotting  # noqa: E402
 from core import presets_export as core_presets  # noqa: E402
 from core import ui_theme  # noqa: E402
@@ -39,8 +40,9 @@ CORE_DIR = BASE_DIR / "core"
 APP_ICON_PATH = BASE_DIR / "assets" / "icons" / "lab_suite.ico"
 ADDONS_DIR.mkdir(parents=True, exist_ok=True)
 
+_IDIOMA_INICIAL = ui_theme.obter_idioma(ui_theme.carregar_preferencias())
 st.set_page_config(
-    page_title="Suíte Analítica Modular",
+    page_title=core_i18n.t("app.page_title", lang=_IDIOMA_INICIAL),
     page_icon=str(APP_ICON_PATH) if APP_ICON_PATH.is_file() else "⚡",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -114,9 +116,15 @@ def _filtrar_addons_visiveis(
     ]
 
 
-def _rotulos_abas_unicos(addons_visiveis: Sequence[Dict[str, Any]]) -> List[str]:
+def _rotulos_abas_unicos(
+    addons_visiveis: Sequence[Dict[str, Any]],
+    lang: str = core_i18n.DEFAULT_LOCALE,
+) -> List[str]:
     """Gera rótulos únicos para `st.tabs` preservando o formato `<icone> <titulo>`."""
-    bases = [f"{a['icon']} {a['title']}" for a in addons_visiveis]
+    bases = [
+        f"{a['icon']} {core_i18n.translate_addon_title(a.get('stem', a.get('filename', '')), a['title'], lang=lang)}"
+        for a in addons_visiveis
+    ]
     contagem: Dict[str, int] = {}
     for base in bases:
         contagem[base] = contagem.get(base, 0) + 1
@@ -171,6 +179,7 @@ def _aceita_kwarg(fn: Callable[..., Any], nome: str) -> bool:
 def _selecionar_aba_ativa(
     rotulos_abas: Sequence[str],
     estado: Optional[MutableMapping[str, Any]] = None,
+    lang: str = core_i18n.DEFAULT_LOCALE,
 ) -> Optional[str]:
     """Renderiza seletor *lazy* de abas (`st.segmented_control` com fallback para `st.radio`)."""
     alvo = st.session_state if estado is None else estado
@@ -180,6 +189,7 @@ def _selecionar_aba_ativa(
 
     opcoes = list(rotulos_abas)
     em_ss_real = (alvo is st.session_state) and (_CHAVE_ABA_ATIVA in st.session_state)
+    nav_label = core_i18n.t("app.nav_label", lang=lang)
 
     seg_fn = getattr(st, "segmented_control", None)
     if callable(seg_fn):
@@ -194,7 +204,7 @@ def _selecionar_aba_ativa(
             kwargs["wrap"] = True
         if not em_ss_real and _aceita_kwarg(seg_fn, "default"):
             kwargs["default"] = aba_padrao
-        escolha = seg_fn("Navegação de Módulos", opcoes, **kwargs)
+        escolha = seg_fn(nav_label, opcoes, **kwargs)
     else:
         kwargs_radio: Dict[str, Any] = {
             "horizontal": True,
@@ -203,7 +213,7 @@ def _selecionar_aba_ativa(
         }
         if not em_ss_real and _aceita_kwarg(st.radio, "index"):
             kwargs_radio["index"] = opcoes.index(aba_padrao)
-        escolha = st.radio("Navegação de Módulos", opcoes, **kwargs_radio)
+        escolha = st.radio(nav_label, opcoes, **kwargs_radio)
 
     if escolha in opcoes:
         escolha_str = str(escolha)
@@ -250,7 +260,11 @@ def _criar_abas_addons(
     return st.tabs(list(rotulos_abas))
 
 
-def validar_codigo_addon(conteudo_bytes: bytes, nome_arquivo: str) -> Tuple[bool, str]:
+def validar_codigo_addon(
+    conteudo_bytes: bytes,
+    nome_arquivo: str,
+    lang: str = core_i18n.DEFAULT_LOCALE,
+) -> Tuple[bool, str]:
     """Valida sintaxe Python, presença de `render(cfg_plot)` e ausência de `st.sidebar`."""
     try:
         codigo_str = conteudo_bytes.decode("utf-8")
@@ -258,22 +272,19 @@ def validar_codigo_addon(conteudo_bytes: bytes, nome_arquivo: str) -> Tuple[bool
         try:
             codigo_str = conteudo_bytes.decode("cp1252")
         except UnicodeDecodeError:
-            return False, f"Codificação inválida em '{nome_arquivo}'. Salve o arquivo em UTF-8."
+            return False, core_i18n.t("app.validation.invalid_encoding", lang=lang, nome_arquivo=nome_arquivo)
 
     try:
         arvore = ast.parse(codigo_str, filename=nome_arquivo)
     except SyntaxError as exc:
-        return False, f"Erro de sintaxe na linha {exc.lineno}: {exc.msg}"
+        return False, core_i18n.t("app.validation.syntax_error", lang=lang, lineno=exc.lineno, msg=exc.msg)
 
     tem_render = any(
         isinstance(node, ast.FunctionDef) and node.name == "render"
         for node in arvore.body
     )
     if not tem_render:
-        return (
-            False,
-            f"O arquivo '{nome_arquivo}' não define a função obrigatória `def render(cfg_plot):`.",
-        )
+        return False, core_i18n.t("app.validation.missing_render", lang=lang, nome_arquivo=nome_arquivo)
 
     aliases_st = {"st", "streamlit"}
     for node in ast.walk(arvore):
@@ -285,7 +296,12 @@ def validar_codigo_addon(conteudo_bytes: bytes, nome_arquivo: str) -> Tuple[bool
                     attr_bloq = alias.name.split(".", 1)[1]
                     return (
                         False,
-                        f"O arquivo '{nome_arquivo}' utiliza `st.{attr_bloq}`, proibido pelo contrato de add-ons (`AGENTS.md`).",
+                        core_i18n.t(
+                            "app.validation.forbidden_st_attr",
+                            lang=lang,
+                            nome_arquivo=nome_arquivo,
+                            attr=attr_bloq,
+                        ),
                     )
 
     for node in ast.walk(arvore):
@@ -297,14 +313,24 @@ def validar_codigo_addon(conteudo_bytes: bytes, nome_arquivo: str) -> Tuple[bool
         ):
             return (
                 False,
-                f"O arquivo '{nome_arquivo}' utiliza `st.{node.attr}`, proibido pelo contrato de add-ons (`AGENTS.md`).",
+                core_i18n.t(
+                    "app.validation.forbidden_st_attr",
+                    lang=lang,
+                    nome_arquivo=nome_arquivo,
+                    attr=node.attr,
+                ),
             )
         if isinstance(node, ast.ImportFrom) and node.module == "streamlit":
             for alias in node.names:
                 if alias.name in ("sidebar", "rerun"):
                     return (
                         False,
-                        f"O arquivo '{nome_arquivo}' utiliza `st.{alias.name}`, proibido pelo contrato de add-ons (`AGENTS.md`).",
+                        core_i18n.t(
+                            "app.validation.forbidden_st_attr",
+                            lang=lang,
+                            nome_arquivo=nome_arquivo,
+                            attr=alias.name,
+                        ),
                     )
 
     return True, codigo_str
@@ -312,7 +338,8 @@ def validar_codigo_addon(conteudo_bytes: bytes, nome_arquivo: str) -> Tuple[bool
 
 def _sincronizar_referencias_core() -> None:
     """Mantém as referências `core_*` de `app.py` sincronizadas com `sys.modules` após recarga de `core/`."""
-    global core_plotting, core_presets, ui_theme, core_versao
+    global core_i18n, core_plotting, core_presets, ui_theme, core_versao
+    core_i18n = importlib.import_module("core.i18n")
     core_plotting = importlib.import_module("core.plotting")
     core_presets = importlib.import_module("core.presets_export")
     ui_theme = importlib.import_module("core.ui_theme")
@@ -393,7 +420,7 @@ def _importar_addons(
                 erros_importacao.append(
                     {
                         "arquivo": caminho_py.name,
-                        "erro": "Não foi possível criar a especificação importlib do módulo.",
+                        "erro": core_i18n.t("app.import_error_spec", lang=core_i18n.DEFAULT_LOCALE),
                     }
                 )
                 continue
@@ -408,7 +435,7 @@ def _importar_addons(
                 erros_importacao.append(
                     {
                         "arquivo": caminho_py.name,
-                        "erro": "Função `render(cfg_plot)` ausente ou não chamável.",
+                        "erro": core_i18n.t("app.import_error_render", lang=core_i18n.DEFAULT_LOCALE),
                     }
                 )
                 continue
@@ -608,11 +635,22 @@ def _criar_fragmento_aba(info_addon: Dict[str, Any]) -> Callable[[Dict[str, Any]
         try:
             render_addon(cfg_plot)
         except Exception as exc:
-            st.error(
-                f"Ocorreu um erro durante a execução do módulo **{titulo}** "
-                f"(`{arquivo}`): {exc}"
+            lang = str(st.session_state.get("idioma", core_i18n.DEFAULT_LOCALE))
+            titulo_exib = core_i18n.translate_addon_title(
+                info_addon.get("stem", arquivo),
+                titulo,
+                lang=lang,
             )
-            with st.expander("🔍 Ver rastreamento técnico completo (Traceback)", expanded=False):
+            st.error(
+                core_i18n.t(
+                    "app.module_error",
+                    lang=lang,
+                    titulo=titulo_exib,
+                    arquivo=arquivo,
+                    erro=exc,
+                )
+            )
+            with st.expander(core_i18n.t("app.module_traceback", lang=lang), expanded=False):
                 st.code(traceback.format_exc(), language="python")
 
     # Nome/qualname únicos => ID de fragmento estável e distinto por add-on.
@@ -623,15 +661,10 @@ def _criar_fragmento_aba(info_addon: Dict[str, Any]) -> Callable[[Dict[str, Any]
     return _FRAGMENT(_corpo) if _FRAGMENT is not None else _corpo
 
 
-_ROTULOS_FONT_FAMILY: Dict[str, str] = {
-    "sans-serif": "sans-serif (Arial / Padrão Origin)",
-    "serif": "serif (Times New Roman)",
-    "monospace": "monospace",
-}
-_ROTULOS_TICK_DIR: Dict[str, str] = {
-    "in": "Para dentro (in — Padrão Origin)",
-    "out": "Para fora (out)",
-    "inout": "Ambos (inout)",
+_GRID_STYLE_I18N_KEYS: Dict[str, str] = {
+    "Desativada (Padrão Origin)": "sidebar.grid_style.off",
+    "Tracejada suave": "sidebar.grid_style.dashed",
+    "Sólida fina": "sidebar.grid_style.solid",
 }
 
 
@@ -712,10 +745,29 @@ def _registrar_status_prefs(ok: bool, alvo: MutableMapping[str, Any]) -> None:
     if ok:
         alvo.pop(_CHAVE_AVISO_PREFS, None)
     else:
-        alvo[_CHAVE_AVISO_PREFS] = (
-            "⚠️ Não foi possível salvar `.lab_suite_prefs.json` no disco; "
-            "as preferências valem apenas para esta sessão."
+        lang = str(alvo.get("idioma", core_i18n.DEFAULT_LOCALE))
+        alvo[_CHAVE_AVISO_PREFS] = core_i18n.t("app.prefs_save_warning", lang=lang)
+
+
+def _ao_trocar_idioma(
+    *,
+    estado: Optional[MutableMapping[str, Any]] = None,
+    caminho_prefs: Optional[Path] = None,
+) -> None:
+    """Persiste o idioma selecionado na sidebar antes do ciclo de renderização de `main()`."""
+    alvo = st.session_state if estado is None else estado
+    idioma_novo = ui_theme.normalizar_idioma(alvo.get("glb_ui_idioma"))
+    alvo["idioma"] = idioma_novo
+    prefs_at = _carregar_prefs_efetivas(alvo, caminho_prefs=caminho_prefs)
+    prefs_att, mudou = ui_theme.atualizar_idioma(prefs_at, idioma_novo)
+    if mudou or "idioma" not in prefs_at:
+        alvo[_CHAVE_PREFS_SESSAO] = dict(prefs_att)
+        ok = (
+            ui_theme.salvar_preferencias(prefs_att)
+            if caminho_prefs is None
+            else ui_theme.salvar_preferencias(prefs_att, caminho_prefs)
         )
+        _registrar_status_prefs(ok, alvo)
 
 
 def _ao_restaurar_padrao_grafico() -> None:
@@ -764,6 +816,7 @@ def _ao_instalar_addons(
 ) -> Tuple[List[str], List[str]]:
     """Valida e grava add-ons enviados via sidebar antes do ciclo de renderização."""
     alvo = st.session_state if estado is None else estado
+    lang = str(alvo.get("idioma", core_i18n.DEFAULT_LOCALE))
     destino_dir = ADDONS_DIR if pasta_addons is None else Path(pasta_addons)
     novos_arquivos = alvo.get("glb_addon_uploader") or []
     sobrescrever = bool(alvo.get("glb_addon_overwrite", True))
@@ -773,7 +826,7 @@ def _ao_instalar_addons(
     try:
         destino_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        falhas.append(f"Erro ao preparar pasta de add-ons `{destino_dir}`: {exc}")
+        falhas.append(core_i18n.t("app.install.prepare_dir_error", lang=lang, destino_dir=destino_dir, erro=exc))
         alvo["msg_addon_erro"] = "\n\n".join(falhas)
         return instalados, falhas
 
@@ -785,10 +838,10 @@ def _ao_instalar_addons(
         destino = destino_dir / nome_final
 
         if destino.exists() and not sobrescrever:
-            falhas.append(f"`{nome_final}` já existe (marque a opção de sobrescrever).")
+            falhas.append(core_i18n.t("app.install.already_exists", lang=lang, nome_final=nome_final))
             continue
 
-        valido, resultado = validar_codigo_addon(arq.getvalue(), nome_final)
+        valido, resultado = validar_codigo_addon(arq.getvalue(), nome_final, lang=lang)
         if not valido:
             falhas.append(resultado)
             continue
@@ -796,14 +849,16 @@ def _ao_instalar_addons(
         try:
             destino.write_text(resultado, encoding="utf-8")
         except OSError as exc:
-            falhas.append(f"Erro ao gravar `{nome_final}`: {exc}")
+            falhas.append(core_i18n.t("app.install.write_error", lang=lang, nome_final=nome_final, erro=exc))
             continue
         alvo[_chave_visibilidade_addon(stem_limpo)] = True
         instalados.append(nome_final)
 
     if instalados:
-        alvo["msg_addon_sucesso"] = (
-            f"Add-on(s) instalado(s) com sucesso: {', '.join(instalados)}"
+        alvo["msg_addon_sucesso"] = core_i18n.t(
+            "app.install.success",
+            lang=lang,
+            lista=", ".join(instalados),
         )
         if limpar_cache:
             _ao_recarregar_addons()
@@ -848,21 +903,37 @@ def render_sidebar_global(
     """Constrói a barra lateral global de tema, biblioteca comunitária, padrão OriginPro e instalador."""
     prefs_atuais = ui_theme.sanitizar_preferencias(prefs) if prefs is not None else _carregar_prefs_efetivas(st.session_state)
     tema_atual = ui_theme.normalizar_tema(prefs_atuais.get("theme"))
+    idioma = ui_theme.obter_idioma(prefs_atuais)
+    st.session_state["idioma"] = idioma
 
-    ui_theme.render_cabecalho_sidebar(APP_ICON_PATH)
+    ui_theme.render_cabecalho_sidebar(
+        APP_ICON_PATH,
+        titulo=core_i18n.t("sidebar.brand_title", lang=idioma),
+        subtitulo=core_i18n.t("sidebar.brand_subtitle", lang=idioma),
+    )
+
+    if st.session_state.get("glb_ui_idioma") not in core_i18n.SUPPORTED_LOCALES:
+        st.session_state["glb_ui_idioma"] = idioma
+    st.sidebar.selectbox(
+        core_i18n.t("sidebar.language_label", lang=idioma),
+        options=list(core_i18n.SUPPORTED_LOCALES),
+        format_func=core_i18n.get_locale_label,
+        key="glb_ui_idioma",
+        on_change=_ao_trocar_idioma,
+    )
 
     if st.session_state.get("glb_ui_theme") not in ui_theme.TEMAS_VALIDOS:
         st.session_state["glb_ui_theme"] = tema_atual
     st.sidebar.selectbox(
-        "🎨 Tema da Interface",
+        core_i18n.t("sidebar.theme_label", lang=idioma),
         options=list(ui_theme.TEMAS_VALIDOS),
-        format_func=lambda k: ui_theme.ROTULOS_TEMAS.get(k, k),
+        format_func=lambda k: core_i18n.t(f"sidebar.theme.{k}", lang=idioma),
         key="glb_ui_theme",
         on_change=_ao_trocar_tema,
     )
 
     st.sidebar.markdown("---")
-    st.sidebar.title("⚙️ Padrão Gráfico (Origin)")
+    st.sidebar.title(core_i18n.t("sidebar.plot_style_title", lang=idioma))
 
     _sincronizar_widgets_plot_prefs(
         st.session_state,
@@ -873,33 +944,36 @@ def render_sidebar_global(
     preset_ids = list(core_presets.PRESETS_DIMENSAO.keys())
     preset_id_sel = str(
         st.sidebar.selectbox(
-            "📐 Preset de Dimensão / Periódico",
+            core_i18n.t("sidebar.dim_preset_label", lang=idioma),
             options=preset_ids,
-            format_func=lambda pid: core_presets.PRESETS_DIMENSAO[pid].nome,
+            format_func=lambda pid: (
+                core_i18n.t(f"sidebar.dim_preset.{pid}", lang=idioma)
+                if core_i18n.t(f"sidebar.dim_preset.{pid}", lang=idioma) != f"sidebar.dim_preset.{pid}"
+                else core_presets.PRESETS_DIMENSAO[pid].nome
+            ),
             key="glb_dim_preset",
             on_change=_ao_trocar_preset_dimensao,
-            help="Ajusta automaticamente largura, altura, fontes e espessuras em polegadas (cm → pol).",
+            help=core_i18n.t("sidebar.dim_preset_help", lang=idioma),
         )
     )
 
-    with st.sidebar.expander("🖋️ Fontes, Eixos e Ticks", expanded=True):
+    with st.sidebar.expander(core_i18n.t("sidebar.expander_fonts_axes", lang=idioma), expanded=True):
         font_family = str(
             st.selectbox(
-                "Família da Fonte",
+                core_i18n.t("sidebar.font_family_label", lang=idioma),
                 options=list(ui_theme.FONT_FAMILIES_VALIDAS),
-                format_func=lambda f: _ROTULOS_FONT_FAMILY.get(f, f),
+                format_func=lambda f: core_i18n.t(f"sidebar.font_family.{f}", lang=idioma),
                 key="glb_font_family",
             )
         )
 
         usar_virgula = bool(
             st.radio(
-                "Separador Decimal nos Gráficos",
+                core_i18n.t("sidebar.decimal_sep_label", lang=idioma),
                 options=[True, False],
-                format_func=lambda v: (
-                    "Vírgula (12,34 — Padrão BR/ABNT)"
-                    if v
-                    else "Ponto (12.34 — Artigos Internacionais)"
+                format_func=lambda v: core_i18n.t(
+                    "sidebar.decimal_comma" if v else "sidebar.decimal_dot",
+                    lang=idioma,
                 ),
                 key="glb_usar_virgula",
             )
@@ -907,81 +981,111 @@ def render_sidebar_global(
 
         tick_dir = str(
             st.selectbox(
-                "Direção dos Ticks",
+                core_i18n.t("sidebar.tick_dir_label", lang=idioma),
                 options=list(ui_theme.TICK_DIRS_VALIDOS),
-                format_func=lambda d: _ROTULOS_TICK_DIR.get(d, d),
+                format_func=lambda d: core_i18n.t(f"sidebar.tick_dir.{d}", lang=idioma),
                 key="glb_tick_dir",
             )
         )
 
-        ticks_top_right = bool(st.checkbox("Mostrar ticks no topo e direita", key="glb_ticks_tr"))
-        minor_ticks = bool(st.checkbox("Ativar sub-divisões (Minor Ticks)", key="glb_minor_ticks"))
+        ticks_top_right = bool(
+            st.checkbox(core_i18n.t("sidebar.ticks_top_right", lang=idioma), key="glb_ticks_tr")
+        )
+        minor_ticks = bool(
+            st.checkbox(core_i18n.t("sidebar.minor_ticks", lang=idioma), key="glb_minor_ticks")
+        )
         grid_style = str(
             st.selectbox(
-                "Grade de fundo (Grid)",
+                core_i18n.t("sidebar.grid_style_label", lang=idioma),
                 options=list(ui_theme.GRID_STYLES_VALIDOS),
+                format_func=lambda g: core_i18n.t(_GRID_STYLE_I18N_KEYS.get(g, g), lang=idioma),
                 key="glb_grid_style",
             )
         )
 
         c_f1, c_f2 = st.columns(2)
-        font_labels = int(c_f1.number_input("Fonte Eixos", min_value=6, max_value=24, step=1, key="glb_flab"))
-        font_ticks = int(c_f2.number_input("Fonte Ticks", min_value=6, max_value=22, step=1, key="glb_ftck"))
+        font_labels = int(
+            c_f1.number_input(core_i18n.t("sidebar.font_labels", lang=idioma), min_value=6, max_value=24, step=1, key="glb_flab")
+        )
+        font_ticks = int(
+            c_f2.number_input(core_i18n.t("sidebar.font_ticks", lang=idioma), min_value=6, max_value=22, step=1, key="glb_ftck")
+        )
 
         c_f3, c_f4 = st.columns(2)
-        font_legend = int(c_f3.number_input("Fonte Legenda", min_value=6, max_value=22, step=1, key="glb_fleg"))
-        spine_lw = float(c_f4.number_input("Espessura Borda", min_value=0.5, max_value=3.5, step=0.1, key="glb_slw"))
+        font_legend = int(
+            c_f3.number_input(core_i18n.t("sidebar.font_legend", lang=idioma), min_value=6, max_value=22, step=1, key="glb_fleg")
+        )
+        spine_lw = float(
+            c_f4.number_input(core_i18n.t("sidebar.spine_lw", lang=idioma), min_value=0.5, max_value=3.5, step=0.1, key="glb_slw")
+        )
 
         palette_id = str(
             st.selectbox(
-                "Paleta de Cores Global",
+                core_i18n.t("sidebar.palette_label", lang=idioma),
                 options=list(core_presets.PALETAS_CORES.keys()),
-                format_func=lambda pid: core_presets.ROTULOS_PALETAS.get(pid, pid),
+                format_func=lambda pid: (
+                    core_i18n.t(f"sidebar.palette.{pid}", lang=idioma)
+                    if core_i18n.t(f"sidebar.palette.{pid}", lang=idioma) != f"sidebar.palette.{pid}"
+                    else core_presets.ROTULOS_PALETAS.get(pid, pid)
+                ),
                 key="glb_palette_id",
             )
         )
 
         legend_mode = str(
             st.selectbox(
-                "Posição da Legenda",
+                core_i18n.t("sidebar.legend_mode_label", lang=idioma),
                 options=list(core_plotting.MODOS_LEGENDA),
-                format_func=lambda m: core_plotting.ROTULOS_MODOS_LEGENDA.get(m, m),
+                format_func=lambda m: (
+                    core_i18n.t(f"sidebar.legend_mode.{m}", lang=idioma)
+                    if core_i18n.t(f"sidebar.legend_mode.{m}", lang=idioma) != f"sidebar.legend_mode.{m}"
+                    else core_plotting.ROTULOS_MODOS_LEGENDA.get(m, m)
+                ),
                 key="glb_legend_mode",
             )
         )
 
-    with st.sidebar.expander("🖼️ Dimensões, Imagem e CSV", expanded=True):
+    with st.sidebar.expander(core_i18n.t("sidebar.expander_dimensions", lang=idioma), expanded=True):
         c_w, c_h = st.columns(2)
-        fig_w = float(c_w.number_input("Largura (pol)", min_value=2.0, max_value=18.0, step=0.05, key="glb_figw"))
-        fig_h = float(c_h.number_input("Altura (pol)", min_value=1.8, max_value=14.0, step=0.05, key="glb_figh"))
+        fig_w = float(
+            c_w.number_input(core_i18n.t("sidebar.fig_w", lang=idioma), min_value=2.0, max_value=18.0, step=0.05, key="glb_figw")
+        )
+        fig_h = float(
+            c_h.number_input(core_i18n.t("sidebar.fig_h", lang=idioma), min_value=1.8, max_value=14.0, step=0.05, key="glb_figh")
+        )
 
         c_d, c_fmt = st.columns(2)
-        export_dpi = int(c_d.selectbox("Resolução (DPI)", options=list(ui_theme.EXPORT_DPIS_VALIDOS), key="glb_dpi"))
-        export_fmt = str(c_fmt.selectbox("Formato Figura", options=list(ui_theme.EXPORT_FMTS_VALIDOS), key="glb_fmt"))
+        export_dpi = int(
+            c_d.selectbox(core_i18n.t("sidebar.export_dpi", lang=idioma), options=list(ui_theme.EXPORT_DPIS_VALIDOS), key="glb_dpi")
+        )
+        export_fmt = str(
+            c_fmt.selectbox(core_i18n.t("sidebar.export_fmt", lang=idioma), options=list(ui_theme.EXPORT_FMTS_VALIDOS), key="glb_fmt")
+        )
 
-        transparent_bg = bool(st.checkbox("Fundo transparente na imagem", key="glb_transp"))
+        transparent_bg = bool(
+            st.checkbox(core_i18n.t("sidebar.transparent_bg", lang=idioma), key="glb_transp")
+        )
         csv_br = bool(
             st.radio(
-                "Padrão de Exportação CSV",
+                core_i18n.t("sidebar.csv_mode_label", lang=idioma),
                 options=[False, True],
-                format_func=lambda v: (
-                    "Excel Brasil ( ; e , | UTF-8 BOM )"
-                    if v
-                    else "Internacional ( , e . | UTF-8 )"
+                format_func=lambda v: core_i18n.t(
+                    "sidebar.csv_mode_br" if v else "sidebar.csv_mode_intl",
+                    lang=idioma,
                 ),
                 key="glb_csv_br",
             )
         )
 
     st.sidebar.button(
-        "↺ Restaurar padrão",
+        core_i18n.t("sidebar.reset_plot_button", lang=idioma),
         key="glb_reset_plot_prefs",
         on_click=_ao_restaurar_padrao_grafico,
         use_container_width=True,
-        help="Restaura fontes, dimensões, legenda e exportação para os padrões do Lab Suite.",
+        help=core_i18n.t("sidebar.reset_plot_help", lang=idioma),
     )
 
-    with st.sidebar.expander("🧩 Instalar / Gerenciar Add-ons", expanded=False):
+    with st.sidebar.expander(core_i18n.t("sidebar.addons.expander", lang=idioma), expanded=False):
         if addons_ativos:
             _sincronizar_visibilidade_addons(addons_ativos, st.session_state)
             stems_disponiveis = [a["stem"] for a in addons_ativos]
@@ -989,19 +1093,21 @@ def render_sidebar_global(
                 1 for a in addons_ativos
                 if bool(st.session_state.get(_chave_visibilidade_addon(a["stem"]), True))
             )
-            st.markdown(f"**Abas visíveis ({n_visiveis}/{len(addons_ativos)}):**")
-            st.caption("Ative quais add-ons aparecem nas abas superiores (não apaga arquivos de `addons/`).")
+            st.markdown(
+                core_i18n.t("sidebar.addons.visible_count", lang=idioma, visiveis=n_visiveis, total=len(addons_ativos))
+            )
+            st.caption(core_i18n.t("sidebar.addons.visible_caption", lang=idioma))
 
             c_vis_1, c_vis_2 = st.columns(2)
             c_vis_1.button(
-                "Todos",
+                core_i18n.t("sidebar.addons.show_all", lang=idioma),
                 use_container_width=True,
                 key="btn_addons_marcar_todos",
                 on_click=_definir_visibilidade_todos_addons,
                 args=(stems_disponiveis, True),
             )
             c_vis_2.button(
-                "Nenhum",
+                core_i18n.t("sidebar.addons.show_none", lang=idioma),
                 use_container_width=True,
                 key="btn_addons_desmarcar_todos",
                 on_click=_definir_visibilidade_todos_addons,
@@ -1010,32 +1116,30 @@ def render_sidebar_global(
 
             for a in addons_ativos:
                 ordem_fmt = int(a["order"]) if float(a["order"]).is_integer() else a["order"]
+                titulo_addon = core_i18n.translate_addon_title(a["stem"], a["title"], lang=idioma)
                 st.toggle(
-                    f"{a['icon']} {a['title']}",
+                    f"{a['icon']} {titulo_addon}",
                     key=_chave_visibilidade_addon(a["stem"]),
-                    help=f"ORDER = {ordem_fmt} | Arquivo: {a['filename']}",
+                    help=core_i18n.t("sidebar.addons.toggle_help", lang=idioma, ordem=ordem_fmt, arquivo=a["filename"]),
                 )
             st.divider()
 
-        st.caption(
-            "Envie um arquivo `.py` seguindo o contrato de `addons/_template_addon.py` "
-            "para adicioná-lo automaticamente como uma nova aba."
-        )
+        st.caption(core_i18n.t("sidebar.addons.upload_caption", lang=idioma))
         novos_arquivos = st.file_uploader(
-            "Selecionar módulo(s) .py",
+            core_i18n.t("sidebar.addons.upload_label", lang=idioma),
             type=["py"],
             accept_multiple_files=True,
             key="glb_addon_uploader",
         )
         sobrescrever = st.checkbox(
-            "Permitir atualizar/sobrescrever add-on existente",
+            core_i18n.t("sidebar.addons.overwrite_label", lang=idioma),
             value=True,
             key="glb_addon_overwrite",
         )
 
         if novos_arquivos:
             st.button(
-                "📥 Validar e Instalar Add-on(s)",
+                core_i18n.t("sidebar.addons.install_button", lang=idioma),
                 use_container_width=True,
                 key="btn_instalar_addon",
                 on_click=_ao_instalar_addons,
@@ -1046,19 +1150,16 @@ def render_sidebar_global(
         if "msg_addon_erro" in st.session_state:
             st.error(st.session_state.pop("msg_addon_erro"))
 
-        st.caption(
-            "Recarga automática: os módulos só são reimportados quando algum arquivo de "
-            "`addons/` ou `core/` é editado. Use o botão abaixo para forçar a recarga."
-        )
+        st.caption(core_i18n.t("sidebar.addons.reload_caption", lang=idioma))
         st.button(
-            "🔄 Recarregar Pasta addons/",
+            core_i18n.t("sidebar.addons.reload_button", lang=idioma),
             use_container_width=True,
             key="btn_reload_addons",
             on_click=_ao_recarregar_addons,
         )
 
         if erros_addons:
-            st.warning(f"{len(erros_addons)} módulo(s) com falha de importação:")
+            st.warning(core_i18n.t("sidebar.addons.import_errors_warning", lang=idioma, qtd=len(erros_addons)))
             for err in erros_addons:
                 st.caption(f"❌ `{err['arquivo']}`")
                 st.code(err["erro"], language="text")
@@ -1068,17 +1169,22 @@ def render_sidebar_global(
     habilitados_comm = set(prefs_atuais.get("enabled_community_addons", []))
     arquivos_oficiais = {p.name for p in _listar_arquivos_addons(ADDONS_DIR)}
 
-    with st.sidebar.expander("🌐 Biblioteca da Comunidade", expanded=False):
-        st.caption(
-            "Ative add-ons opcionais de `community_addons/` sem copiar arquivos para `addons/` "
-            "(preserva atualizações via Git)."
-        )
+    with st.sidebar.expander(core_i18n.t("sidebar.community.expander", lang=idioma), expanded=False):
+        st.caption(core_i18n.t("sidebar.community.caption", lang=idioma))
         if not community_lista:
-            st.caption("Nenhum add-on disponível em `community_addons/`.")
+            st.caption(core_i18n.t("sidebar.community.empty", lang=idioma))
         else:
             for ca in community_lista:
+                titulo_ca = core_i18n.translate_addon_title(ca["stem"], ca["title"], lang=idioma)
                 if ca["filename"] in arquivos_oficiais:
-                    st.caption(f"{ca['icon']} **{ca['title']}** — já presente em `addons/`.")
+                    st.caption(
+                        core_i18n.t(
+                            "sidebar.community.already_in_addons",
+                            lang=idioma,
+                            icon=ca["icon"],
+                            title=titulo_ca,
+                        )
+                    )
                     continue
 
                 habilitado_pref = ca["filename"] in habilitados_comm or ca["stem"] in habilitados_comm
@@ -1087,7 +1193,7 @@ def render_sidebar_global(
                 if chave_tog not in st.session_state or _CHAVE_PREFS_SESSAO in st.session_state:
                     st.session_state[chave_tog] = bool(habilitado_pref)
                 st.toggle(
-                    f"{ca['icon']} {ca['title']}",
+                    f"{ca['icon']} {titulo_ca}",
                     key=chave_tog,
                     on_change=_ao_alternar_community_addon,
                     args=(ca["filename"], ca["stem"], chave_tog),
@@ -1095,7 +1201,7 @@ def render_sidebar_global(
                 )
 
         if erros_comm_lista:
-            st.warning(f"{len(erros_comm_lista)} módulo(s) comunitário(s) com erro:")
+            st.warning(core_i18n.t("sidebar.community.errors_warning", lang=idioma, qtd=len(erros_comm_lista)))
             for err in erros_comm_lista:
                 st.caption(f"❌ `{err['arquivo']}`")
                 st.code(err["erro"], language="text")
@@ -1107,13 +1213,13 @@ def render_sidebar_global(
     rotulo_versao = core_versao.formatar_versao_curta(info_versao)
     data_commit = str(info_versao.get("data") or "").strip() if isinstance(info_versao, Mapping) else ""
     sufixo_data = f" ({data_commit})" if data_commit else ""
-    st.sidebar.caption(f"Versão: `{rotulo_versao}`{sufixo_data}")
+    st.sidebar.caption(core_i18n.t("sidebar.version_label", lang=idioma, versao=rotulo_versao, data=sufixo_data))
 
     if st.sidebar.button(
-        "🔄 Verificar atualizações",
+        core_i18n.t("sidebar.check_updates_button", lang=idioma),
         key="glb_btn_verificar_atualizacao",
         use_container_width=True,
-        help="Consulta se há commits novos no repositório remoto sem alterar arquivos locais.",
+        help=core_i18n.t("sidebar.check_updates_help", lang=idioma),
     ):
         st.session_state[_CHAVE_STATUS_ATUALIZACAO] = core_versao.verificar_atualizacao_remota(BASE_DIR)
 
@@ -1121,15 +1227,13 @@ def render_sidebar_global(
     if isinstance(status_upd, Mapping):
         estado_upd = status_upd.get("status")
         if estado_upd == "atualizado":
-            st.sidebar.caption("✅ Lab Suite está atualizado.")
+            st.sidebar.caption(core_i18n.t("sidebar.update.up_to_date", lang=idioma))
         elif estado_upd == "desatualizado":
             c_rem = status_upd.get("commit_remoto")
             detalhe_rem = f" (`{c_rem}`)" if c_rem else ""
-            st.sidebar.warning(
-                f"⬆️ Atualização disponível{detalhe_rem}. Execute **Atualizar Lab Suite (`atualizar.bat`)**."
-            )
+            st.sidebar.warning(core_i18n.t("sidebar.update.available", lang=idioma, detalhe=detalhe_rem))
         elif estado_upd == "indisponivel":
-            st.sidebar.caption("ℹ️ Não foi possível verificar atualizações (offline ou sem Git configurado).")
+            st.sidebar.caption(core_i18n.t("sidebar.update.unavailable", lang=idioma))
 
     line_width = float(st.session_state.get("_glb_line_width", 1.5))
     marker_size = float(st.session_state.get("_glb_marker_size", 4.5))
@@ -1195,13 +1299,16 @@ def render_sidebar_global(
 
 def main() -> None:
     prefs = _carregar_prefs_efetivas(st.session_state)
+    idioma = ui_theme.obter_idioma(prefs)
+    st.session_state["idioma"] = idioma
     ui_theme.aplicar_tema(prefs["theme"])
 
     addons_oficiais, erros_oficiais, community_disponiveis, erros_comunidade = carregar_addons_suite(
         ADDONS_DIR, COMMUNITY_ADDONS_DIR
     )
     if (
-        sys.modules.get("core.plotting") is not core_plotting
+        sys.modules.get("core.i18n") is not core_i18n
+        or sys.modules.get("core.plotting") is not core_plotting
         or sys.modules.get("core.presets_export") is not core_presets
         or sys.modules.get("core.ui_theme") is not ui_theme
         or sys.modules.get("core.versao") is not core_versao
@@ -1221,43 +1328,37 @@ def main() -> None:
         erros_comunidade=erros_comunidade,
         prefs=prefs,
     )
+    idioma = ui_theme.normalizar_idioma(st.session_state.get("idioma", idioma))
 
-    st.title("⚡ Central Analítica Modular")
-    st.caption(
-        "Motor genérico de leitura, plotagem no padrão OriginPro e exportação para "
-        "add-ons modulares de caracterização e análise experimental."
-    )
+    st.title(core_i18n.t("app.title", lang=idioma))
+    st.caption(core_i18n.t("app.caption", lang=idioma))
 
     if not addons_carregados:
-        st.info(
-            "Nenhum Add-on ativo encontrado na pasta `addons/`. "
-            "Adicione seus arquivos `addon_*.py` na pasta `addons/` ou ative módulos da comunidade na barra lateral."
-        )
+        st.info(core_i18n.t("app.no_addons_info", lang=idioma))
         if erros_oficiais:
-            st.error("Foram detectados erros ao carregar arquivos presentes em `addons/`:")
+            st.error(core_i18n.t("app.load_errors_header", lang=idioma))
             for err in erros_oficiais:
-                with st.expander(f"Ver detalhes de erro em `{err['arquivo']}`", expanded=True):
+                with st.expander(
+                    core_i18n.t("app.load_error_expander", lang=idioma, arquivo=err["arquivo"]),
+                    expanded=True,
+                ):
                     st.code(err["erro"], language="python")
         return
 
     addons_visiveis = _filtrar_addons_visiveis(addons_carregados, st.session_state)
     if not addons_visiveis:
         _resolver_aba_ativa([], st.session_state)
-        st.info(
-            "Todos os add-ons carregados estão ocultos no momento. "
-            "Para exibir as abas novamente, abra **🧩 Instalar / Gerenciar Add-ons** na barra lateral "
-            "e marque os módulos desejados (ou clique no botão abaixo)."
-        )
+        st.info(core_i18n.t("app.all_hidden_info", lang=idioma))
         st.button(
-            "✅ Reativar todos os add-ons",
+            core_i18n.t("app.reactivate_all_button", lang=idioma),
             key="btn_reativar_todos_addons_main",
             on_click=_definir_visibilidade_todos_addons,
             args=([a["stem"] for a in addons_carregados], True),
         )
         return
 
-    rotulos_abas = _rotulos_abas_unicos(addons_visiveis)
-    aba_ativa = _selecionar_aba_ativa(rotulos_abas, st.session_state)
+    rotulos_abas = _rotulos_abas_unicos(addons_visiveis, lang=idioma)
+    aba_ativa = _selecionar_aba_ativa(rotulos_abas, st.session_state, lang=idioma)
     if aba_ativa is not None:
         st.divider()
         _executar_aba_ativa(addons_visiveis, rotulos_abas, aba_ativa, cfg_plot)

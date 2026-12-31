@@ -37,6 +37,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from core import resultados as registro_central
+from core.i18n import DEFAULT_LOCALE, t
 from core.parsers import (
     OpcoesParser,
     ResultadoLeituraTabela,
@@ -120,6 +121,17 @@ __all__ = [
 # ==============================================================================
 # 0. UTILITÁRIOS E MENSAGENS DE ESTADO CONSISTENTES
 # ==============================================================================
+def _idioma_ativo(estado: Optional[Mapping[str, Any]] = None) -> str:
+    """Lê o idioma ativo em `session_state['idioma']` com fallback seguro para `DEFAULT_LOCALE`."""
+    try:
+        alvo = st.session_state if estado is None else estado
+        if isinstance(alvo, Mapping):
+            return str(alvo.get("idioma", DEFAULT_LOCALE) or DEFAULT_LOCALE)
+    except Exception:
+        pass
+    return DEFAULT_LOCALE
+
+
 def chave(prefixo: str, *partes: Any) -> str:
     """Monta uma key de widget única: chave('iv', 'leg') -> 'iv_leg'."""
     return "_".join([str(prefixo)] + [str(p) for p in partes])
@@ -132,9 +144,9 @@ def cabecalho_secao(titulo: str, descricao: Optional[str] = None, icone: str = "
         st.caption(descricao)
 
 
-def msg_sem_dados(texto: str = "Carregue um arquivo acima para visualizar os dados.") -> None:
+def msg_sem_dados(texto: Optional[str] = None) -> None:
     """Estado vazio (nenhum arquivo/amostra selecionado): mensagem informativa, não é erro."""
-    st.info(texto)
+    st.info(texto if texto is not None else t("ui.msg_no_data", lang=_idioma_ativo()))
 
 
 def msg_aviso(texto: str) -> None:
@@ -144,8 +156,11 @@ def msg_aviso(texto: str) -> None:
 
 def msg_erro_leitura(nome_arquivo: str, exc: BaseException, contexto: str = "") -> None:
     """Falha ao ler um arquivo. `contexto` complementa o texto (ex.: 'arquivo I×t')."""
-    prefixo = f"Erro ao ler {contexto}" if contexto else "Erro ao ler"
-    st.error(f"{prefixo} `{nome_arquivo}`: {exc}")
+    lang = _idioma_ativo()
+    if contexto:
+        st.error(t("ui.msg_read_error_ctx", lang=lang, contexto=contexto, nome_arquivo=nome_arquivo, erro=exc))
+    else:
+        st.error(t("ui.msg_read_error", lang=lang, nome_arquivo=nome_arquivo, erro=exc))
 
 
 # ==============================================================================
@@ -221,14 +236,19 @@ def uploader_arquivos(
         multiplos=multiplos,
     )
 
+    lang = _idioma_ativo(estado_sessao)
     if res.excedeu_limite:
         tam_mb = res.bytes_tentativa / (1024.0 * 1024.0)
         lim_slot_mb = LIMITE_BYTES_SLOT / (1024.0 * 1024.0)
         lim_sessao_mb = LIMITE_BYTES_SESSAO / (1024.0 * 1024.0)
         st.warning(
-            f"Volume enviado ({tam_mb:.1f} MB) excede o limite de retenção em memória "
-            f"({lim_slot_mb:.0f} MB por aba / {lim_sessao_mb:.0f} MB na sessão). "
-            "Os arquivos serão processados agora, mas não serão mantidos ao trocar de aba."
+            t(
+                "ui.uploader.memory_limit_warning",
+                lang=lang,
+                tam_mb=f"{tam_mb:.1f}",
+                lim_slot_mb=f"{lim_slot_mb:.0f}",
+                lim_sessao_mb=f"{lim_sessao_mb:.0f}",
+            )
         )
 
     if res.restaurados and res.arquivos:
@@ -237,15 +257,19 @@ def uploader_arquivos(
         lista_nomes = ", ".join(nomes_exibir) + suf_extra
         c_info, c_btn = st.columns([4.2, 1.0])
         c_info.caption(
-            f"📎 {len(res.arquivos)} arquivo(s) mantido(s) na sessão: {lista_nomes}. "
-            "Enviar novos arquivos acima substitui os restaurados."
+            t(
+                "ui.uploader.retained_caption",
+                lang=lang,
+                qtd=len(res.arquivos),
+                lista_nomes=lista_nomes,
+            )
         )
 
         def _limpar_cb() -> None:
             limpar_uploads_slot(st.session_state, slot_id, incrementar_rev=True)
 
         c_btn.button(
-            "🗑️ Limpar arquivos",
+            t("ui.uploader.clear_button", lang=lang),
             key=f"__limpar_up_{slot_id}_r{res.rev}",
             on_click=_limpar_cb,
             use_container_width=True,
@@ -416,12 +440,22 @@ def _podar_chaves_opcoes_antigas(
 
 
 def _aviso_sem_colunas(df_bruto: pd.DataFrame, numericas: Dict[str, pd.Series], minimo: int) -> None:
+    lang = _idioma_ativo()
     rejeitadas = [str(c) for c in df_bruto.columns if str(c) not in numericas]
-    detalhe = f" Colunas sem valores numéricos suficientes: {', '.join(rejeitadas)}." if rejeitadas else ""
-    plural = "pelo menos 2 colunas numéricas" if minimo >= 2 else "pelo menos 1 coluna numérica"
+    detalhe = (
+        t("ui.columns.insufficient_detail", lang=lang, colunas=", ".join(rejeitadas))
+        if rejeitadas
+        else ""
+    )
+    plural = t("ui.columns.need_min_two" if minimo >= 2 else "ui.columns.need_min_one", lang=lang)
     msg_aviso(
-        f"São necessárias {plural} para escolher os eixos, mas o arquivo tem {len(numericas)}.{detalhe} "
-        "Se o separador ou o decimal foram detectados errado, ajuste-os no painel de override do parser."
+        t(
+            "ui.columns.insufficient_warning",
+            lang=lang,
+            plural=plural,
+            qtd=len(numericas),
+            detalhe=detalhe,
+        )
     )
 
 
@@ -439,8 +473,8 @@ def selecionar_colunas_xy(
     decimal: str,
     key_prefix: str,
     *,
-    rotulo_x: str = "Coluna Eixo X",
-    rotulo_y: str = "Coluna Eixo Y",
+    rotulo_x: Optional[str] = None,
+    rotulo_y: Optional[str] = None,
     padrao_x: Optional[str] = None,
     padrao_y: Optional[str] = None,
     minimo_pontos: int = 2,
@@ -451,8 +485,9 @@ def selecionar_colunas_xy(
     (st.warning), quando: a tabela está vazia, há menos de 2 colunas numéricas, X e Y são a mesma coluna,
     ou há menos de `minimo_pontos` pares válidos. `decimal` deve vir de ResultadoLeituraTabela.decimal_usado.
     """
+    lang = _idioma_ativo()
     if df_bruto is None or df_bruto.empty:
-        msg_aviso("O arquivo não contém linhas de dados reconhecíveis. Confira o painel de override do parser.")
+        msg_aviso(t("ui.columns.empty_file", lang=lang))
         return None
 
     numericas = colunas_numericas(df_bruto, decimal)
@@ -474,18 +509,24 @@ def selecionar_colunas_xy(
 
     alvo = container if container is not None else st
     c1, c2 = alvo.columns(2)
-    col_x = c1.selectbox(rotulo_x, nomes, index=idx_x, key=chave_x)
-    col_y = c2.selectbox(rotulo_y, nomes, index=idx_y, key=chave_y)
+    col_x = c1.selectbox(rotulo_x if rotulo_x is not None else t("ui.columns.x_label", lang=lang), nomes, index=idx_x, key=chave_x)
+    col_y = c2.selectbox(rotulo_y if rotulo_y is not None else t("ui.columns.y_label", lang=lang), nomes, index=idx_y, key=chave_y)
 
     if col_x == col_y:
-        msg_aviso(f"X e Y estão na mesma coluna (`{col_x}`). Escolha colunas diferentes.")
+        msg_aviso(t("ui.columns.same_column_warning", lang=lang, col_x=col_x))
         return None
 
     df_xy = pd.DataFrame({col_x: numericas[col_x], col_y: numericas[col_y]}).dropna().reset_index(drop=True)
     if len(df_xy) < minimo_pontos:
         msg_aviso(
-            f"Apenas {len(df_xy)} par(es) numérico(s) válido(s) entre `{col_x}` e `{col_y}` "
-            f"(mínimo: {minimo_pontos}). Escolha outras colunas ou revise o decimal no override do parser."
+            t(
+                "ui.columns.too_few_pairs",
+                lang=lang,
+                qtd=len(df_xy),
+                col_x=col_x,
+                col_y=col_y,
+                minimo=minimo_pontos,
+            )
         )
         return None
     return SelecaoXY(col_x=col_x, col_y=col_y, df=df_xy)
@@ -496,14 +537,15 @@ def selecionar_coluna_numerica(
     decimal: str,
     key_prefix: str,
     *,
-    rotulo: str = "Coluna",
+    rotulo: Optional[str] = None,
     padrao: Optional[str] = None,
     minimo_pontos: int = 2,
     container: Any = None,
 ) -> Optional[pd.Series]:
     """Um selectbox de coluna numérica. Retorna a Series float sem NaN (name = coluna) ou None com aviso."""
+    lang = _idioma_ativo()
     if df_bruto is None or df_bruto.empty:
-        msg_aviso("O arquivo não contém linhas de dados reconhecíveis. Confira o painel de override do parser.")
+        msg_aviso(t("ui.columns.empty_file", lang=lang))
         return None
 
     numericas = colunas_numericas(df_bruto, decimal)
@@ -516,12 +558,12 @@ def selecionar_coluna_numerica(
     chave_col = _chave_por_opcoes(key_prefix, "col", nomes)
     _podar_chaves_opcoes_antigas(key_prefix, "col", chave_col)
     alvo = container if container is not None else st
-    col = alvo.selectbox(rotulo, nomes, index=idx, key=chave_col)
+    col = alvo.selectbox(rotulo if rotulo is not None else t("ui.columns.single_label", lang=lang), nomes, index=idx, key=chave_col)
 
     serie = numericas[col].dropna().reset_index(drop=True)
     serie.name = col
     if len(serie) < minimo_pontos:
-        msg_aviso(f"A coluna `{col}` tem apenas {len(serie)} valor(es) numérico(s) (mínimo: {minimo_pontos}).")
+        msg_aviso(t("ui.columns.too_few_values", lang=lang, col=col, qtd=len(serie), minimo=minimo_pontos))
         return None
     return serie
 
@@ -532,37 +574,40 @@ def selecionar_coluna_numerica(
 def seletor_amostra(
     nomes: Sequence[str],
     key: str,
-    rotulo: str = "Amostra / Curva",
+    rotulo: Optional[str] = None,
     padrao: Optional[str] = None,
     container: Any = None,
 ) -> Optional[str]:
     """Selectbox de uma amostra. Retorna None (com mensagem de estado vazio) se a lista estiver vazia."""
+    lang = _idioma_ativo()
     opcoes = [str(n) for n in nomes]
     if not opcoes:
         st.session_state.pop(key, None)
-        msg_sem_dados("Nenhuma amostra disponível para seleção.")
+        msg_sem_dados(t("ui.selector.no_samples", lang=lang))
         return None
     if key in st.session_state and st.session_state[key] not in opcoes:
         st.session_state.pop(key, None)
     idx = opcoes.index(padrao) if padrao in opcoes else 0
     alvo = container if container is not None else st
+    lbl = rotulo if rotulo is not None else t("ui.selector.sample_label", lang=lang)
     if key in st.session_state:
-        return alvo.selectbox(rotulo, opcoes, key=key)
-    return alvo.selectbox(rotulo, opcoes, index=idx, key=key)
+        return alvo.selectbox(lbl, opcoes, key=key)
+    return alvo.selectbox(lbl, opcoes, index=idx, key=key)
 
 
 def seletor_amostras(
     nomes: Sequence[str],
     key: str,
-    rotulo: str = "Amostras / Curvas",
+    rotulo: Optional[str] = None,
     padrao: Optional[Sequence[str]] = None,
     container: Any = None,
 ) -> List[str]:
     """Multiselect de amostras (padrão: todas). Retorna [] com aviso se a lista estiver vazia ou nada for marcado."""
+    lang = _idioma_ativo()
     opcoes = [str(n) for n in nomes]
     if not opcoes:
         st.session_state.pop(key, None)
-        msg_sem_dados("Nenhuma amostra disponível para seleção.")
+        msg_sem_dados(t("ui.selector.no_samples", lang=lang))
         return []
     if key in st.session_state:
         val_ss = st.session_state[key]
@@ -574,12 +619,13 @@ def seletor_amostras(
             st.session_state.pop(key, None)
     marcadas_padrao = [p for p in (padrao if padrao is not None else opcoes) if p in opcoes]
     alvo = container if container is not None else st
+    lbl = rotulo if rotulo is not None else t("ui.selector.samples_label", lang=lang)
     if key in st.session_state:
-        escolhidas = alvo.multiselect(rotulo, opcoes, key=key)
+        escolhidas = alvo.multiselect(lbl, opcoes, key=key)
     else:
-        escolhidas = alvo.multiselect(rotulo, opcoes, default=marcadas_padrao, key=key)
+        escolhidas = alvo.multiselect(lbl, opcoes, default=marcadas_padrao, key=key)
     if not escolhidas:
-        msg_aviso("Selecione pelo menos uma amostra.")
+        msg_aviso(t("ui.selector.select_at_least_one", lang=lang))
     return list(escolhidas)
 
 
@@ -690,7 +736,7 @@ class ColetorResultados:
         (são ignoradas). Se duas amostras coletadas tiverem o mesmo nome, ambas ganham ' [desambiguar]'
         (ex.: o nome do arquivo) para nenhuma sobrescrever a outra.
         """
-        nome = str(amostra).strip() or NOME_AMOSTRA_PADRAO
+        nome = str(amostra).strip() or t("ui.default_sample_name", lang=_idioma_ativo())
         dados = dict(metricas)
         unid = {k: v for k, v in (unidades or {}).items() if k in dados}
         self._itens.append(_ItemResultado(nome, dados, unid, dict(meta or {}), desambiguar))
@@ -729,7 +775,7 @@ class ColetorResultados:
             self.publicados = nomes
         except Exception as exc:
             self.erro = str(exc)
-            st.caption(f"⚠️ Registro central de resultados indisponível: {exc}")
+            st.caption(t("ui.results.unavailable", lang=_idioma_ativo(), erro=exc))
             return 0
 
         if self.publicados and self.exibir_painel:
@@ -737,20 +783,21 @@ class ColetorResultados:
         return len(self.publicados)
 
     def _painel(self) -> None:
-        with st.expander(f"📌 Registro Central de Resultados — {self.tecnica} ({len(self.publicados)})", expanded=False):
+        lang = _idioma_ativo()
+        with st.expander(
+            t("ui.results.expander", lang=lang, tecnica=self.tecnica, qtd=len(self.publicados)),
+            expanded=False,
+        ):
             df = registro_central.para_dataframe("por_registro", tecnica=self.tecnica, origem=self.origem)
             st.dataframe(df, use_container_width=True, hide_index=True)
-            st.caption(
-                "Valores em unidades SI/do instrumento, compartilhados com as demais abas e com o relatório "
-                "consolidado. O registro espelha a análise exibida e se atualiza sozinho."
-            )
+            st.caption(t("ui.results.caption", lang=lang))
             if self.cfg_plot is not None:
                 botao_download_csv(
                     df,
                     f"Registro_Resultados_{self.tecnica}",
                     self.cfg_plot,
                     chave(self.key_prefix, "registro"),
-                    label="📊 Baixar Registro de Resultados (.CSV)",
+                    label=t("ui.results.download_csv", lang=lang),
                 )
 
 
@@ -1041,7 +1088,7 @@ def render_controle_series(
     cfg_plot: Mapping[str, Any],
     key_prefix: str,
     *,
-    titulo: str = "🎨 Ordem, Legendas e Cores das Séries",
+    titulo: Optional[str] = None,
     paleta_padrao: Optional[Sequence[str]] = None,
     estado: Optional[MutableMapping[str, Any]] = None,
 ) -> List[Dict[str, str]]:
@@ -1050,6 +1097,7 @@ def render_controle_series(
     de legenda e escolher cores individuais, armazenando apenas primitivos em `session_state`.
     """
     st_state = st.session_state if estado is None else estado
+    lang = _idioma_ativo(st_state)
     pref = str(key_prefix).strip() or "series"
 
     nomes_unicos = sincronizar_ordem_series((), nomes_originais)
@@ -1189,10 +1237,9 @@ def render_controle_series(
             st_state.pop(k_presets, None)
         st_state.pop(key_select, None)
 
-    with st.expander(titulo, expanded=False):
-        st.caption(
-            "Reordene as séries (⬆️/⬇️), personalize os rótulos da legenda ou escolha cores individuais."
-        )
+    titulo_exp = titulo if titulo is not None else t("ui.series.title", lang=lang)
+    with st.expander(titulo_exp, expanded=False):
+        st.caption(t("ui.series.caption", lang=lang))
         for idx, nome in enumerate(ordem):
             cor_pal = paleta[idx % len(paleta)]
             cor_atual = cores_limpas.get(nome) or cor_pal
@@ -1210,7 +1257,7 @@ def render_controle_series(
                 use_container_width=True,
                 on_click=_ao_mover,
                 args=(idx, -1),
-                help="Mover série para cima",
+                help=t("ui.series.move_up_help", lang=lang),
             )
             c_dn.button(
                 "⬇️",
@@ -1219,10 +1266,10 @@ def render_controle_series(
                 use_container_width=True,
                 on_click=_ao_mover,
                 args=(idx, 1),
-                help="Mover série para baixo",
+                help=t("ui.series.move_down_help", lang=lang),
             )
             c_lbl.text_input(
-                f"Rótulo série #{idx + 1}",
+                t("ui.series.label_input", lang=lang, num=idx + 1),
                 value=rotulo_atual,
                 key=key_lbl,
                 on_change=_ao_editar_rotulo,
@@ -1231,7 +1278,7 @@ def render_controle_series(
                 placeholder=nome,
             )
             c_cor.color_picker(
-                f"Cor série #{idx + 1}",
+                t("ui.series.color_input", lang=lang, num=idx + 1),
                 value=cor_atual,
                 key=key_cor,
                 on_change=_ao_editar_cor,
@@ -1240,29 +1287,29 @@ def render_controle_series(
             )
 
         st.button(
-            "↺ Restaurar ordem e cores padrão",
+            t("ui.series.reset_button", lang=lang),
             key=f"{pref}_ser_reset_{rev}",
             on_click=_ao_restaurar,
             use_container_width=True,
         )
 
-        st.caption("Presets de rótulos e cores (salvos nesta sessão para este módulo):")
+        st.caption(t("ui.series.presets_caption", lang=lang))
         key_preset_nome = f"{pref}_ser_preset_nome_{rev}"
         cp_in, cp_save = st.columns([2.8, 1.1])
         cp_in.text_input(
-            "Nome do preset de séries",
+            t("ui.series.preset_name_label", lang=lang),
             value="",
             key=key_preset_nome,
             label_visibility="collapsed",
-            placeholder="Nome do preset (ex.: Artigo Nature)",
+            placeholder=t("ui.series.preset_name_placeholder", lang=lang),
         )
         cp_save.button(
-            "💾 Salvar preset",
+            t("ui.series.preset_save_button", lang=lang),
             key=f"{pref}_ser_preset_save_{rev}",
             on_click=_ao_salvar_preset,
             args=(key_preset_nome,),
             use_container_width=True,
-            help="Salva os rótulos e cores atuais para reutilizar neste módulo",
+            help=t("ui.series.preset_save_help", lang=lang),
         )
 
         if presets_salvos:
@@ -1272,19 +1319,19 @@ def render_controle_series(
                 st_state.pop(key_preset_sel, None)
             cp_sel, cp_ap, cp_del = st.columns([2.2, 1.0, 0.7])
             cp_sel.selectbox(
-                "Preset salvo de séries",
+                t("ui.series.preset_select_label", lang=lang),
                 options=opcoes_presets,
                 index=0,
                 key=key_preset_sel,
                 label_visibility="collapsed",
             )
             cp_ap.button(
-                "✅ Aplicar",
+                t("ui.series.preset_apply_button", lang=lang),
                 key=f"{pref}_ser_preset_apply_{rev}",
                 on_click=_ao_aplicar_preset,
                 args=(key_preset_sel,),
                 use_container_width=True,
-                help="Aplicar rótulos e cores do preset selecionado",
+                help=t("ui.series.preset_apply_help", lang=lang),
             )
             cp_del.button(
                 "🗑️",
@@ -1292,7 +1339,7 @@ def render_controle_series(
                 on_click=_ao_excluir_preset,
                 args=(key_preset_sel,),
                 use_container_width=True,
-                help="Excluir preset selecionado",
+                help=t("ui.series.preset_delete_help", lang=lang),
             )
 
     return resolver_config_series(ordem, st_state[k_rotulos], st_state[k_cores], paleta)
@@ -1311,7 +1358,7 @@ def seletor_abas_lazy(
     opcoes: Sequence[str],
     key: str,
     *,
-    label: str = "Seção",
+    label: Optional[str] = None,
     format_func: Optional[Callable[[str], str]] = None,
     estado: Optional[MutableMapping[str, Any]] = None,
     wrap: bool = True,
@@ -1326,6 +1373,7 @@ def seletor_abas_lazy(
         raise ValueError("`opcoes` não pode ser vazio em `seletor_abas_lazy`.")
 
     alvo = st.session_state if estado is None else estado
+    lbl = label if label is not None else t("ui.selector.lazy_label", lang=_idioma_ativo(alvo))
     chave_ultima = f"__{key}_ultima"
 
     atual = alvo.get(key)
@@ -1355,7 +1403,7 @@ def seletor_abas_lazy(
             kwargs["format_func"] = format_func
         if not em_ss_real and _aceita_parametro(seg_fn, "default"):
             kwargs["default"] = padrao
-        escolha = seg_fn(label, lista, **kwargs)
+        escolha = seg_fn(lbl, lista, **kwargs)
     else:
         kwargs_radio: Dict[str, Any] = {
             "horizontal": True,
@@ -1366,7 +1414,7 @@ def seletor_abas_lazy(
             kwargs_radio["format_func"] = format_func
         if not em_ss_real and _aceita_parametro(st.radio, "index"):
             kwargs_radio["index"] = lista.index(padrao)
-        escolha = st.radio(label, lista, **kwargs_radio)
+        escolha = st.radio(lbl, lista, **kwargs_radio)
 
     if escolha in lista:
         escolha_str = str(escolha)

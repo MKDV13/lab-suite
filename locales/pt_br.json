@@ -1,0 +1,238 @@
+{
+  "app": {
+    "page_title": "Suíte Analítica Modular",
+    "title": "⚡ Central Analítica Modular",
+    "caption": "Motor genérico de leitura, plotagem no padrão OriginPro e exportação para add-ons modulares de caracterização e análise experimental.",
+    "nav_label": "Navegação de Módulos",
+    "no_addons_info": "Nenhum Add-on ativo encontrado na pasta `addons/`. Adicione seus arquivos `addon_*.py` na pasta `addons/` ou ative módulos da comunidade na barra lateral.",
+    "load_errors_header": "Foram detectados erros ao carregar arquivos presentes em `addons/`:",
+    "load_error_expander": "Ver detalhes de erro em `{arquivo}`",
+    "all_hidden_info": "Todos os add-ons carregados estão ocultos no momento. Para exibir as abas novamente, abra **🧩 Instalar / Gerenciar Add-ons** na barra lateral e marque os módulos desejados (ou clique no botão abaixo).",
+    "reactivate_all_button": "✅ Reativar todos os add-ons",
+    "module_error": "Ocorreu um erro durante a execução do módulo **{titulo}** (`{arquivo}`): {erro}",
+    "module_traceback": "🔍 Ver rastreamento técnico completo (Traceback)",
+    "validation": {
+      "invalid_encoding": "Codificação inválida em '{nome_arquivo}'. Salve o arquivo em UTF-8.",
+      "syntax_error": "Erro de sintaxe na linha {lineno}: {msg}",
+      "missing_render": "O arquivo '{nome_arquivo}' não define a função obrigatória `def render(cfg_plot):`.",
+      "forbidden_st_attr": "O arquivo '{nome_arquivo}' utiliza `st.{attr}`, proibido pelo contrato de add-ons (`AGENTS.md`)."
+    },
+    "install": {
+      "prepare_dir_error": "Erro ao preparar pasta de add-ons `{destino_dir}`: {erro}",
+      "already_exists": "`{nome_final}` já existe (marque a opção de sobrescrever).",
+      "write_error": "Erro ao gravar `{nome_final}`: {erro}",
+      "success": "Add-on(s) instalado(s) com sucesso: {lista}"
+    },
+    "prefs_save_warning": "⚠️ Não foi possível salvar `.lab_suite_prefs.json` no disco; as preferências valem apenas para esta sessão.",
+    "import_error_spec": "Não foi possível criar a especificação importlib do módulo.",
+    "import_error_render": "Função `render(cfg_plot)` ausente ou não chamável."
+  },
+  "sidebar": {
+    "brand_title": "Lab Suite",
+    "brand_subtitle": "Suíte Analítica Modular",
+    "language_label": "🌐 Idioma",
+    "theme_label": "🎨 Tema da Interface",
+    "theme": {
+      "lab_dark": "Lab Dark",
+      "classic_dark": "Preto Clássico",
+      "lab_light": "Lab Light",
+      "brasil": "🇧🇷 Brasil"
+    },
+    "plot_style_title": "⚙️ Padrão Gráfico (Origin)",
+    "dim_preset_label": "📐 Preset de Dimensão / Periódico",
+    "dim_preset_help": "Ajusta automaticamente largura, altura, fontes e espessuras em polegadas (cm → pol).",
+    "dim_preset": {
+      "padrao_lab_suite": "Padrão Lab Suite (7,8 × 5,5 pol)",
+      "artigo_coluna_simples": "Artigo — Coluna Simples (8,5 cm)",
+      "artigo_coluna_dupla": "Artigo — Coluna Dupla (17,8 cm)",
+      "slide_16_9": "Slide 16:9 / Apresentação (10,0 × 5,6 pol)"
+    },
+    "expander_fonts_axes": "🖋️ Fontes, Eixos e Ticks",
+    "font_family_label": "Família da Fonte",
+    "font_family": {
+      "sans-serif": "sans-serif (Arial / Padrão Origin)",
+      "serif": "serif (Times New Roman)",
+      "monospace": "monospace"
+    },
+    "decimal_sep_label": "Separador Decimal nos Gráficos",
+    "decimal_comma": "Vírgula (12,34 — Padrão BR/ABNT)",
+    "decimal_dot": "Ponto (12.34 — Artigos Internacionais)",
+    "tick_dir_label": "Direção dos Ticks",
+    "tick_dir": {
+      "in": "Para dentro (in — Padrão Origin)",
+      "out": "Para fora (out)",
+      "inout": "Ambos (inout)"
+    },
+    "ticks_top_right": "Mostrar ticks no topo e direita",
+    "minor_ticks": "Ativar sub-divisões (Minor Ticks)",
+    "grid_style_label": "Grade de fundo (Grid)",
+    "grid_style": {
+      "off": "Desativada (Padrão Origin)",
+      "dashed": "Tracejada suave",
+      "solid": "Sólida fina"
+    },
+    "font_labels": "Fonte Eixos",
+    "font_ticks": "Fonte Ticks",
+    "font_legend": "Fonte Legenda",
+    "spine_lw": "Espessura Borda",
+    "palette_label": "Paleta de Cores Global",
+    "palette": {
+      "origin_classico": "Origin Clássico",
+      "okabe_ito": "Okabe-Ito (Daltonismo / Colorblind-Safe)",
+      "tol_bright": "Paul Tol Bright (Daltonismo / Alto Contraste)",
+      "tol_muted": "Paul Tol Muted (Daltonismo / Suave)",
+      "grayscale_pub": "Escala de Cinza (Impressão P&B)"
+    },
+    "legend_mode_label": "Posição da Legenda",
+    "legend_mode": {
+      "interna": "Interna (padrão)",
+      "fora_direita": "Externa à direita",
+      "fora_acima": "Externa acima",
+      "fora_abaixo": "Externa abaixo",
+      "ocultar": "Ocultar legenda (ideal para legenda separada)"
+    },
+    "expander_dimensions": "🖼️ Dimensões, Imagem e CSV",
+    "fig_w": "Largura (pol)",
+    "fig_h": "Altura (pol)",
+    "export_dpi": "Resolução (DPI)",
+    "export_fmt": "Formato Figura",
+    "transparent_bg": "Fundo transparente na imagem",
+    "csv_mode_label": "Padrão de Exportação CSV",
+    "csv_mode_br": "Excel Brasil ( ; e , | UTF-8 BOM )",
+    "csv_mode_intl": "Internacional ( , e . | UTF-8 )",
+    "reset_plot_button": "↺ Restaurar padrão",
+    "reset_plot_help": "Restaura fontes, dimensões, legenda e exportação para os padrões do Lab Suite.",
+    "addons": {
+      "expander": "🧩 Instalar / Gerenciar Add-ons",
+      "visible_count": "**Abas visíveis ({visiveis}/{total}):**",
+      "visible_caption": "Ative quais add-ons aparecem nas abas superiores (não apaga arquivos de `addons/`).",
+      "show_all": "Todos",
+      "show_none": "Nenhum",
+      "toggle_help": "ORDER = {ordem} | Arquivo: {arquivo}",
+      "upload_caption": "Envie um arquivo `.py` seguindo o contrato de `addons/_template_addon.py` para adicioná-lo automaticamente como uma nova aba.",
+      "upload_label": "Selecionar módulo(s) .py",
+      "overwrite_label": "Permitir atualizar/sobrescrever add-on existente",
+      "install_button": "📥 Validar e Instalar Add-on(s)",
+      "reload_caption": "Recarga automática: os módulos só são reimportados quando algum arquivo de `addons/` ou `core/` é editado. Use o botão abaixo para forçar a recarga.",
+      "reload_button": "🔄 Recarregar Pasta addons/",
+      "import_errors_warning": "{qtd} módulo(s) com falha de importação:"
+    },
+    "community": {
+      "expander": "🌐 Biblioteca da Comunidade",
+      "caption": "Ative add-ons opcionais de `community_addons/` sem copiar arquivos para `addons/` (preserva atualizações via Git).",
+      "empty": "Nenhum add-on disponível em `community_addons/`.",
+      "already_in_addons": "{icon} **{title}** — já presente em `addons/`.",
+      "errors_warning": "{qtd} módulo(s) comunitário(s) com erro:"
+    },
+    "version_label": "Versão: `{versao}`{data}",
+    "check_updates_button": "🔄 Verificar atualizações",
+    "check_updates_help": "Consulta se há commits novos no repositório remoto sem alterar arquivos locais.",
+    "update": {
+      "up_to_date": "✅ Lab Suite está atualizado.",
+      "available": "⬆️ Atualização disponível{detalhe}. Execute **Atualizar Lab Suite (`atualizar.bat`)**.",
+      "unavailable": "ℹ️ Não foi possível verificar atualizações (offline ou sem Git configurado)."
+    }
+  },
+  "ui": {
+    "default_sample_name": "Amostra sem nome",
+    "msg_no_data": "Carregue um arquivo acima para visualizar os dados.",
+    "msg_read_error": "Erro ao ler `{nome_arquivo}`: {erro}",
+    "msg_read_error_ctx": "Erro ao ler {contexto} `{nome_arquivo}`: {erro}",
+    "uploader": {
+      "memory_limit_warning": "Volume enviado ({tam_mb} MB) excede o limite de retenção em memória ({lim_slot_mb} MB por aba / {lim_sessao_mb} MB na sessão). Os arquivos serão processados agora, mas não serão mantidos ao trocar de aba.",
+      "retained_caption": "📎 {qtd} arquivo(s) mantido(s) na sessão: {lista_nomes}. Enviar novos arquivos acima substitui os restaurados.",
+      "clear_button": "🗑️ Limpar arquivos"
+    },
+    "columns": {
+      "need_min_two": "pelo menos 2 colunas numéricas",
+      "need_min_one": "pelo menos 1 coluna numérica",
+      "insufficient_detail": " Colunas sem valores numéricos suficientes: {colunas}.",
+      "insufficient_warning": "São necessárias {plural} para escolher os eixos, mas o arquivo tem {qtd}.{detalhe} Se o separador ou o decimal foram detectados errado, ajuste-os no painel de override do parser.",
+      "empty_file": "O arquivo não contém linhas de dados reconhecíveis. Confira o painel de override do parser.",
+      "x_label": "Coluna Eixo X",
+      "y_label": "Coluna Eixo Y",
+      "single_label": "Coluna",
+      "same_column_warning": "X e Y estão na mesma coluna (`{col_x}`). Escolha colunas diferentes.",
+      "too_few_pairs": "Apenas {qtd} par(es) numérico(s) válido(s) entre `{col_x}` e `{col_y}` (mínimo: {minimo}). Escolha outras colunas ou revise o decimal no override do parser.",
+      "too_few_values": "A coluna `{col}` tem apenas {qtd} valor(es) numérico(s) (mínimo: {minimo})."
+    },
+    "selector": {
+      "sample_label": "Amostra / Curva",
+      "samples_label": "Amostras / Curvas",
+      "no_samples": "Nenhuma amostra disponível para seleção.",
+      "select_at_least_one": "Selecione pelo menos uma amostra.",
+      "lazy_label": "Seção"
+    },
+    "results": {
+      "unavailable": "⚠️ Registro central de resultados indisponível: {erro}",
+      "expander": "📌 Registro Central de Resultados — {tecnica} ({qtd})",
+      "caption": "Valores em unidades SI/do instrumento, compartilhados com as demais abas e com o relatório consolidado. O registro espelha a análise exibida e se atualiza sozinho.",
+      "download_csv": "📊 Baixar Registro de Resultados (.CSV)"
+    },
+    "series": {
+      "title": "🎨 Ordem, Legendas e Cores das Séries",
+      "caption": "Reordene as séries (⬆️/⬇️), personalize os rótulos da legenda ou escolha cores individuais.",
+      "move_up_help": "Mover série para cima",
+      "move_down_help": "Mover série para baixo",
+      "label_input": "Rótulo série #{num}",
+      "color_input": "Cor série #{num}",
+      "reset_button": "↺ Restaurar ordem e cores padrão",
+      "presets_caption": "Presets de rótulos e cores (salvos nesta sessão para este módulo):",
+      "preset_name_label": "Nome do preset de séries",
+      "preset_name_placeholder": "Nome do preset (ex.: Artigo Nature)",
+      "preset_save_button": "💾 Salvar preset",
+      "preset_save_help": "Salva os rótulos e cores atuais para reutilizar neste módulo",
+      "preset_select_label": "Preset salvo de séries",
+      "preset_apply_button": "✅ Aplicar",
+      "preset_apply_help": "Aplicar rótulos e cores do preset selecionado",
+      "preset_delete_help": "Excluir preset selecionado"
+    }
+  },
+  "plotting": {
+    "download_figure_label": "📥 Baixar Figura ({fmt} • {dpi} DPI)",
+    "download_legend_label": "🏷️ Legenda ({fmt})",
+    "download_legend_help": "Exporta apenas a legenda isolada com o mesmo formato e DPI da figura.",
+    "download_csv_label": "📊 Baixar Tabela Consolidada (.CSV)",
+    "panel": {
+      "add_button": "➕ Painel",
+      "add_help": "Captura esta figura em 300 DPI para montar painéis (a), (b), (c)...",
+      "added_toast": "Figura '{titulo}' adicionada ao Montador de Painéis ({atual}/{maximo}).",
+      "default_figure_title": "Figura {seq}"
+    }
+  },
+  "addons": {
+    "addon_iv_dc": {
+      "title": "Curvas I × V DC (Universal / Keithley)"
+    },
+    "addon_it_transiente": {
+      "title": "Sensoriamento I × t (Ciclos)"
+    },
+    "addon_eis_solartron": {
+      "title": "Gráficos EIS (Bode & Nyquist)"
+    },
+    "addon_zview_preditor": {
+      "title": "Preditor Circuito ZView"
+    },
+    "addon_uvvis": {
+      "title": "Espectroscopia UV-Vis & Tauc"
+    },
+    "addon_eis_quantitativo": {
+      "title": "EIS Quantitativo (EEC & KK)"
+    },
+    "addon_impedancia_solartron": {
+      "title": "Impedância & Capacitância (Solartron)"
+    },
+    "addon_lote_amostras": {
+      "title": "Processamento em Lote"
+    },
+    "addon_relatorio_consolidado": {
+      "title": "Relatório Consolidado"
+    },
+    "addon_montador_paineis": {
+      "title": "Montador de Painéis"
+    },
+    "addon_egt_transferencia": {
+      "title": "Transferência (EGTs)"
+    }
+  }
+}

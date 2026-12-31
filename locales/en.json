@@ -1,0 +1,238 @@
+{
+  "app": {
+    "page_title": "Modular Analytical Suite",
+    "title": "⚡ Modular Analytical Hub",
+    "caption": "Generic engine for data parsing, OriginPro-style plotting, and export across modular experimental characterization and analysis add-ons.",
+    "nav_label": "Module Navigation",
+    "no_addons_info": "No active add-ons found in the `addons/` folder. Add your `addon_*.py` files to `addons/` or enable community modules in the sidebar.",
+    "load_errors_header": "Errors were detected while loading files in `addons/`:",
+    "load_error_expander": "View error details for `{arquivo}`",
+    "all_hidden_info": "All loaded add-ons are currently hidden. To display the tabs again, open **🧩 Install / Manage Add-ons** in the sidebar and enable the desired modules (or click the button below).",
+    "reactivate_all_button": "✅ Reactivate all add-ons",
+    "module_error": "An error occurred while running module **{titulo}** (`{arquivo}`): {erro}",
+    "module_traceback": "🔍 View full technical traceback",
+    "validation": {
+      "invalid_encoding": "Invalid encoding in '{nome_arquivo}'. Save the file as UTF-8.",
+      "syntax_error": "Syntax error on line {lineno}: {msg}",
+      "missing_render": "The file '{nome_arquivo}' does not define the required function `def render(cfg_plot):`.",
+      "forbidden_st_attr": "The file '{nome_arquivo}' uses `st.{attr}`, which is forbidden by the add-on contract (`AGENTS.md`)."
+    },
+    "install": {
+      "prepare_dir_error": "Error preparing add-ons folder `{destino_dir}`: {erro}",
+      "already_exists": "`{nome_final}` already exists (check the overwrite option).",
+      "write_error": "Error writing `{nome_final}`: {erro}",
+      "success": "Add-on(s) installed successfully: {lista}"
+    },
+    "prefs_save_warning": "⚠️ Could not save `.lab_suite_prefs.json` to disk; preferences apply to this session only.",
+    "import_error_spec": "Could not create the importlib specification for the module.",
+    "import_error_render": "Missing or non-callable `render(cfg_plot)` function."
+  },
+  "sidebar": {
+    "brand_title": "Lab Suite",
+    "brand_subtitle": "Modular Analytical Suite",
+    "language_label": "🌐 Language",
+    "theme_label": "🎨 Interface Theme",
+    "theme": {
+      "lab_dark": "Lab Dark",
+      "classic_dark": "Classic Dark",
+      "lab_light": "Lab Light",
+      "brasil": "🇧🇷 Brazil"
+    },
+    "plot_style_title": "⚙️ Plot Style (Origin)",
+    "dim_preset_label": "📐 Size / Journal Preset",
+    "dim_preset_help": "Automatically adjusts width, height, fonts, and line widths in inches (cm → in).",
+    "dim_preset": {
+      "padrao_lab_suite": "Lab Suite Default (7.8 × 5.5 in)",
+      "artigo_coluna_simples": "Article — Single Column (8.5 cm)",
+      "artigo_coluna_dupla": "Article — Double Column (17.8 cm)",
+      "slide_16_9": "Slide 16:9 / Presentation (10.0 × 5.6 in)"
+    },
+    "expander_fonts_axes": "🖋️ Fonts, Axes, and Ticks",
+    "font_family_label": "Font Family",
+    "font_family": {
+      "sans-serif": "sans-serif (Arial / Origin Default)",
+      "serif": "serif (Times New Roman)",
+      "monospace": "monospace"
+    },
+    "decimal_sep_label": "Decimal Separator in Plots",
+    "decimal_comma": "Comma (12,34 — BR/ABNT Standard)",
+    "decimal_dot": "Period (12.34 — International Journals)",
+    "tick_dir_label": "Tick Direction",
+    "tick_dir": {
+      "in": "Inward (in — Origin Default)",
+      "out": "Outward (out)",
+      "inout": "Both (inout)"
+    },
+    "ticks_top_right": "Show top and right ticks",
+    "minor_ticks": "Enable minor ticks",
+    "grid_style_label": "Background Grid",
+    "grid_style": {
+      "off": "Disabled (Origin Default)",
+      "dashed": "Soft dashed",
+      "solid": "Thin solid"
+    },
+    "font_labels": "Axis Labels Font",
+    "font_ticks": "Tick Labels Font",
+    "font_legend": "Legend Font",
+    "spine_lw": "Frame Line Width",
+    "palette_label": "Global Color Palette",
+    "palette": {
+      "origin_classico": "Classic Origin",
+      "okabe_ito": "Okabe-Ito (Colorblind-Safe)",
+      "tol_bright": "Paul Tol Bright (Colorblind-Safe / High Contrast)",
+      "tol_muted": "Paul Tol Muted (Colorblind-Safe / Muted)",
+      "grayscale_pub": "Grayscale (B&W Print)"
+    },
+    "legend_mode_label": "Legend Position",
+    "legend_mode": {
+      "interna": "Inside (default)",
+      "fora_direita": "Outside right",
+      "fora_acima": "Outside top",
+      "fora_abaixo": "Outside bottom",
+      "ocultar": "Hide legend (ideal for separate legend)"
+    },
+    "expander_dimensions": "🖼️ Dimensions, Image, and CSV",
+    "fig_w": "Width (in)",
+    "fig_h": "Height (in)",
+    "export_dpi": "Resolution (DPI)",
+    "export_fmt": "Figure Format",
+    "transparent_bg": "Transparent image background",
+    "csv_mode_label": "CSV Export Format",
+    "csv_mode_br": "Excel Brazil ( ; and , | UTF-8 BOM )",
+    "csv_mode_intl": "International ( , and . | UTF-8 )",
+    "reset_plot_button": "↺ Reset defaults",
+    "reset_plot_help": "Restores fonts, dimensions, legend, and export settings to Lab Suite defaults.",
+    "addons": {
+      "expander": "🧩 Install / Manage Add-ons",
+      "visible_count": "**Visible tabs ({visiveis}/{total}):**",
+      "visible_caption": "Choose which add-ons appear in the top tabs (does not delete files from `addons/`).",
+      "show_all": "All",
+      "show_none": "None",
+      "toggle_help": "ORDER = {ordem} | File: {arquivo}",
+      "upload_caption": "Upload a `.py` file following the `addons/_template_addon.py` contract to add it automatically as a new tab.",
+      "upload_label": "Select .py module(s)",
+      "overwrite_label": "Allow updating/overwriting existing add-on",
+      "install_button": "📥 Validate and Install Add-on(s)",
+      "reload_caption": "Auto-reload: modules are only reimported when a file in `addons/` or `core/` is edited. Use the button below to force a reload.",
+      "reload_button": "🔄 Reload addons/ Folder",
+      "import_errors_warning": "{qtd} module(s) failed to import:"
+    },
+    "community": {
+      "expander": "🌐 Community Library",
+      "caption": "Enable optional add-ons from `community_addons/` without copying files into `addons/` (preserves Git updates).",
+      "empty": "No add-ons available in `community_addons/`.",
+      "already_in_addons": "{icon} **{title}** — already present in `addons/`.",
+      "errors_warning": "{qtd} community module(s) with errors:"
+    },
+    "version_label": "Version: `{versao}`{data}",
+    "check_updates_button": "🔄 Check for updates",
+    "check_updates_help": "Checks whether new commits exist on the remote repository without modifying local files.",
+    "update": {
+      "up_to_date": "✅ Lab Suite is up to date.",
+      "available": "⬆️ Update available{detalhe}. Run **Update Lab Suite (`atualizar.bat`)**.",
+      "unavailable": "ℹ️ Could not check for updates (offline or Git not configured)."
+    }
+  },
+  "ui": {
+    "default_sample_name": "Unnamed sample",
+    "msg_no_data": "Upload a file above to view the data.",
+    "msg_read_error": "Error reading `{nome_arquivo}`: {erro}",
+    "msg_read_error_ctx": "Error reading {contexto} `{nome_arquivo}`: {erro}",
+    "uploader": {
+      "memory_limit_warning": "Uploaded volume ({tam_mb} MB) exceeds the in-memory retention limit ({lim_slot_mb} MB per tab / {lim_sessao_mb} MB per session). Files will be processed now, but will not be kept when switching tabs.",
+      "retained_caption": "📎 {qtd} file(s) retained in session: {lista_nomes}. Uploading new files above replaces the restored ones.",
+      "clear_button": "🗑️ Clear files"
+    },
+    "columns": {
+      "need_min_two": "at least 2 numeric columns",
+      "need_min_one": "at least 1 numeric column",
+      "insufficient_detail": " Columns without enough numeric values: {colunas}.",
+      "insufficient_warning": "Required {plural} to select axes, but the file has {qtd}.{detalhe} If the delimiter or decimal separator was misdetected, adjust it in the parser override panel.",
+      "empty_file": "The file does not contain recognizable data rows. Check the parser override panel.",
+      "x_label": "X-Axis Column",
+      "y_label": "Y-Axis Column",
+      "single_label": "Column",
+      "same_column_warning": "X and Y use the same column (`{col_x}`). Choose different columns.",
+      "too_few_pairs": "Only {qtd} valid numeric pair(s) between `{col_x}` and `{col_y}` (minimum: {minimo}). Choose other columns or review the decimal setting in the parser override.",
+      "too_few_values": "Column `{col}` has only {qtd} numeric value(s) (minimum: {minimo})."
+    },
+    "selector": {
+      "sample_label": "Sample / Curve",
+      "samples_label": "Samples / Curves",
+      "no_samples": "No samples available for selection.",
+      "select_at_least_one": "Select at least one sample.",
+      "lazy_label": "Section"
+    },
+    "results": {
+      "unavailable": "⚠️ Central results registry unavailable: {erro}",
+      "expander": "📌 Central Results Registry — {tecnica} ({qtd})",
+      "caption": "Values in SI/instrument units, shared with other tabs and the Consolidated Report. The registry mirrors the displayed analysis and updates automatically.",
+      "download_csv": "📊 Download Results Registry (.CSV)"
+    },
+    "series": {
+      "title": "🎨 Series Order, Legends, and Colors",
+      "caption": "Reorder series (⬆️/⬇️), customize legend labels, or pick individual colors.",
+      "move_up_help": "Move series up",
+      "move_down_help": "Move series down",
+      "label_input": "Series label #{num}",
+      "color_input": "Series color #{num}",
+      "reset_button": "↺ Restore default order and colors",
+      "presets_caption": "Label and color presets (saved in this session for this module):",
+      "preset_name_label": "Series preset name",
+      "preset_name_placeholder": "Preset name (e.g., Nature Paper)",
+      "preset_save_button": "💾 Save preset",
+      "preset_save_help": "Saves the current labels and colors to reuse in this module",
+      "preset_select_label": "Saved series preset",
+      "preset_apply_button": "✅ Apply",
+      "preset_apply_help": "Apply labels and colors from the selected preset",
+      "preset_delete_help": "Delete selected preset"
+    }
+  },
+  "plotting": {
+    "download_figure_label": "📥 Download Figure ({fmt} • {dpi} DPI)",
+    "download_legend_label": "🏷️ Legend ({fmt})",
+    "download_legend_help": "Exports only the standalone legend with the same format and DPI as the figure.",
+    "download_csv_label": "📊 Download Consolidated Table (.CSV)",
+    "panel": {
+      "add_button": "➕ Panel",
+      "add_help": "Captures this figure at 300 DPI to assemble panels (a), (b), (c)...",
+      "added_toast": "Figure '{titulo}' added to the Panel Builder ({atual}/{maximo}).",
+      "default_figure_title": "Figure {seq}"
+    }
+  },
+  "addons": {
+    "addon_iv_dc": {
+      "title": "DC I-V Curves (Universal / Keithley)"
+    },
+    "addon_it_transiente": {
+      "title": "Transient I-t Sensing (Cycles)"
+    },
+    "addon_eis_solartron": {
+      "title": "EIS Plots (Bode & Nyquist)"
+    },
+    "addon_zview_preditor": {
+      "title": "ZView Circuit Predictor"
+    },
+    "addon_uvvis": {
+      "title": "UV-Vis & Tauc Spectroscopy"
+    },
+    "addon_eis_quantitativo": {
+      "title": "Quantitative EIS (EEC & KK)"
+    },
+    "addon_impedancia_solartron": {
+      "title": "Impedance & Capacitance (Solartron)"
+    },
+    "addon_lote_amostras": {
+      "title": "Batch Processing"
+    },
+    "addon_relatorio_consolidado": {
+      "title": "Consolidated Report"
+    },
+    "addon_montador_paineis": {
+      "title": "Panel Builder"
+    },
+    "addon_egt_transferencia": {
+      "title": "Transfer Curves (EGTs)"
+    }
+  }
+}

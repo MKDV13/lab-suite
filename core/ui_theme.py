@@ -21,8 +21,12 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import streamlit as st
 
+from core.i18n import DEFAULT_LOCALE, SUPPORTED_LOCALES, normalize_locale
 from core.plotting import MODOS_LEGENDA, normalizar_modo_legenda
 from core.presets_export import PALETAS_CORES, PRESETS_DIMENSAO
+
+IDIOMA_PADRAO = DEFAULT_LOCALE
+IDIOMAS_VALIDOS = SUPPORTED_LOCALES
 
 TEMA_DARK = "lab_dark"
 TEMA_CLASSIC_DARK = "classic_dark"
@@ -199,6 +203,34 @@ def resetar_plot_prefs(prefs: Mapping[str, Any]) -> Dict[str, Any]:
     return limpas
 
 
+def normalizar_idioma(idioma: Any) -> str:
+    """Retorna um código de idioma suportado (padrão `pt_br`)."""
+    return normalize_locale(idioma)
+
+
+def obter_idioma(prefs: Any) -> str:
+    """Retorna o idioma sanitizado a partir de um dicionário completo de preferências."""
+    bruto = prefs.get("idioma") if isinstance(prefs, Mapping) else None
+    return normalizar_idioma(bruto)
+
+
+def atualizar_idioma(
+    prefs: Mapping[str, Any],
+    novo_idioma: Any,
+) -> Tuple[Dict[str, Any], bool]:
+    """
+    Atualiza `idioma` preservando `theme`, `enabled_community_addons` e `plot_prefs`.
+    Retorna `(prefs_atualizadas, mudou)` para evitar gravações redundantes em disco.
+    """
+    limpas = sanitizar_preferencias(prefs)
+    atual = obter_idioma(limpas)
+    novo = normalizar_idioma(novo_idioma)
+    if "idioma" in limpas and novo == atual:
+        return limpas, False
+    limpas["idioma"] = novo
+    return limpas, True
+
+
 def normalizar_tema(tema: Any) -> str:
     """Retorna um identificador de tema válido (`lab_dark`, `classic_dark`, `lab_light` ou `brasil`; padrão `lab_dark`)."""
     if isinstance(tema, str):
@@ -209,7 +241,7 @@ def normalizar_tema(tema: Any) -> str:
 
 
 def sanitizar_preferencias(dados: Any) -> Dict[str, Any]:
-    """Normaliza preferências para tipos simples válidos (`theme`, `enabled_community_addons` e `plot_prefs` opcional)."""
+    """Normaliza preferências para tipos simples válidos (`theme`, `enabled_community_addons`, `plot_prefs` e `idioma` opcionais)."""
     if not isinstance(dados, Mapping):
         return {"theme": TEMA_DARK, "enabled_community_addons": []}
 
@@ -232,6 +264,8 @@ def sanitizar_preferencias(dados: Any) -> Dict[str, Any]:
     }
     if "plot_prefs" in dados:
         resultado["plot_prefs"] = sanitizar_plot_prefs(dados.get("plot_prefs"))
+    if "idioma" in dados:
+        resultado["idioma"] = normalizar_idioma(dados.get("idioma"))
     return resultado
 
 

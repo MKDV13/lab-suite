@@ -16,6 +16,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 
+from core.i18n import DEFAULT_LOCALE, t
 from core.estilo import (
     MODOS_LEGENDA,
     ROTULOS_MODOS_LEGENDA,
@@ -56,6 +57,18 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+def _idioma_ativo(st_mod: Any = None) -> str:
+    """Lê o idioma ativo em `session_state['idioma']` com fallback para `DEFAULT_LOCALE`."""
+    try:
+        alvo = _obter_streamlit() if st_mod is None else st_mod
+        estado = getattr(alvo, "session_state", None)
+        if isinstance(estado, Mapping):
+            return str(estado.get("idioma", DEFAULT_LOCALE) or DEFAULT_LOCALE)
+    except Exception:
+        pass
+    return DEFAULT_LOCALE
+
+
 def botao_download_figura(
     fig: plt.Figure,
     nome_base: str,
@@ -66,6 +79,7 @@ def botao_download_figura(
 ) -> None:
     """Renderiza botão de exportação da figura (além de legenda isolada e envio para o Painel)."""
     st_mod = _obter_streamlit()
+    lang = _idioma_ativo(st_mod)
     cfg_ef = dict(cfg or {})
     fmt = str(cfg_ef.get("export_fmt", "PNG")).strip().lower()
     if fmt not in ("png", "pdf", "svg", "tiff"):
@@ -75,7 +89,7 @@ def botao_download_figura(
 
     mime_map = {
         "png": "image/png",
-        "pdf": "application/pdf",
+        "pdf": "image/pdf",
         "svg": "image/svg+xml",
         "tiff": "image/tiff",
     }
@@ -105,7 +119,7 @@ def botao_download_figura(
             c_pnl = None
 
         c_fig.download_button(
-            label=f"📥 Baixar Figura ({fmt.upper()} • {dpi} DPI)",
+            label=t("plotting.download_figure_label", lang=lang, fmt=fmt.upper(), dpi=dpi),
             data=buf.getvalue(),
             file_name=f"{nome_limpo}.{fmt}",
             mime=mime_map.get(fmt, "image/png"),
@@ -153,7 +167,7 @@ def botao_download_figura(
         c_pnl = None
 
     c_fig.download_button(
-        label=f"📥 Baixar Figura ({fmt.upper()} • {dpi} DPI)",
+        label=t("plotting.download_figure_label", lang=lang, fmt=fmt.upper(), dpi=dpi),
         data=buf.getvalue(),
         file_name=f"{nome_limpo}.{fmt}",
         mime=mime_map.get(fmt, "image/png"),
@@ -161,13 +175,13 @@ def botao_download_figura(
         use_container_width=True,
     )
     c_leg.download_button(
-        label=f"🏷️ Legenda ({fmt.upper()})",
+        label=t("plotting.download_legend_label", lang=lang, fmt=fmt.upper()),
         data=bytes_leg,
         file_name=f"{nome_limpo}_legenda.{fmt}",
         mime=mime_map.get(fmt, "image/png"),
         key=f"dl_leg_{key_suffix}_{nome_limpo}",
         use_container_width=True,
-        help="Exporta apenas a legenda isolada com o mesmo formato e DPI da figura.",
+        help=t("plotting.download_legend_help", lang=lang),
     )
     if permitir_painel and c_pnl is not None:
         _render_botao_adicionar_painel(c_pnl, fig, nome_base, f"{key_suffix}_{nome_limpo}")
@@ -178,10 +192,11 @@ def botao_download_csv(
     nome_base: str,
     cfg: dict,
     key_suffix: str,
-    label: str = "📊 Baixar Tabela Consolidada (.CSV)",
+    label: Optional[str] = None,
 ) -> None:
     """Exporta DataFrame respeitando padrão CSV Internacional (, / .) ou Excel Brasil (; / , com UTF-8 BOM)."""
     st_mod = _obter_streamlit()
+    lang = _idioma_ativo(st_mod)
     csv_br = bool(cfg.get("csv_br", False))
     sep = ";" if csv_br else ","
     dec = "," if csv_br else "."
@@ -190,7 +205,7 @@ def botao_download_csv(
     conteudo = df.to_csv(index=False, sep=sep, decimal=dec).encode(enc)
     nome_limpo = re.sub(r"[^\w\-]+", "_", nome_base).strip("_") or "dados"
     st_mod.download_button(
-        label=label,
+        label=label if label is not None else t("plotting.download_csv_label", lang=lang),
         data=conteudo,
         file_name=f"{nome_limpo}.csv",
         mime="text/csv",
@@ -351,7 +366,12 @@ def adicionar_figura_painel(
     seq = int(alvo.get(_CHAVE_CONTADOR_PAINEL, 0)) + 1
     alvo[_CHAVE_CONTADOR_PAINEL] = seq
 
-    titulo_limpo = str(titulo or "").strip() or f"Figura {seq}"
+    lang_item = (
+        str(alvo.get("idioma", DEFAULT_LOCALE) or DEFAULT_LOCALE)
+        if isinstance(alvo, Mapping)
+        else DEFAULT_LOCALE
+    )
+    titulo_limpo = str(titulo or "").strip() or t("plotting.panel.default_figure_title", lang=lang_item, seq=seq)
     entrada: Dict[str, Any] = {
         "id": f"fig_{seq:03d}",
         "titulo": titulo_limpo,
@@ -475,18 +495,25 @@ def _render_botao_adicionar_painel(
 ) -> None:
     """Renderiza botão discreto `➕ Painel` em `container` com fallback seguro para `st.button`."""
     st_mod = _obter_streamlit()
+    lang = _idioma_ativo(st_mod)
     btn_fn = getattr(container, "button", None) or getattr(st_mod, "button", None)
     if not callable(btn_fn):
         return
     clicou = btn_fn(
-        "➕ Painel",
+        t("plotting.panel.add_button", lang=lang),
         key=f"add_pnl_{key_suffix}",
         use_container_width=True,
-        help="Captura esta figura em 300 DPI para montar painéis (a), (b), (c)...",
+        help=t("plotting.panel.add_help", lang=lang),
     )
     if clicou:
         item = adicionar_figura_painel(fig, titulo=nome_base, dpi=300)
-        msg = f"Figura '{item['titulo']}' adicionada ao Montador de Painéis ({len(listar_figuras_painel())}/{MAX_FIGURAS_PAINEL})."
+        msg = t(
+            "plotting.panel.added_toast",
+            lang=lang,
+            titulo=item["titulo"],
+            atual=len(listar_figuras_painel()),
+            maximo=MAX_FIGURAS_PAINEL,
+        )
         toast_fn = getattr(st_mod, "toast", None)
         if callable(toast_fn):
             toast_fn(msg, icon="🖼️")
