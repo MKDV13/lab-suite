@@ -371,3 +371,31 @@ class TestChavesAddonsInternacionalizados:
             declaradas = {k[len("addons.zview_preditor."):] for k in catalogo if k.startswith("addons.zview_preditor.")}
             sobrando = sorted(declaradas - usadas)
             assert not sobrando, f"Chaves sem uso em {loc}: {sobrando}"
+
+    def test_chaves_usadas_pelo_addon_eis_quantitativo_existem_em_pt_br_e_en(self):
+        fonte = (RAIZ_PROJETO / "addons" / "addon_eis_quantitativo.py").read_text(encoding="utf-8")
+        usadas = set(re.findall(r'\b_tr\(\s*["\']([a-z0-9_]+)["\']', fonte))
+        assert usadas, "Nenhuma chamada _tr(...) encontrada em addon_eis_quantitativo.py"
+
+        i18n.clear_locale_cache()
+        for loc in i18n.SUPPORTED_LOCALES:
+            catalogo = i18n.load_locale(loc)
+            faltando = sorted(k for k in usadas if f"addons.eis_quantitativo.{k}" not in catalogo)
+            assert not faltando, f"Chaves ausentes em {loc}: {faltando}"
+            declaradas = {k[len("addons.eis_quantitativo."):] for k in catalogo if k.startswith("addons.eis_quantitativo.")}
+            sobrando = sorted(declaradas - usadas)
+            assert not sobrando, f"Chaves sem uso em {loc}: {sobrando}"
+
+    def test_chaves_usadas_pelo_addon_impedancia_solartron_existem_em_pt_br_e_en(self):
+        fonte = (RAIZ_PROJETO / "addons" / "addon_impedancia_solartron.py").read_text(encoding="utf-8")
+        usadas = set(re.findall(r'\b_tr\(\s*["\']([a-z0-9_]+)["\']', fonte))
+        assert usadas, "Nenhuma chamada _tr(...) encontrada em addon_impedancia_solartron.py"
+
+        i18n.clear_locale_cache()
+        for loc in i18n.SUPPORTED_LOCALES:
+            catalogo = i18n.load_locale(loc)
+            faltando = sorted(k for k in usadas if f"addons.impedancia_solartron.{k}" not in catalogo)
+            assert not faltando, f"Chaves ausentes em {loc}: {faltando}"
+            declaradas = {k[len("addons.impedancia_solartron."):] for k in catalogo if k.startswith("addons.impedancia_solartron.")}
+            sobrando = sorted(declaradas - usadas)
+            assert not sobrando, f"Chaves sem uso em {loc}: {sobrando}"

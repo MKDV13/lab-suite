@@ -56,6 +56,7 @@ from core.eis_core import (
     recuperar_colunas_brutas,
 )
 from core.estilo import normalizar_cor_hex
+from core.i18n import DEFAULT_LOCALE, t
 from core.eis_share import (
     aplicar_sincronia_series_se_necessario,
     arquivos_efemeros_do_pacote,
@@ -1540,6 +1541,7 @@ def plotar_nyquist_impedancia(
     anotacao_interna: str = "",
     legenda_loc: str = "upper right",
     titulo: Optional[str] = None,
+    rotulo_duvidoso: str = "Ponto sinalizado (-Z'' ≤ 0 / ruído)",
 ) -> Figure:
     """
     Plota Nyquist (`-Z''` vs. `Z'`) absoluto ou normalizado por área no estilo OriginPro/add-on 3,
@@ -1645,7 +1647,7 @@ def plotar_nyquist_impedancia(
                         color="#C0392B",
                         markersize=max(6.0, ms * 1.4),
                         markeredgewidth=1.4,
-                        label="Ponto sinalizado (-Z'' ≤ 0 / ruído)" if not marcou_duv else "",
+                        label=rotulo_duvidoso if not marcou_duv else "",
                         zorder=10,
                     )
                     marcou_duv = True
@@ -1718,6 +1720,12 @@ def plotar_bode_impedancia(
     marcar_duvidosos: bool = False,
     legenda_loc: str = "best",
     titulo: Optional[str] = None,
+    rotulo_freq: str = "Frequência, f (Hz)",
+    rotulo_fase_inv: str = "-Fase, -θ (°)",
+    rotulo_fase_bruta: str = "Fase, θ (°)",
+    rotulo_grupo_fase_inv: str = "-Fase (°)",
+    rotulo_grupo_fase_bruta: str = "Fase (°)",
+    rotulo_duvidoso: str = "Ponto sinalizado",
 ) -> Figure:
     """
     Plota Diagrama de Bode em eixo duplo no estilo OriginPro / add-on 3:
@@ -1833,7 +1841,7 @@ def plotar_bode_impedancia(
                         color="#C0392B",
                         markersize=max(5.5, ms * 1.3),
                         markeredgewidth=1.3,
-                        label="Ponto sinalizado" if handle_duv is None else "",
+                        label=rotulo_duvidoso if handle_duv is None else "",
                         zorder=8,
                     )
                     if handle_duv is None:
@@ -1886,9 +1894,9 @@ def plotar_bode_impedancia(
                     ax2.set_ylim(bottom=0.0)
         else:
             ylabel1 = f"|Z| ({unid_str})"
-            ylabel2 = "-Fase, -θ (°)" if fase_invertida else "Fase, θ (°)"
+            ylabel2 = rotulo_fase_inv if fase_invertida else rotulo_fase_bruta
             titulo_grupo_1 = "|Z|"
-            titulo_grupo_2 = "-Fase (°)" if fase_invertida else "Fase (°)"
+            titulo_grupo_2 = rotulo_grupo_fase_inv if fase_invertida else rotulo_grupo_fase_bruta
             if not usar_log_y1:
                 if str(modo_escala).strip().lower() == "manual":
                     z_hi = max(float(z_max_manual), float(z_min_manual) + 1e-9)
@@ -1900,7 +1908,7 @@ def plotar_bode_impedancia(
             elif str(modo_escala).strip().lower() == "manual" and z_min_manual > 0.0 and z_max_manual > z_min_manual:
                 ax1.set_ylim(float(z_min_manual), float(z_max_manual))
 
-        ax1.set_xlabel("Frequência, f (Hz)", fontsize=font_labels, labelpad=6)
+        ax1.set_xlabel(rotulo_freq, fontsize=font_labels, labelpad=6)
         ax1.set_ylabel(ylabel1, fontsize=font_labels, labelpad=6)
         ax2.set_ylabel(ylabel2, fontsize=font_labels, labelpad=8)
 
@@ -1948,6 +1956,12 @@ def plotar_capacitancia_impedancia(
     notacao_potencia: bool = True,
     legenda_loc: str = "best",
     titulo: Optional[str] = None,
+    rotulo_freq: str = "Frequência, f (Hz)",
+    rotulo_c_esp: str = "Capacitância Específica, C'/A (µF/cm²)",
+    rotulo_eps_real: str = "Permissividade Relativa, ε'",
+    rotulo_tan_delta: str = "Fator de Perda, tan δ",
+    rotulo_c_real: str = "Capacitância Real, C' (F)",
+    rotulo_c_imag: str = "Capacitância Imaginária, C'' (F)",
 ) -> Figure:
     """
     Plota espectro capacitivo / dielétrico:
@@ -1981,22 +1995,22 @@ def plotar_capacitancia_impedancia(
 
         def _extrair_y1_y2(df_item: pd.DataFrame) -> Tuple[np.ndarray, Optional[np.ndarray], str, str, str, str]:
             if modo_norm == "especifica":
-                return (df_item["C_esp_F_cm2"].to_numpy(dtype=float) * 1e6, None, "Capacitância Específica, C'/A (µF/cm²)", "", "", "")
+                return (df_item["C_esp_F_cm2"].to_numpy(dtype=float) * 1e6, None, rotulo_c_esp, "", "", "")
             if modo_norm == "dieletrica":
-                return (df_item["eps_real"].to_numpy(dtype=float), df_item["tan_delta"].to_numpy(dtype=float), "Permissividade Relativa, ε'", "Fator de Perda, tan δ", "ε'", "tan δ")
+                return (df_item["eps_real"].to_numpy(dtype=float), df_item["tan_delta"].to_numpy(dtype=float), rotulo_eps_real, rotulo_tan_delta, "ε'", "tan δ")
             if modo_norm == "eps_real":
-                return (df_item["eps_real"].to_numpy(dtype=float), None, "Permissividade Relativa, ε'", "", "", "")
+                return (df_item["eps_real"].to_numpy(dtype=float), None, rotulo_eps_real, "", "", "")
             if modo_norm == "c_real":
-                return (df_item["C_real_F"].to_numpy(dtype=float), None, "Capacitância Real, C' (F)", "", "", "")
+                return (df_item["C_real_F"].to_numpy(dtype=float), None, rotulo_c_real, "", "", "")
             if modo_norm == "c_imag":
-                return (df_item["C_imag_F"].to_numpy(dtype=float), None, "Capacitância Imaginária, C'' (F)", "", "", "")
+                return (df_item["C_imag_F"].to_numpy(dtype=float), None, rotulo_c_imag, "", "", "")
             if modo_norm == "tan_delta":
-                return (df_item["tan_delta"].to_numpy(dtype=float), None, "Fator de Perda, tan δ", "", "", "")
+                return (df_item["tan_delta"].to_numpy(dtype=float), None, rotulo_tan_delta, "", "", "")
             return (
                 df_item["C_real_F"].to_numpy(dtype=float),
                 df_item["C_imag_F"].to_numpy(dtype=float),
-                "Capacitância Real, C' (F)",
-                "Capacitância Imaginária, C'' (F)",
+                rotulo_c_real,
+                rotulo_c_imag,
                 "C' (F)",
                 "C'' (F)",
             )
@@ -2103,7 +2117,7 @@ def plotar_capacitancia_impedancia(
         if log_y1:
             ax1.set_yscale("log")
 
-        ax1.set_xlabel("Frequência, f (Hz)", fontsize=font_labels, labelpad=6)
+        ax1.set_xlabel(rotulo_freq, fontsize=font_labels, labelpad=6)
         ax1.set_ylabel(ylabel1, fontsize=font_labels, labelpad=6)
 
         if log_x:
@@ -2156,6 +2170,11 @@ def plotar_admitancia_impedancia(
     notacao_potencia: bool = True,
     legenda_loc: str = "best",
     titulo: Optional[str] = None,
+    rotulo_freq: str = "Frequência, f (Hz)",
+    rotulo_sigma_ac: str = "Condutividade AC, σ' (S/m)",
+    rotulo_condutancia: str = "Condutância, G (S)",
+    rotulo_susceptancia: str = "Susceptância, |B| (S)",
+    rotulo_admitancia: str = "Admitância, G & |B| (S)",
 ) -> Figure:
     """
     Plota Admitância (`G` e `|B|` em S, somente `G`, ou somente `|B|`) ou
@@ -2280,13 +2299,13 @@ def plotar_admitancia_impedancia(
             ax1.set_yscale("log")
 
         mapa_ylabel = {
-            "sigma_ac": "Condutividade AC, σ' (S/m)",
-            "condutancia": "Condutância, G (S)",
-            "susceptancia": "Susceptância, |B| (S)",
-            "admitancia": "Admitância, G & |B| (S)",
+            "sigma_ac": rotulo_sigma_ac,
+            "condutancia": rotulo_condutancia,
+            "susceptancia": rotulo_susceptancia,
+            "admitancia": rotulo_admitancia,
         }
-        ax1.set_xlabel("Frequência, f (Hz)", fontsize=font_labels, labelpad=6)
-        ax1.set_ylabel(mapa_ylabel.get(modo_norm, "Admitância, G & |B| (S)"), fontsize=font_labels, labelpad=6)
+        ax1.set_xlabel(rotulo_freq, fontsize=font_labels, labelpad=6)
+        ax1.set_ylabel(mapa_ylabel.get(modo_norm, rotulo_admitancia), fontsize=font_labels, labelpad=6)
         aplicar_estilo_origin(ax1, dict(cfg_plot), log_x=log_x, log_y=log_y_ef)
         if log_x:
             formatar_eixo_freq_bode(ax1, usar_virgula=usar_virgula, notacao_potencia=notacao_potencia)
@@ -2760,6 +2779,7 @@ def _assinatura_pacote_zip_impedancia(
     opcoes_parser: Optional[OpcoesParser],
     opts: Mapping[str, Any],
     cfg_efetivo: Mapping[str, Any],
+    idioma: str = DEFAULT_LOCALE,
 ) -> str:
     """Calcula assinatura determinística completa para invalidar o cache `.zip` quando dados ou opções mudam."""
     partes: List[str] = []
@@ -2835,6 +2855,7 @@ def _assinatura_pacote_zip_impedancia(
             str(cfg_efetivo.get("export_fmt")),
             str(cfg_efetivo.get("export_dpi")),
             str(cfg_efetivo.get("csv_br")),
+            str(idioma),
         ]
     )
     return hashlib.sha1("|".join(partes).encode("utf-8")).hexdigest()[:12]
@@ -3097,19 +3118,103 @@ def _fmt_metrica_unid(val: Any, unid: str, usar_virgula: bool) -> str:
     return f"{txt} {unid}" if unid else txt
 
 
+def _tr(chave: str, **kwargs: Any) -> str:
+    idioma = st.session_state.get("idioma", DEFAULT_LOCALE)
+    return t(f"addons.impedancia_solartron.{chave}", lang=idioma, **kwargs)
+
+
+def _rotulos_colunas_resumo_ui() -> Dict[str, str]:
+    return {
+        "Rotulo": _tr("col_rotulo"),
+        "Amostra": _tr("col_amostra"),
+        "Condicao": _tr("col_condicao"),
+        "Arquivo": _tr("col_arquivo"),
+        "R_HF_Ohm": _tr("col_r_hf_ohm"),
+        "Z_mod_LF_Ohm": _tr("col_z_mod_lf_ohm"),
+        "f_pico_zim_Hz": _tr("col_f_pico_zim_hz"),
+        "minus_Z_imag_pico_Ohm": _tr("col_minus_z_imag_pico_ohm"),
+        "Z_real_no_pico_Ohm": _tr("col_z_real_no_pico_ohm"),
+        "tau_RC_s": _tr("col_tau_rc_s"),
+        "f_pico_cim_Hz": _tr("col_f_pico_cim_hz"),
+        "C_imag_pico_F": _tr("col_c_imag_pico_f"),
+        "tau_C_s": _tr("col_tau_c_s"),
+        "f_45deg_Hz": _tr("col_f_45deg_hz"),
+        "tau_45deg_s": _tr("col_tau_45deg_s"),
+        "f_ref_BF_Hz": _tr("col_f_ref_bf_hz"),
+        "f_ref_MF_Hz": _tr("col_f_ref_mf_hz"),
+        "f_ref_AF_Hz": _tr("col_f_ref_af_hz"),
+        "Z_mod_BF_Ohm": _tr("col_z_mod_bf_ohm"),
+        "Z_mod_MF_Ohm": _tr("col_z_mod_mf_ohm"),
+        "Z_mod_AF_Ohm": _tr("col_z_mod_af_ohm"),
+        "Z_real_BF_Ohm": _tr("col_z_real_bf_ohm"),
+        "Z_real_AF_Ohm": _tr("col_z_real_af_ohm"),
+        "minus_Z_imag_BF_Ohm": _tr("col_minus_z_imag_bf_ohm"),
+        "Phase_BF_deg": _tr("col_phase_bf_deg"),
+        "Phase_MF_deg": _tr("col_phase_mf_deg"),
+        "Phase_AF_deg": _tr("col_phase_af_deg"),
+        "C_real_BF_F": _tr("col_c_real_bf_f"),
+        "C_real_MF_F": _tr("col_c_real_mf_f"),
+        "C_real_AF_F": _tr("col_c_real_af_f"),
+        "C_esp_BF_F_cm2": _tr("col_c_esp_bf_f_cm2"),
+        "C_esp_MF_F_cm2": _tr("col_c_esp_mf_f_cm2"),
+        "C_esp_AF_F_cm2": _tr("col_c_esp_af_f_cm2"),
+        "eps_real_BF": _tr("col_eps_real_bf"),
+        "eps_real_MF": _tr("col_eps_real_mf"),
+        "eps_real_AF": _tr("col_eps_real_af"),
+        "n_pontos": _tr("col_n_pontos"),
+        "n_pontos_analisados": _tr("col_n_pontos_analisados"),
+        "n_duvidosos": _tr("col_n_duvidosos"),
+        "n_indutivos": _tr("col_n_indutivos"),
+        "frac_duvidosos_pct": _tr("col_frac_duvidosos_pct"),
+        "f_min_Hz": _tr("col_f_min_hz"),
+        "f_max_Hz": _tr("col_f_max_hz"),
+    }
+
+
+def _rotulos_colunas_comp_ui() -> Dict[str, str]:
+    return {
+        "Curva": _tr("col_comp_curva"),
+        "Referência": _tr("col_comp_referencia"),
+        "Δ|Z|_BF (%)": _tr("col_comp_dz_bf"),
+        "Δ|Z|_MF (%)": _tr("col_comp_dz_mf"),
+        "Δ|Z|_AF (%)": _tr("col_comp_dz_af"),
+        "ΔC'_BF (%)": _tr("col_comp_dc_bf"),
+        "ΔC'_AF (%)": _tr("col_comp_dc_af"),
+        "ΔR_HF (%)": _tr("col_comp_dr_hf"),
+        "Δτ_RC (%)": _tr("col_comp_dtau_rc"),
+        "Razão τ_RC / τ_ref": _tr("col_comp_razao_tau"),
+        "ΔFase_BF (°)": _tr("col_comp_dfase_bf"),
+    }
+
+
+def _rotulos_colunas_adm_ui() -> Dict[str, str]:
+    return {
+        "Espectro": _tr("col_adm_espectro"),
+        "G_BF_S": _tr("col_adm_g_bf"),
+        "G_AF_S": _tr("col_adm_g_af"),
+        "G_max_S": _tr("col_adm_g_max"),
+        "B_abs_BF_S": _tr("col_adm_b_bf"),
+        "B_abs_AF_S": _tr("col_adm_b_af"),
+        "Y_mod_BF_S": _tr("col_adm_y_bf"),
+        "Y_mod_AF_S": _tr("col_adm_y_af"),
+        "sigma_ac_BF_S_m": _tr("col_adm_sigma_bf"),
+        "sigma_ac_AF_S_m": _tr("col_adm_sigma_af"),
+        "sigma_ac_max_S_m": _tr("col_adm_sigma_max"),
+    }
+
+
 def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     estado = namespace_estado("impsol")
 
     cabecalho_secao(
-        "Impedância, Admitância & Capacitância (Solartron / SMaRT — Filmes Finos & Dispositivos)",
-        "Leitura tolerante de arquivos Solartron/SMaRT (.csv, .txt, .dat, .z, .xlsx) com vírgula decimal "
-        "e colunas extras, extração de Z, Y, C', C'', τ_RC, geometria opcional e comparação entre condições.",
+        _tr("cabecalho_titulo"),
+        _tr("cabecalho_descricao"),
         icone=ICON,
     )
 
     entrada = painel_entrada(
         "impsol",
-        "Carregar espectros de impedância (Solartron / SMaRT / ZPlot — múltiplos arquivos)",
+        _tr("uploader_label"),
         tipos=None,
         multiplos=True,
         key_uploader=estado.key("uploader"),
@@ -3129,19 +3234,19 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     if not pares_vinc:
         _podar_estado_impsol(estado, limpar_tudo=True)
         publicar_espectros_eis_ui(_ID_SHARE_IMPSOL, f"{ICON} {TITLE}", [])
-        msg_sem_dados("Carregue um ou mais arquivos de impedância para iniciar a análise.")
+        msg_sem_dados(_tr("sem_dados_msg"))
         return
 
-    with st.expander("⚙️ Configuração da Análise, Geometria Opcional e Estilo Visual", expanded=True):
+    with st.expander(_tr("expander_config"), expanded=True):
         c1, c2 = st.columns([1.2, 1.0])
         sinal_opcoes = {
-            "auto": "Automático (manter -Z'' > 0)",
-            "inverter": "Inverter sinal de Z''",
-            "manter": "Manter sinal bruto",
+            "auto": _tr("sinal_auto"),
+            "inverter": _tr("sinal_inverter"),
+            "manter": _tr("sinal_manter"),
         }
         chaves_sinal_imp = list(sinal_opcoes.keys())
         sinal_sel = c1.selectbox(
-            "Convenção de sinal Z''",
+            _tr("convencao_zim_label"),
             options=chaves_sinal_imp,
             index=obter_indice_opcao_sessao(st.session_state, "impsol", "sinal_zim", chaves_sinal_imp, 0),
             format_func=lambda k: sinal_opcoes[k],
@@ -3150,9 +3255,9 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         flag_zim = {"auto": None, "inverter": True, "manter": False}[sinal_sel]
         excluir_duv = bool(
             c2.checkbox(
-                "Excluir pontos sinalizados nos cálculos de resumo/pico",
+                _tr("chk_excluir_duv"),
                 value=obter_bool_sessao(st.session_state, "impsol", "exc_duv", False),
-                help="Preserva todos os pontos brutos na tabela e nos gráficos, filtrando apenas o cálculo de picos e métricas.",
+                help=_tr("help_excluir_duv"),
                 key=estado.key("exc_duv"),
             )
         )
@@ -3162,7 +3267,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         g1, g2, g3, g4 = st.columns([1.0, 1.0, 1.0, 1.0])
         usar_area = bool(
             g1.checkbox(
-                "Informar Área ativa A (cm²)",
+                _tr("chk_usar_area"),
                 value=obter_bool_sessao(st.session_state, "impsol", "use_area", False),
                 key=estado.key("use_area"),
             )
@@ -3171,7 +3276,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         area_cm2 = (
             float(
                 g2.number_input(
-                    "Área A (cm²)",
+                    _tr("area_label"),
                     min_value=1e-8,
                     max_value=1e4,
                     value=float(
@@ -3196,7 +3301,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             salvar_param_sessao(st.session_state, "impsol", "area_cm2", float(area_cm2))
         usar_esp = bool(
             g3.checkbox(
-                "Informar Espessura d (nm)",
+                _tr("chk_usar_esp"),
                 value=obter_bool_sessao(st.session_state, "impsol", "use_esp", False),
                 disabled=not usar_area,
                 key=estado.key("use_esp"),
@@ -3206,7 +3311,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         espessura_nm = (
             float(
                 g4.number_input(
-                    "Espessura d (nm)",
+                    _tr("espessura_label"),
                     min_value=1.0,
                     max_value=1e7,
                     value=float(
@@ -3249,7 +3354,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             opcoes=entrada.opcoes,
             inverter_sinal_zim=flag_zim,
             geometria=geometria,
-            contexto=f"leitura de '{arq.name}'",
+            contexto=_tr("ctx_leitura_arquivo", arquivo=str(arq.name)),
             fallback=None,
         )
         if res_esp is not None:
@@ -3269,15 +3374,16 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     extra_cols = [
         {
-            "Pontos": e.qualidade.n_total,
-            "Sinalizados": e.qualidade.n_duvidosos,
-            "Colunas": f"f={e.colunas_mapeadas.get('Freq')}",
+            _tr("col_pontos"): e.qualidade.n_total,
+            _tr("col_sinalizados"): e.qualidade.n_duvidosos,
+            _tr("col_colunas"): f"f={e.colunas_mapeadas.get('Freq')}",
         }
         for e in espectros
     ]
     meta_editados, ativos = editar_metadados_ui(
         [e.metadados for e in espectros],
         estado,
+        titulo=_tr("expander_metadados"),
         extra_colunas_leitura=extra_cols,
         expanded=False,
         assinaturas_arquivos=assinaturas_arqs,
@@ -3293,7 +3399,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     if not pares_ativos:
         _podar_estado_impsol(estado, limpar_tudo=True, preservar_meta_editor=True)
         publicar_espectros_eis_ui(_ID_SHARE_IMPSOL, f"{ICON} {TITLE}", [])
-        msg_sem_dados("Ative ao menos um espectro na tabela de metadados acima.")
+        msg_sem_dados(_tr("sem_dados_ativos"))
         return
 
     log_min, log_max = calcular_limites_log_frequencia([e for e, _, _, _ in pares_ativos])
@@ -3364,11 +3470,22 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     pares_ordenados: List[Tuple[EspectroImpedanciaCarregado, MetadadosArquivo]] = []
     configs_curvas: List[Dict[str, Any]] = []
+    rotulos_marcadores_ui = {
+        "o": _tr("mk_o"),
+        "s": _tr("mk_s"),
+        "^": _tr("mk_up"),
+        "D": _tr("mk_d"),
+        "v": _tr("mk_v"),
+        "P": _tr("mk_p"),
+        "X": _tr("mk_x"),
+        "<": _tr("mk_lt"),
+        ">": _tr("mk_gt"),
+    }
 
-    with st.expander("✂️ Janela de Frequência, Visibilidade e Marcadores por Curva", expanded=True):
+    with st.expander(_tr("expander_curvas"), expanded=True):
         if chave_slider_imp is not None:
             faixa_log = st.slider(
-                "Recortar Janela de Frequência Exibida — log₁₀(f / Hz)",
+                _tr("slider_freq_label"),
                 min_value=log_min,
                 max_value=log_max,
                 value=(log_min, log_max),
@@ -3380,11 +3497,14 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 f_lo_hz = 10.0 ** faixa_log_efetiva[0]
                 f_hi_hz = 10.0 ** faixa_log_efetiva[1]
                 st.caption(
-                    f"✂️ Recorte ativo: {fmt_cientifico(f_lo_hz, 2, None, usar_virgula)} Hz "
-                    f"até {fmt_cientifico(f_hi_hz, 2, None, usar_virgula)} Hz."
+                    _tr(
+                        "caption_recorte_ativo",
+                        f_lo=fmt_cientifico(f_lo_hz, 2, None, usar_virgula),
+                        f_hi=fmt_cientifico(f_hi_hz, 2, None, usar_virgula),
+                    )
                 )
 
-        st.markdown("##### Visibilidade e Marcadores por Curva")
+        st.markdown(f"##### {_tr('titulo_visib_marcadores')}")
         cols_cfg_curvas = st.columns(min(len(cfg_series_imp), 4))
         for idx_f, serie_cfg in enumerate(cfg_series_imp):
             nome_can = serie_cfg["nome_original"]
@@ -3392,12 +3512,12 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             col_ui = cols_cfg_curvas[idx_f % len(cols_cfg_curvas)]
             with col_ui:
                 st.caption(f"**#{idx_f + 1}: {serie_cfg['rotulo']}**")
-                ativa_c = bool(st.checkbox("Exibir", value=True, key=estado.key("curva_on", tag_arq)))
+                ativa_c = bool(st.checkbox(_tr("chk_exibir"), value=True, key=estado.key("curva_on", tag_arq)))
                 mk_c = st.selectbox(
-                    "Marcador",
+                    _tr("marcador_label"),
                     options=list(_MARCADORES),
                     index=idx_f % len(_MARCADORES),
-                    format_func=lambda m: _ROTULOS_MARCADORES.get(m, m),
+                    format_func=lambda m: rotulos_marcadores_ui.get(m, _ROTULOS_MARCADORES.get(m, m)),
                     key=estado.key("curva_mk", tag_arq),
                 )
             pares_ordenados.append((esp, meta_ed))
@@ -3419,10 +3539,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     )
     if not curvas_ativas:
         publicar_espectros_eis_ui(_ID_SHARE_IMPSOL, f"{ICON} {TITLE}", [])
-        msg_sem_dados(
-            "Nenhuma curva ativa contém pontos na janela de frequência selecionada. "
-            "Marque ao menos uma curva em 'Exibir #N' ou amplie o recorte log₁₀(f)."
-        )
+        msg_sem_dados(_tr("sem_dados_janela"))
         return
 
     if pacote_vinc is None:
@@ -3449,16 +3566,16 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     f_mf_sug = float(np.clip(f_mf_sug, 1e-7, 1e12))
     f_af_sug = float(np.clip(f_af_sug, 1e-7, 1e12))
 
-    with st.expander("🎯 Frequências de Referência (Baixa / Média / Alta)", expanded=False):
+    with st.expander(_tr("expander_freq_refs"), expanded=False):
         fr1, fr2, fr3 = st.columns(3)
         f_ref_bf = float(
-            fr1.number_input("Baixa Frequência (Hz)", min_value=1e-7, max_value=1e12, value=f_bf_sug, format="%.4g", key=estado.key("f_bf", sig_banda))
+            fr1.number_input(_tr("freq_bf_label"), min_value=1e-7, max_value=1e12, value=f_bf_sug, format="%.4g", key=estado.key("f_bf", sig_banda))
         )
         f_ref_mf = float(
-            fr2.number_input("Média Frequência (Hz)", min_value=1e-7, max_value=1e12, value=f_mf_sug, format="%.4g", key=estado.key("f_mf", sig_banda))
+            fr2.number_input(_tr("freq_mf_label"), min_value=1e-7, max_value=1e12, value=f_mf_sug, format="%.4g", key=estado.key("f_mf", sig_banda))
         )
         f_ref_af = float(
-            fr3.number_input("Alta Frequência (Hz)", min_value=1e-7, max_value=1e12, value=f_af_sug, format="%.4g", key=estado.key("f_af", sig_banda))
+            fr3.number_input(_tr("freq_af_label"), min_value=1e-7, max_value=1e12, value=f_af_sug, format="%.4g", key=estado.key("f_af", sig_banda))
         )
 
     espectros_proc: List[Dict[str, Any]] = []
@@ -3520,17 +3637,17 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     m0 = espectros_proc[0]["metricas"]
     linha_metricas(
         [
-            ("Espectros ativos", len(espectros_proc)),
-            ("R_HF (1º)", _fmt_metrica_unid(m0["R_HF_Ohm"], "Ω", usar_virgula)),
-            ("|Z| BF (1º)", _fmt_metrica_unid(m0["Z_mod_BF_Ohm"], "Ω", usar_virgula)),
-            ("C' BF (1º)", _fmt_metrica_unid(m0["C_real_BF_F"], "F", usar_virgula)),
-            ("τ_RC (1º)", _fmt_metrica_unid(m0["tau_RC_s"], "s", usar_virgula)),
+            (_tr("metrica_espectros_ativos"), len(espectros_proc)),
+            (_tr("metrica_r_hf"), _fmt_metrica_unid(m0["R_HF_Ohm"], "Ω", usar_virgula)),
+            (_tr("metrica_zmod_bf"), _fmt_metrica_unid(m0["Z_mod_BF_Ohm"], "Ω", usar_virgula)),
+            (_tr("metrica_creal_bf"), _fmt_metrica_unid(m0["C_real_BF_F"], "F", usar_virgula)),
+            (_tr("metrica_tau_rc"), _fmt_metrica_unid(m0["tau_RC_s"], "s", usar_virgula)),
         ],
         usar_virgula=usar_virgula,
     )
 
     if avisos_gerais:
-        with st.expander(f"⚠️ Avisos de Leitura e Qualidade Espectral ({len(avisos_gerais)})", expanded=False):
+        with st.expander(_tr("expander_avisos_qualidade", qtd=len(avisos_gerais)), expanded=False):
             for av in avisos_gerais:
                 st.caption(f"• {av}")
 
@@ -3541,7 +3658,20 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         "🔋 Capacitância & Dielétrico",
         "⚡ Admitância & σ_AC",
     )
+    rotulos_subabas_imp = {
+        _SUBABAS_IMPSOL[0]: _tr("subaba_resumo"),
+        _SUBABAS_IMPSOL[1]: _tr("subaba_nyquist"),
+        _SUBABAS_IMPSOL[2]: _tr("subaba_bode"),
+        _SUBABAS_IMPSOL[3]: _tr("subaba_capacitancia"),
+        _SUBABAS_IMPSOL[4]: _tr("subaba_admitancia"),
+    }
     grupos_disp = list(GRUPOS_METRICAS_RESUMO.keys())
+    rotulos_grupos_imp = {
+        "Relaxação & τ_RC": _tr("grupo_relaxacao"),
+        "Referências BF / MF / AF": _tr("grupo_referencias"),
+        "Capacitância & Dielétrico": _tr("grupo_capacitancia"),
+        "Qualidade & Faixa": _tr("grupo_qualidade"),
+    }
     opts_default: Dict[str, Any] = {
         "res_grupos": list(grupos_disp),
         "res_ord": "",
@@ -3549,7 +3679,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         "ref_comp_lbl": "",
         "comp_ord": "",
         "comp_asc": True,
-        "nyq_tit": "Diagrama de Nyquist",
+        "nyq_tit": _tr("nyq_tit_padrao"),
         "nyq_unid_lbl": "Automática",
         "nyq_asp_lbl": "Isométrica 1:1 (Ortonormal)",
         "nyq_leg": "upper right",
@@ -3566,7 +3696,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         "bode_fase_lbl": "-θ (capacitivo positivo)",
         "bode_unid_lbl": "Automática",
         "bode_leg": "center left",
-        "bode_tit": "Diagrama de Bode",
+        "bode_tit": _tr("bode_tit_padrao"),
         "bode_logy_lbl": "Automática (log em |Z|, linear em Z')",
         "bode_pot": True,
         "bode_ind": False,
@@ -3575,13 +3705,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         "bode_max": 800.0,
         "bode_duv": False,
         "cap_modo": "absoluta",
-        "cap_tit": "Capacitância & Resposta Dielétrica",
+        "cap_tit": _tr("cap_tit_padrao"),
         "cap_leg": "best",
         "cap_logx": True,
         "cap_logy": True,
         "cap_pot": True,
         "adm_modo": "admitancia",
-        "adm_tit": "Admitância & Condutividade AC",
+        "adm_tit": _tr("adm_tit_padrao"),
         "adm_leg": "best",
         "adm_logx": True,
         "adm_logy": True,
@@ -3593,6 +3723,17 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         for k_opt in opts_default:
             if k_opt in opts_salvas:
                 opts[k_opt] = opts_salvas[k_opt]
+    for k_tit_opt, k_tit_tr in (
+        ("nyq_tit", "nyq_tit_padrao"),
+        ("bode_tit", "bode_tit_padrao"),
+        ("cap_tit", "cap_tit_padrao"),
+        ("adm_tit", "adm_tit_padrao"),
+    ):
+        if str(opts.get(k_tit_opt, "")) in (
+            t(f"addons.impedancia_solartron.{k_tit_tr}", lang="pt_br"),
+            t(f"addons.impedancia_solartron.{k_tit_tr}", lang="en"),
+        ):
+            opts[k_tit_opt] = opts_default[k_tit_opt]
     estado.set("opts_subabas", opts)
 
     rotulos_ativos_imp = [p["label"] for p in espectros_proc]
@@ -3603,7 +3744,8 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     subaba_ativa = seletor_abas_lazy(
         _SUBABAS_IMPSOL,
         key=estado.key("subaba_vis"),
-        label="Visualização de Impedância",
+        label=_tr("label_subabas"),
+        format_func=lambda s: rotulos_subabas_imp.get(s, s),
     )
 
     def _derivar_nyquist() -> Tuple[str, bool, str, bool]:
@@ -3653,6 +3795,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             anotacao_interna=str(opts["nyq_anot"]),
             legenda_loc=str(opts["nyq_leg"]),
             titulo=str(opts["nyq_tit"]).strip() or None,
+            rotulo_duvidoso=_tr("plot_duvidoso_nyq"),
         )
 
     def _fig_bode() -> Figure:
@@ -3672,6 +3815,12 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             marcar_duvidosos=bool(opts["bode_duv"]),
             legenda_loc=str(opts["bode_leg"]),
             titulo=str(opts["bode_tit"]).strip() or None,
+            rotulo_freq=_tr("plot_freq_hz"),
+            rotulo_fase_inv=_tr("plot_fase_inv"),
+            rotulo_fase_bruta=_tr("plot_fase_bruta"),
+            rotulo_grupo_fase_inv=_tr("plot_grupo_fase_inv"),
+            rotulo_grupo_fase_bruta=_tr("plot_grupo_fase_bruta"),
+            rotulo_duvidoso=_tr("plot_duvidoso_bode"),
         )
 
     def _fig_cap(modo_override: Optional[str] = None) -> Figure:
@@ -3684,6 +3833,12 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             notacao_potencia=bool(opts["cap_pot"]),
             legenda_loc=str(opts["cap_leg"]),
             titulo=str(opts["cap_tit"]).strip() or None,
+            rotulo_freq=_tr("plot_freq_hz"),
+            rotulo_c_esp=_tr("plot_c_esp"),
+            rotulo_eps_real=_tr("plot_eps_real"),
+            rotulo_tan_delta=_tr("plot_tan_delta"),
+            rotulo_c_real=_tr("plot_c_real"),
+            rotulo_c_imag=_tr("plot_c_imag"),
         )
 
     def _fig_adm(modo_override: Optional[str] = None) -> Figure:
@@ -3696,6 +3851,11 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             notacao_potencia=bool(opts["adm_pot"]),
             legenda_loc=str(opts["adm_leg"]),
             titulo=str(opts["adm_tit"]).strip() or None,
+            rotulo_freq=_tr("plot_freq_hz"),
+            rotulo_sigma_ac=_tr("plot_sigma_ac"),
+            rotulo_condutancia=_tr("plot_condutancia"),
+            rotulo_susceptancia=_tr("plot_susceptancia"),
+            rotulo_admitancia=_tr("plot_admitancia"),
         )
 
     cap_disponivel = not (
@@ -3705,32 +3865,35 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     adm_disponivel = not (opts["adm_modo"] == "sigma_ac" and not geometria.permite_dieletrico)
 
     if subaba_ativa == _SUBABAS_IMPSOL[0]:
-        st.markdown("#### Tabela Resumo por Espectro")
+        st.markdown(f"#### {_tr('titulo_tabela_resumo')}")
         r1, r2, r3 = st.columns([2.0, 1.2, 0.8])
         grupos_default = [g for g in (opts.get("res_grupos") or grupos_disp) if g in grupos_disp] or list(grupos_disp)
         grupos_sel = r1.multiselect(
-            "Grupos de métricas exibidas",
+            _tr("grupos_metricas_label"),
             options=grupos_disp,
             default=grupos_default,
+            format_func=lambda g: rotulos_grupos_imp.get(g, g),
             key=estado.key("res_grupos"),
         )
         opts["res_grupos"] = list(grupos_sel)
         df_resumo_cols = filtrar_e_ordenar_resumo_impedancia(df_resumo_num, grupos_ativos=grupos_sel)
         cols_ord_disp = list(df_resumo_cols.columns)
+        rotulos_cols_res = _rotulos_colunas_resumo_ui()
         _podar_estado_impsol(estado, colunas_resumo_ativas=cols_ord_disp)
         if opts.get("res_ord") not in cols_ord_disp:
             opts["res_ord"] = cols_ord_disp[0] if cols_ord_disp else ""
         idx_res_ord = cols_ord_disp.index(opts["res_ord"]) if opts["res_ord"] in cols_ord_disp else 0
         col_ord_res = str(
             r2.selectbox(
-                "Ordenar resumo por",
+                _tr("ordenar_resumo_label"),
                 options=cols_ord_disp,
                 index=idx_res_ord,
+                format_func=lambda c: rotulos_cols_res.get(c, c),
                 key=estado.key("res_ord"),
             )
         )
         opts["res_ord"] = col_ord_res
-        ord_cres_res = bool(r3.checkbox("Ordem crescente", value=bool(opts["res_asc"]), key=estado.key("res_asc")))
+        ord_cres_res = bool(r3.checkbox(_tr("chk_ordem_crescente"), value=bool(opts["res_asc"]), key=estado.key("res_asc")))
         opts["res_asc"] = ord_cres_res
 
         df_resumo_vis = filtrar_e_ordenar_resumo_impedancia(
@@ -3743,6 +3906,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             formatar_tabela_resumo_impedancia(df_resumo_vis, usar_virgula),
             use_container_width=True,
             hide_index=True,
+            column_config={c: rotulos_cols_res[c] for c in df_resumo_vis.columns if c in rotulos_cols_res},
         )
 
         if len(grupos_sel) < len(grupos_disp):
@@ -3753,7 +3917,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                     "Resumo_Filtrado_Impedancia_Solartron",
                     cfg_efetivo,
                     estado.key("csv_resumo"),
-                    label="📊 Baixar Resumo Filtrado (.CSV)",
+                    label=_tr("btn_dl_resumo_filtrado"),
                 )
             with dl2:
                 botao_download_csv(
@@ -3761,7 +3925,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                     "Resumo_Completo_Impedancia_Solartron",
                     cfg_efetivo,
                     estado.key("csv_resumo_completo"),
-                    label="📑 Baixar Resumo Completo (.CSV)",
+                    label=_tr("btn_dl_resumo_completo"),
                 )
         else:
             botao_download_csv(
@@ -3772,13 +3936,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             )
 
         if len(linhas_resumo) >= 2:
-            st.markdown("#### Comparação entre Condições / Amostras")
+            st.markdown(f"#### {_tr('titulo_comparacao')}")
             cm1, cm2, cm3 = st.columns([1.6, 1.2, 0.8])
             rotulos_disp = [p["label"] for p in espectros_proc]
             idx_ref_def = rotulos_disp.index(opts["ref_comp_lbl"]) if opts["ref_comp_lbl"] in rotulos_disp else 0
             ref_lbl_comp = str(
                 cm1.selectbox(
-                    "Espectro de referência para Δ (%)",
+                    _tr("sel_ref_comp_label"),
                     options=rotulos_disp,
                     index=idx_ref_def,
                     key=estado.key("ref_comp_lbl"),
@@ -3788,17 +3952,19 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             idx_ref = rotulos_disp.index(ref_lbl_comp) if ref_lbl_comp in rotulos_disp else 0
             df_comp = comparar_espectros_impedancia(linhas_resumo, indice_referencia=idx_ref)
             cols_comp = list(df_comp.columns)
+            rotulos_cols_comp = _rotulos_colunas_comp_ui()
             idx_comp_ord = cols_comp.index(opts["comp_ord"]) if opts["comp_ord"] in cols_comp else 0
             col_ord_comp = str(
                 cm2.selectbox(
-                    "Ordenar comparação por",
+                    _tr("ordenar_comp_label"),
                     options=cols_comp,
                     index=idx_comp_ord,
+                    format_func=lambda c: rotulos_cols_comp.get(c, c),
                     key=estado.key("comp_ord"),
                 )
             )
             opts["comp_ord"] = col_ord_comp
-            ord_cres_comp = bool(cm3.checkbox("Crescente", value=bool(opts["comp_asc"]), key=estado.key("comp_asc")))
+            ord_cres_comp = bool(cm3.checkbox(_tr("chk_crescente"), value=bool(opts["comp_asc"]), key=estado.key("comp_asc")))
             opts["comp_asc"] = ord_cres_comp
             df_comp_vis = filtrar_e_ordenar_resumo_impedancia(
                 df_comp,
@@ -3810,56 +3976,68 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 formatar_tabela_resumo_impedancia(df_comp_vis, usar_virgula),
                 use_container_width=True,
                 hide_index=True,
+                column_config={c: rotulos_cols_comp[c] for c in df_comp_vis.columns if c in rotulos_cols_comp},
             )
             botao_download_csv(
                 df_comp_vis,
                 "Comparacao_Condicoes_Impedancia",
                 cfg_efetivo,
                 estado.key("csv_comp"),
-                label="📊 Baixar Comparação (.CSV)",
+                label=_tr("btn_dl_comp"),
             )
         else:
-            st.caption("💡 Carregue 2 ou mais espectros para habilitar a comparação relativa entre condições/amostras.")
+            st.caption(_tr("caption_habilitar_comp"))
         estado.set("opts_subabas", opts)
 
     elif subaba_ativa == _SUBABAS_IMPSOL[1]:
         opcoes_unid_nyq = ["Automática", "Ω", "kΩ", "MΩ"]
         opcoes_asp_nyq = ["Isométrica 1:1 (Ortonormal)", "Livre (Estilo Origin)"]
+        rotulos_asp_nyq = {
+            opcoes_asp_nyq[0]: _tr("asp_isometrica"),
+            opcoes_asp_nyq[1]: _tr("asp_livre"),
+        }
         opcoes_leg_nyq = ["upper right", "upper left", "lower right", "lower left", "best"]
         opcoes_esc_nyq = ["Igualada Automática", "Automática Independente", "Manual"]
+        rotulos_esc_nyq = {
+            opcoes_esc_nyq[0]: _tr("esc_igualada_auto"),
+            opcoes_esc_nyq[1]: _tr("esc_auto_indep"),
+            opcoes_esc_nyq[2]: _tr("esc_manual"),
+        }
 
         ny1, ny2, ny3, ny4 = st.columns([1.4, 0.8, 1.1, 1.0])
-        opts["nyq_tit"] = ny1.text_input("Título do Diagrama de Nyquist", value=str(opts["nyq_tit"]), key=estado.key("nyq_tit"))
+        opts["nyq_tit"] = ny1.text_input(_tr("nyq_tit_label"), value=str(opts["nyq_tit"]), key=estado.key("nyq_tit"))
         opts["nyq_unid_lbl"] = ny2.selectbox(
-            "Unidade Z",
+            _tr("unid_z_label"),
             opcoes_unid_nyq,
             index=opcoes_unid_nyq.index(opts["nyq_unid_lbl"]) if opts["nyq_unid_lbl"] in opcoes_unid_nyq else 0,
+            format_func=lambda u: _tr("opcao_automatica") if u == "Automática" else u,
             key=estado.key("nyq_unid"),
         )
         opts["nyq_asp_lbl"] = ny3.selectbox(
-            "Proporção dos eixos",
+            _tr("nyq_asp_label"),
             opcoes_asp_nyq,
             index=opcoes_asp_nyq.index(opts["nyq_asp_lbl"]) if opts["nyq_asp_lbl"] in opcoes_asp_nyq else 0,
+            format_func=lambda o: rotulos_asp_nyq.get(o, o),
             key=estado.key("nyq_asp"),
         )
         opts["nyq_leg"] = ny4.selectbox(
-            "Posição da legenda",
+            _tr("pos_legenda_label"),
             opcoes_leg_nyq,
             index=opcoes_leg_nyq.index(opts["nyq_leg"]) if opts["nyq_leg"] in opcoes_leg_nyq else 0,
             key=estado.key("nyq_leg"),
         )
 
         ny5, ny6, ny7, ny8 = st.columns(4)
-        opts["nyq_lin"] = bool(ny5.checkbox("Conectar pontos com linha fina", value=bool(opts["nyq_lin"]), key=estado.key("nyq_lin")))
-        opts["nyq_dec"] = bool(ny6.checkbox("Destacar décadas 10ⁿ Hz", value=bool(opts["nyq_dec"]), key=estado.key("nyq_dec")))
-        opts["nyq_ind"] = bool(ny7.checkbox("Exibir cauda indutiva (-Z'' < 0)", value=bool(opts["nyq_ind"]), key=estado.key("nyq_ind")))
-        opts["nyq_duv"] = bool(ny8.checkbox("Sinalizar atípicos (-Z'' ≤ 0 / ruído)", value=bool(opts["nyq_duv"]), key=estado.key("nyq_duv")))
+        opts["nyq_lin"] = bool(ny5.checkbox(_tr("chk_nyq_linhas"), value=bool(opts["nyq_lin"]), key=estado.key("nyq_lin")))
+        opts["nyq_dec"] = bool(ny6.checkbox(_tr("chk_nyq_decadas"), value=bool(opts["nyq_dec"]), key=estado.key("nyq_dec")))
+        opts["nyq_ind"] = bool(ny7.checkbox(_tr("chk_nyq_indutiva"), value=bool(opts["nyq_ind"]), key=estado.key("nyq_ind")))
+        opts["nyq_duv"] = bool(ny8.checkbox(_tr("chk_nyq_duvidosos"), value=bool(opts["nyq_duv"]), key=estado.key("nyq_duv")))
 
         ny9, ny10, ny11, ny12 = st.columns([1.0, 1.4, 0.8, 0.8])
         val_area_ini = geometria.tem_area if opts["nyq_area"] is None else bool(opts["nyq_area"])
         norm_area_ui = bool(
             ny9.checkbox(
-                "Normalizar por área (Z·A)",
+                _tr("chk_nyq_norm_area"),
                 value=val_area_ini if geometria.tem_area else False,
                 disabled=not geometria.tem_area,
                 key=estado.key("nyq_area", "com_area" if geometria.tem_area else "sem_area"),
@@ -3868,15 +4046,16 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         if geometria.tem_area:
             opts["nyq_area"] = norm_area_ui
         opts["nyq_esc_lbl"] = ny10.selectbox(
-            "Escala de Z' e -Z''",
+            _tr("nyq_esc_label"),
             opcoes_esc_nyq,
             index=opcoes_esc_nyq.index(opts["nyq_esc_lbl"]) if opts["nyq_esc_lbl"] in opcoes_esc_nyq else 0,
+            format_func=lambda o: rotulos_esc_nyq.get(o, o),
             key=estado.key("nyq_esc"),
         )
         _, _, modo_esc_nyq, _ = _derivar_nyquist()
         opts["nyq_min"] = float(
             ny11.number_input(
-                "Mínimo",
+                _tr("minimo_label"),
                 value=float(opts["nyq_min"]),
                 step=10.0,
                 format="%.2f",
@@ -3886,7 +4065,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
         opts["nyq_max"] = float(
             ny12.number_input(
-                "Máximo",
+                _tr("maximo_label"),
                 value=float(opts["nyq_max"]),
                 min_value=0.0001,
                 step=50.0,
@@ -3896,14 +4075,14 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             )
         )
         opts["nyq_anot"] = st.text_input(
-            "Anotação interna no Nyquist (use \\n para quebra de linha)",
+            _tr("nyq_anot_label"),
             value=str(opts["nyq_anot"]),
-            placeholder="Ex.: S1 - 342 kΩ\\nS2 - 624 kΩ",
+            placeholder=_tr("nyq_anot_placeholder"),
             key=estado.key("nyq_anot"),
         )
         estado.set("opts_subabas", opts)
 
-        fig_n = executar_com_aviso_ui(_fig_nyq, contexto="geração do diagrama de Nyquist", fallback=None)
+        fig_n = executar_com_aviso_ui(_fig_nyq, contexto=_tr("ctx_fig_nyquist"), fallback=None)
         if fig_n is not None:
             try:
                 st.pyplot(fig_n)
@@ -3916,62 +4095,85 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             "Z' (cheio) e -Z'' (vazado) — Padrão Lab",
             "|Z| (cheio) e Fase (vazado)",
         ]
+        rotulos_modo_bode = {
+            opcoes_modo_bode[0]: _tr("bode_modo_re_im"),
+            opcoes_modo_bode[1]: _tr("bode_modo_mod_fase"),
+        }
         opcoes_fase_bode = ["-θ (capacitivo positivo)", "θ (sinal bruto)"]
+        rotulos_fase_bode = {
+            opcoes_fase_bode[0]: _tr("bode_fase_inv"),
+            opcoes_fase_bode[1]: _tr("bode_fase_bruta"),
+        }
         opcoes_unid_bode = ["Automática", "Ω", "kΩ", "MΩ"]
         opcoes_leg_bode = ["center left", "upper right", "upper left", "center right", "lower left", "lower right", "best"]
         opcoes_logy_bode = ["Automática (log em |Z|, linear em Z')", "Logarítmica", "Linear"]
+        rotulos_logy_bode = {
+            opcoes_logy_bode[0]: _tr("bode_logy_auto"),
+            opcoes_logy_bode[1]: _tr("bode_logy_log"),
+            opcoes_logy_bode[2]: _tr("bode_logy_lin"),
+        }
         opcoes_esc_bode = ["Igualada Automática (Z' e -Z'')", "Automática Independente", "Manual"]
+        rotulos_esc_bode = {
+            opcoes_esc_bode[0]: _tr("bode_esc_igualada"),
+            opcoes_esc_bode[1]: _tr("esc_auto_indep"),
+            opcoes_esc_bode[2]: _tr("esc_manual"),
+        }
 
         bd1, bd2, bd3, bd4 = st.columns([1.4, 1.0, 0.8, 0.9])
         opts["bode_modo_lbl"] = bd1.selectbox(
-            "Formato do Bode",
+            _tr("bode_modo_label"),
             opcoes_modo_bode,
             index=opcoes_modo_bode.index(opts["bode_modo_lbl"]) if opts["bode_modo_lbl"] in opcoes_modo_bode else 0,
+            format_func=lambda o: rotulos_modo_bode.get(o, o),
             key=estado.key("bode_modo"),
         )
         modo_bode_ui = "re_im" if str(opts["bode_modo_lbl"]).startswith("Z'") else "modulo_fase"
         opts["bode_fase_lbl"] = bd2.selectbox(
-            "Convenção da Fase",
+            _tr("bode_fase_label"),
             opcoes_fase_bode,
             index=opcoes_fase_bode.index(opts["bode_fase_lbl"]) if opts["bode_fase_lbl"] in opcoes_fase_bode else 0,
+            format_func=lambda o: rotulos_fase_bode.get(o, o),
             disabled=(modo_bode_ui == "re_im"),
             key=estado.key("bode_fase"),
         )
         opts["bode_unid_lbl"] = bd3.selectbox(
-            "Unidade Z",
+            _tr("unid_z_label"),
             opcoes_unid_bode,
             index=opcoes_unid_bode.index(opts["bode_unid_lbl"]) if opts["bode_unid_lbl"] in opcoes_unid_bode else 0,
+            format_func=lambda u: _tr("opcao_automatica") if u == "Automática" else u,
             key=estado.key("bode_unid"),
         )
         opts["bode_leg"] = bd4.selectbox(
-            "Posição da legenda",
+            _tr("pos_legenda_label"),
             opcoes_leg_bode,
             index=opcoes_leg_bode.index(opts["bode_leg"]) if opts["bode_leg"] in opcoes_leg_bode else 0,
             key=estado.key("bode_leg"),
         )
 
         bd5, bd6, bd7, bd8 = st.columns([1.4, 1.1, 0.8, 0.8])
-        opts["bode_tit"] = bd5.text_input("Título do Diagrama de Bode", value=str(opts["bode_tit"]), key=estado.key("bode_tit"))
+        opts["bode_tit"] = bd5.text_input(_tr("bode_tit_label"), value=str(opts["bode_tit"]), key=estado.key("bode_tit"))
         opts["bode_logy_lbl"] = bd6.selectbox(
-            "Escala do eixo principal",
+            _tr("bode_logy_label"),
             opcoes_logy_bode,
             index=opcoes_logy_bode.index(opts["bode_logy_lbl"]) if opts["bode_logy_lbl"] in opcoes_logy_bode else 0,
+            format_func=lambda o: rotulos_logy_bode.get(o, o),
             key=estado.key("bode_logy"),
         )
-        opts["bode_pot"] = bool(bd7.checkbox("Frequência em 10ⁿ", value=bool(opts["bode_pot"]), key=estado.key("bode_pot")))
-        opts["bode_ind"] = bool(bd8.checkbox("Exibir cauda indutiva", value=bool(opts["bode_ind"]), key=estado.key("bode_ind")))
+        opts["bode_pot"] = bool(bd7.checkbox(_tr("chk_freq_pot10"), value=bool(opts["bode_pot"]), key=estado.key("bode_pot")))
+        opts["bode_ind"] = bool(bd8.checkbox(_tr("chk_bode_indutiva"), value=bool(opts["bode_ind"]), key=estado.key("bode_ind")))
 
         bd9, bd10, bd11, bd12 = st.columns([1.4, 0.8, 0.8, 1.0])
         opts["bode_esc_lbl"] = bd9.selectbox(
-            "Escala dos eixos de impedância",
+            _tr("bode_esc_label"),
             opcoes_esc_bode,
             index=opcoes_esc_bode.index(opts["bode_esc_lbl"]) if opts["bode_esc_lbl"] in opcoes_esc_bode else 0,
+            format_func=lambda o: rotulos_esc_bode.get(o, o),
             key=estado.key("bode_esc"),
         )
         _, _, _, _, modo_esc_bode = _derivar_bode()
         opts["bode_min"] = float(
             bd10.number_input(
-                "Mínimo Z",
+                _tr("bode_min_label"),
                 value=float(opts["bode_min"]),
                 step=10.0,
                 format="%.2f",
@@ -3981,7 +4183,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
         opts["bode_max"] = float(
             bd11.number_input(
-                "Máximo Z",
+                _tr("bode_max_label"),
                 value=float(opts["bode_max"]),
                 min_value=0.0001,
                 step=50.0,
@@ -3990,10 +4192,10 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 key=estado.key("bode_max"),
             )
         )
-        opts["bode_duv"] = bool(bd12.checkbox("Sinalizar pontos atípicos", value=bool(opts["bode_duv"]), key=estado.key("bode_duv")))
+        opts["bode_duv"] = bool(bd12.checkbox(_tr("chk_bode_duvidosos"), value=bool(opts["bode_duv"]), key=estado.key("bode_duv")))
         estado.set("opts_subabas", opts)
 
-        fig_b = executar_com_aviso_ui(_fig_bode, contexto="geração do diagrama de Bode", fallback=None)
+        fig_b = executar_com_aviso_ui(_fig_bode, contexto=_tr("ctx_fig_bode"), fallback=None)
         if fig_b is not None:
             try:
                 st.pyplot(fig_b)
@@ -4004,63 +4206,55 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     elif subaba_ativa == _SUBABAS_IMPSOL[3]:
         cp1, cp2, cp3 = st.columns([1.5, 1.3, 0.9])
         opcoes_cap = {
-            "absoluta": "C' e C'' (F) — Duplo Y",
-            "c_real": "Apenas Capacitância Real C' (F)",
-            "c_imag": "Apenas Capacitância Imaginária C'' (F)",
-            "tan_delta": "Apenas Fator de Perda tan δ",
-            "especifica": "Capacitância Específica C'/A (µF/cm²)",
-            "dieletrica": "Permissividade ε' e tan δ",
-            "eps_real": "Apenas Permissividade ε'",
+            "absoluta": _tr("cap_modo_absoluta"),
+            "c_real": _tr("cap_modo_c_real"),
+            "c_imag": _tr("cap_modo_c_imag"),
+            "tan_delta": _tr("cap_modo_tan_delta"),
+            "especifica": _tr("cap_modo_especifica"),
+            "dieletrica": _tr("cap_modo_dieletrica"),
+            "eps_real": _tr("cap_modo_eps_real"),
         }
         chaves_cap = list(opcoes_cap.keys())
         opcoes_leg_cap = ["best", "upper right", "upper left", "lower right", "lower left", "center left", "center right"]
         opts["cap_modo"] = cp1.selectbox(
-            "Componente / Representação",
+            _tr("cap_modo_label"),
             options=chaves_cap,
             index=chaves_cap.index(opts["cap_modo"]) if opts["cap_modo"] in chaves_cap else 0,
             format_func=lambda k: opcoes_cap[k],
             key=estado.key("cap_modo"),
         )
         opts["cap_tit"] = cp2.text_input(
-            "Título do gráfico capacitivo",
+            _tr("cap_tit_label"),
             value=str(opts["cap_tit"]),
             key=estado.key("cap_tit"),
         )
         opts["cap_leg"] = cp3.selectbox(
-            "Posição da legenda",
+            _tr("pos_legenda_label"),
             opcoes_leg_cap,
             index=opcoes_leg_cap.index(opts["cap_leg"]) if opts["cap_leg"] in opcoes_leg_cap else 0,
             key=estado.key("cap_leg"),
         )
 
         cp4, cp5, cp6 = st.columns(3)
-        opts["cap_logx"] = bool(cp4.checkbox("Eixo X logarítmico (Frequência)", value=bool(opts["cap_logx"]), key=estado.key("cap_logx")))
-        opts["cap_logy"] = bool(cp5.checkbox("Eixo Y logarítmico", value=bool(opts["cap_logy"]), key=estado.key("cap_logy")))
+        opts["cap_logx"] = bool(cp4.checkbox(_tr("chk_logx_freq"), value=bool(opts["cap_logx"]), key=estado.key("cap_logx")))
+        opts["cap_logy"] = bool(cp5.checkbox(_tr("chk_logy"), value=bool(opts["cap_logy"]), key=estado.key("cap_logy")))
         opts["cap_pot"] = bool(
-            cp6.checkbox("Frequência em 10ⁿ", value=bool(opts["cap_pot"]), disabled=not opts["cap_logx"], key=estado.key("cap_pot"))
+            cp6.checkbox(_tr("chk_freq_pot10"), value=bool(opts["cap_pot"]), disabled=not opts["cap_logx"], key=estado.key("cap_pot"))
         )
         estado.set("opts_subabas", opts)
 
         cap_disponivel = True
         if opts["cap_modo"] == "especifica" and not geometria.tem_area:
             cap_disponivel = False
-            st.info(
-                "ℹ️ Para visualizar **C'/A (µF/cm²)**, ative e preencha **Área ativa A (cm²)** no painel "
-                "superior **⚙️ Configuração da Análise, Geometria Opcional e Estilo Visual**."
-            )
+            st.info(_tr("info_cap_sem_area"))
         elif opts["cap_modo"] in ("dieletrica", "eps_real") and not geometria.permite_dieletrico:
             cap_disponivel = False
-            st.info(
-                "ℹ️ Para visualizar **ε'** e **ε' / tan δ**, ative e preencha **Área ativa A (cm²)** e "
-                "**Espessura d (nm)** no painel superior **⚙️ Configuração da Análise, Geometria Opcional e Estilo Visual**."
-            )
+            st.info(_tr("info_cap_sem_diel"))
         elif not geometria.tem_area or not geometria.permite_dieletrico:
-            st.caption(
-                "💡 Dica: informe Área A (cm²) e Espessura d (nm) no painel superior para habilitar C'/A e ε' diretamente neste gráfico."
-            )
+            st.caption(_tr("caption_dica_geometria"))
 
         if cap_disponivel:
-            fig_c = executar_com_aviso_ui(_fig_cap, contexto="geração do gráfico capacitivo", fallback=None)
+            fig_c = executar_com_aviso_ui(_fig_cap, contexto=_tr("ctx_fig_cap"), fallback=None)
             if fig_c is not None:
                 try:
                     st.pyplot(fig_c)
@@ -4071,49 +4265,46 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     else:
         ad1, ad2, ad3 = st.columns([1.5, 1.3, 0.9])
         opcoes_adm = {
-            "admitancia": "Admitância G e |B| (S)",
-            "condutancia": "Apenas Condutância G (S)",
-            "susceptancia": "Apenas Susceptância |B| (S)",
-            "sigma_ac": "Condutividade AC σ'_AC (S/m)",
+            "admitancia": _tr("adm_modo_admitancia"),
+            "condutancia": _tr("adm_modo_condutancia"),
+            "susceptancia": _tr("adm_modo_susceptancia"),
+            "sigma_ac": _tr("adm_modo_sigma_ac"),
         }
         chaves_adm = list(opcoes_adm.keys())
         opcoes_leg_adm = ["best", "upper left", "upper right", "lower left", "lower right", "center left", "center right"]
         opts["adm_modo"] = ad1.selectbox(
-            "Grandeza de admitância",
+            _tr("adm_modo_label"),
             options=chaves_adm,
             index=chaves_adm.index(opts["adm_modo"]) if opts["adm_modo"] in chaves_adm else 0,
             format_func=lambda k: opcoes_adm[k],
             key=estado.key("adm_modo"),
         )
         opts["adm_tit"] = ad2.text_input(
-            "Título do gráfico de admitância",
+            _tr("adm_tit_label"),
             value=str(opts["adm_tit"]),
             key=estado.key("adm_tit"),
         )
         opts["adm_leg"] = ad3.selectbox(
-            "Posição da legenda",
+            _tr("pos_legenda_label"),
             opcoes_leg_adm,
             index=opcoes_leg_adm.index(opts["adm_leg"]) if opts["adm_leg"] in opcoes_leg_adm else 0,
             key=estado.key("adm_leg"),
         )
 
         ad4, ad5, ad6 = st.columns(3)
-        opts["adm_logx"] = bool(ad4.checkbox("Eixo X logarítmico (Frequência)", value=bool(opts["adm_logx"]), key=estado.key("adm_logx")))
-        opts["adm_logy"] = bool(ad5.checkbox("Eixo Y logarítmico", value=bool(opts["adm_logy"]), key=estado.key("adm_logy")))
+        opts["adm_logx"] = bool(ad4.checkbox(_tr("chk_logx_freq"), value=bool(opts["adm_logx"]), key=estado.key("adm_logx")))
+        opts["adm_logy"] = bool(ad5.checkbox(_tr("chk_logy"), value=bool(opts["adm_logy"]), key=estado.key("adm_logy")))
         opts["adm_pot"] = bool(
-            ad6.checkbox("Frequência em 10ⁿ", value=bool(opts["adm_pot"]), disabled=not opts["adm_logx"], key=estado.key("adm_pot"))
+            ad6.checkbox(_tr("chk_freq_pot10"), value=bool(opts["adm_pot"]), disabled=not opts["adm_logx"], key=estado.key("adm_pot"))
         )
         estado.set("opts_subabas", opts)
 
         adm_disponivel = not (opts["adm_modo"] == "sigma_ac" and not geometria.permite_dieletrico)
         if not adm_disponivel:
-            st.info(
-                "ℹ️ Para calcular e plotar **σ'_AC (S/m)**, ative e preencha **Área ativa A (cm²)** e "
-                "**Espessura d (nm)** no painel superior **⚙️ Configuração da Análise, Geometria Opcional e Estilo Visual**."
-            )
+            st.info(_tr("info_adm_sem_diel"))
 
         if adm_disponivel:
-            fig_a = executar_com_aviso_ui(_fig_adm, contexto="geração do gráfico de admitância", fallback=None)
+            fig_a = executar_com_aviso_ui(_fig_adm, contexto=_tr("ctx_fig_adm"), fallback=None)
             if fig_a is not None:
                 try:
                     st.pyplot(fig_a)
@@ -4123,29 +4314,31 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
         df_adm_resumo = resumo_admitancia_impedancia(espectros_proc, incluir_sigma=geometria.permite_dieletrico)
         if not df_adm_resumo.empty:
-            st.markdown("#### Resumo Rápido de Admitância & Condutividade AC")
+            st.markdown(f"#### {_tr('titulo_resumo_adm')}")
             adm0 = df_adm_resumo.iloc[0]
             cards_adm: List[Tuple[str, Any]] = [
-                ("G BF (1º)", _fmt_metrica_unid(adm0["G_BF_S"], "S", usar_virgula)),
-                ("G AF (1º)", _fmt_metrica_unid(adm0["G_AF_S"], "S", usar_virgula)),
-                ("|B| AF (1º)", _fmt_metrica_unid(adm0["B_abs_AF_S"], "S", usar_virgula)),
+                (_tr("metrica_g_bf"), _fmt_metrica_unid(adm0["G_BF_S"], "S", usar_virgula)),
+                (_tr("metrica_g_af"), _fmt_metrica_unid(adm0["G_AF_S"], "S", usar_virgula)),
+                (_tr("metrica_b_af"), _fmt_metrica_unid(adm0["B_abs_AF_S"], "S", usar_virgula)),
             ]
             if geometria.permite_dieletrico and "sigma_ac_BF_S_m" in df_adm_resumo.columns:
                 cards_adm.append(
-                    ("σ'_AC BF (1º)", _fmt_metrica_unid(adm0["sigma_ac_BF_S_m"], "S/m", usar_virgula))
+                    (_tr("metrica_sigma_bf"), _fmt_metrica_unid(adm0["sigma_ac_BF_S_m"], "S/m", usar_virgula))
                 )
             linha_metricas(cards_adm, usar_virgula=usar_virgula)
+            rotulos_cols_adm = _rotulos_colunas_adm_ui()
             st.dataframe(
                 formatar_tabela_resumo_impedancia(df_adm_resumo, usar_virgula),
                 use_container_width=True,
                 hide_index=True,
+                column_config={c: rotulos_cols_adm[c] for c in df_adm_resumo.columns if c in rotulos_cols_adm},
             )
             botao_download_csv(
                 df_adm_resumo,
                 "Resumo_Admitancia_Solartron",
                 cfg_efetivo,
                 estado.key("csv_adm"),
-                label="📊 Baixar Resumo de Admitância (.CSV)",
+                label=_tr("btn_dl_adm"),
             )
 
     # Exportação consolidada `.zip` em memória
@@ -4161,6 +4354,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         opcoes_parser=entrada.opcoes,
         opts=opts,
         cfg_efetivo=cfg_efetivo,
+        idioma=str(st.session_state.get("idioma", DEFAULT_LOCALE)),
     )
 
     def _construir_zip() -> bytes:
@@ -4217,8 +4411,8 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         _construir_zip,
         assinatura=assinatura,
         nome_arquivo=f"Pacote_Impedancia_{nome_seguro_arquivo(espectros_proc[0]['label'])}.zip",
-        label_gerar="📦 Gerar Pacote Consolidado de Impedância (.ZIP)",
-        label_baixar="📥 Baixar Pacote de Impedância (.ZIP)",
+        label_gerar=_tr("btn_gerar_zip"),
+        label_baixar=_tr("btn_dl_zip"),
     )
 
 

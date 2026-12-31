@@ -57,6 +57,7 @@ from core.eis_core import (
     validar_kramers_kronig,
 )
 from core.parsers import OpcoesParser, exibir_diagnostico_leitura
+from core.i18n import DEFAULT_LOCALE, t
 from core.upload_store import (
     obter_bool_sessao,
     obter_indice_opcao_sessao,
@@ -163,6 +164,7 @@ def _assinatura_zip_eisq(
     notacao_pot: bool,
     flag_zim: Optional[bool],
     opcoes_parser: Optional[Any],
+    idioma: str = DEFAULT_LOCALE,
 ) -> str:
     """Assinatura determinística do pacote .zip (conteúdo, parser, séries e todas as chaves de `cfg_efetivo`)."""
     cfg_ord = {str(k): cfg_efetivo[k] for k in sorted(cfg_efetivo.keys(), key=str)}
@@ -196,6 +198,7 @@ def _assinatura_zip_eisq(
             repr(flag_zim),
             repr(opts_tok),
             cfg_hash,
+            str(idioma),
         ]
     )
     return hashlib.sha1(assin_raw.encode("utf-8")).hexdigest()[:16]
@@ -378,7 +381,13 @@ def _fmt_num_seguro(v: Any, casas: int, usar_virgula: bool) -> str:
     return fmt_num(fv, casas, usar_virgula)
 
 
-def _formatar_resumo_tabela(df_raw: pd.DataFrame, usar_virgula: bool) -> pd.DataFrame:
+def _formatar_resumo_tabela(
+    df_raw: pd.DataFrame,
+    usar_virgula: bool,
+    *,
+    sim_txt: str = "✅ Sim",
+    nao_txt: str = "⚠️ Não",
+) -> pd.DataFrame:
     """Cria visão legível da tabela consolidada respeitando separador decimal de exibição."""
     if df_raw.empty:
         return df_raw
@@ -390,7 +399,7 @@ def _formatar_resumo_tabela(df_raw: pd.DataFrame, usar_virgula: bool) -> pd.Data
     out["Amostra"] = _col("Amostra", "")
     out["Condição"] = _col("Condicao", "")
     out["Tensão/Ampl."] = _col("Tensao_Amplitude", "")
-    out["KK Válido"] = _col("KK_valido", False).map(lambda v: "✅ Sim" if bool(v) else "⚠️ Não")
+    out["KK Válido"] = _col("KK_valido", False).map(lambda v: sim_txt if bool(v) else nao_txt)
     out["KK RMS (%)"] = _col("KK_RMS_total_pct").map(lambda v: _fmt_num_seguro(v, 2, usar_virgula))
     out["Pts > Tol."] = _col("KK_n_fora", 0)
     out["Modelo EEC"] = _col("Modelo_EEC", "—")
@@ -785,20 +794,23 @@ def get_batch_spec() -> Any:
     )
 
 
+def _tr(chave_tr: str, **kwargs: Any) -> str:
+    idioma = st.session_state.get("idioma", DEFAULT_LOCALE)
+    return t(f"addons.eis_quantitativo.{chave_tr}", lang=idioma, **kwargs)
+
+
 def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     usar_virgula = bool(cfg_plot.get("usar_virgula", True))
 
     cabecalho_secao(
-        "Análise Quantitativa de EIS — Kramers-Kronig & Ajuste de Circuito Equivalente (EEC)",
-        "Carregue arquivos CSV/tabulares de impedância. O módulo normaliza colunas e sinal de -Z'', "
-        "valida consistência causal via circuito Voigt (Linear KK), ajusta circuitos equivalentes via CNLS "
-        "e gera gráficos separados por amostra no padrão OriginPro.",
+        _tr("cabecalho_titulo"),
+        _tr("cabecalho_descricao"),
         icone="🔬",
     )
 
     entrada = painel_entrada(
         _KEY,
-        "Carregar arquivos EIS (.csv, .txt, .dat, .z) — múltiplos arquivos",
+        _tr("uploader_label"),
         tipos=("csv", "txt", "dat", "z"),
         multiplos=True,
         key_uploader=chave(_KEY, "uploader"),
@@ -818,35 +830,45 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     if not pares_vinc:
         _podar_estado_eisq(limpar_tudo=True)
         publicar_espectros_eis_ui(_ID_SHARE_EISQ, f"{ICON} {TITLE}", [])
-        msg_sem_dados("Carregue um ou mais espectros EIS (.csv) acima para iniciar a análise quantitativa.")
+        msg_sem_dados(_tr("sem_dados_msg"))
         return
 
-    with st.expander("⚙️ Configuração da Leitura, Kramers-Kronig, Circuito Equivalente e Gráficos", expanded=True):
+    with st.expander(_tr("expander_config"), expanded=True):
         c1, c2, c3 = st.columns([1.6, 1.1, 1.1])
         opcoes_modelos_eec = list(MODELOS_EEC.keys())
+        rotulos_modelos_eec = {
+            "randles_c": _tr("modelo_randles_c"),
+            "randles_cpe": _tr("modelo_randles_cpe"),
+            "two_arcs_cpe": _tr("modelo_two_arcs_cpe"),
+        }
         opcoes_peso_eec = list(MODOS_PESO_EEC)
+        rotulos_peso_eec = {
+            "modulus": _tr("peso_modulus"),
+            "unitario": _tr("peso_unitario"),
+            "escala_max": _tr("peso_escala_max"),
+        }
         modelo_eec = c1.selectbox(
-            "Topologia de Circuito Equivalente (EEC)",
+            _tr("modelo_eec_label"),
             options=opcoes_modelos_eec,
             index=obter_indice_opcao_sessao(st.session_state, "eisq", "modelo_eec", opcoes_modelos_eec, 1),
-            format_func=lambda k: MODELOS_EEC[k]["rotulo"],
+            format_func=lambda k: rotulos_modelos_eec.get(k, MODELOS_EEC[k]["rotulo"]),
             key=chave(_KEY, "modelo_eec"),
         )
         modo_peso = c2.selectbox(
-            "Ponderação do ajuste (CNLS)",
+            _tr("modo_peso_label"),
             options=opcoes_peso_eec,
             index=obter_indice_opcao_sessao(st.session_state, "eisq", "modo_peso", opcoes_peso_eec, 0),
-            format_func=lambda k: ROTULOS_PESO_EEC[k],
+            format_func=lambda k: rotulos_peso_eec.get(k, ROTULOS_PESO_EEC[k]),
             key=chave(_KEY, "modo_peso"),
         )
         sinal_opcoes = {
-            "auto": "Automático (mantém -Z'' > 0)",
-            "inverter": "Inverter sinal de Z''",
-            "manter": "Manter sinal bruto de Z''",
+            "auto": _tr("sinal_auto"),
+            "inverter": _tr("sinal_inverter"),
+            "manter": _tr("sinal_manter"),
         }
         opcoes_sinal_eisq = list(sinal_opcoes.keys())
         sinal_sel = c3.selectbox(
-            "Convenção de Z''",
+            _tr("convencao_zim_label"),
             options=opcoes_sinal_eisq,
             index=obter_indice_opcao_sessao(st.session_state, "eisq", "sinal_zim", opcoes_sinal_eisq, 0),
             format_func=lambda k: sinal_opcoes[k],
@@ -857,7 +879,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         k1, k2, k3, k4 = st.columns(4)
         tolerancia_kk = float(
             k1.number_input(
-                "Tolerância KK (%)",
+                _tr("tol_kk_label"),
                 min_value=0.1,
                 max_value=25.0,
                 value=float(obter_numero_sessao(st.session_state, "eisq", "tol_kk", 2.0, min_val=0.1, max_val=25.0, tipo=float)),
@@ -868,14 +890,14 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
         incluir_ind_kk = bool(
             k2.checkbox(
-                "Termo L em série no KK",
+                _tr("chk_kk_ind"),
                 value=obter_bool_sessao(st.session_state, "eisq", "kk_ind", True),
                 key=chave(_KEY, "kk_ind"),
             )
         )
         incluir_cap_kk = bool(
             k3.checkbox(
-                "Termo 1/(jωC) em série no KK",
+                _tr("chk_kk_cap"),
                 value=obter_bool_sessao(st.session_state, "eisq", "kk_cap", True),
                 key=chave(_KEY, "kk_cap"),
             )
@@ -887,52 +909,76 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         salvar_param_sessao(st.session_state, "eisq", "kk_ind", bool(incluir_ind_kk))
         salvar_param_sessao(st.session_state, "eisq", "kk_cap", bool(incluir_cap_kk))
         restringir_freq = bool(
-            k4.checkbox("Restringir faixa log₁₀(f)", value=False, key=chave(_KEY, "usar_faixa_f"))
+            k4.checkbox(_tr("chk_restringir_freq"), value=False, key=chave(_KEY, "usar_faixa_f"))
         )
 
         faixa_log_f: Optional[Tuple[float, float]] = None
         if restringir_freq:
             f_col1, f_col2 = st.columns(2)
-            f_lo = float(f_col1.number_input("log₁₀(f) mínimo", value=-2.0, step=0.2, key=chave(_KEY, "f_min")))
-            f_hi = float(f_col2.number_input("log₁₀(f) máximo", value=6.0, step=0.2, key=chave(_KEY, "f_max")))
+            f_lo = float(f_col1.number_input(_tr("f_min_label"), value=-2.0, step=0.2, key=chave(_KEY, "f_min")))
+            f_hi = float(f_col2.number_input(_tr("f_max_label"), value=6.0, step=0.2, key=chave(_KEY, "f_max")))
             if f_hi <= f_lo:
                 publicar_espectros_eis_ui(_ID_SHARE_EISQ, f"{ICON} {TITLE}", [])
-                msg_aviso("Faixa log₁₀(f) inválida: o máximo deve ser maior que o mínimo.")
+                msg_aviso(_tr("aviso_faixa_invalida"))
                 return
             faixa_log_f = (f_lo, f_hi)
 
         g1, g2, g3, g4 = st.columns(4)
-        aspecto_1_1 = bool(g1.checkbox("Nyquist aspect ratio 1:1", value=True, key=chave(_KEY, "aspect_1_1")))
+        aspecto_1_1 = bool(g1.checkbox(_tr("chk_aspecto_1_1"), value=True, key=chave(_KEY, "aspect_1_1")))
         unificar_limites = bool(
-            g2.checkbox("Unificar limites entre amostras (Nyquist)", value=False, key=chave(_KEY, "unif_lim"))
+            g2.checkbox(_tr("chk_unificar_limites"), value=False, key=chave(_KEY, "unif_lim"))
         )
         mostrar_ajuste_plots = bool(
-            g3.checkbox("Sobrepor curva ajustada", value=True, key=chave(_KEY, "show_fit"))
+            g3.checkbox(_tr("chk_mostrar_ajuste"), value=True, key=chave(_KEY, "show_fit"))
         )
         notacao_pot = bool(
-            g4.checkbox("Ticks de freq. como 10ⁿ (Bode)", value=True, key=chave(_KEY, "not_pot"))
+            g4.checkbox(_tr("chk_notacao_pot"), value=True, key=chave(_KEY, "not_pot"))
         )
 
         p1, p2 = st.columns([1.4, 1.0])
         opcoes_presets_eisq = list(PRESETS_VISUALIZACAO.keys())
+        rotulos_presets_eisq = {
+            "sidebar_global": _tr("preset_sidebar_global"),
+            "artigo_nature_okabe": _tr("preset_artigo_nature_okabe"),
+            "artigo_duplo_tol": _tr("preset_artigo_duplo_tol"),
+            "tese_abnt": _tr("preset_tese_abnt"),
+            "apresentacao_slides": _tr("preset_apresentacao_slides"),
+            "impressao_pb": _tr("preset_impressao_pb"),
+        }
+        desc_presets_eisq = {
+            "sidebar_global": _tr("preset_desc_sidebar_global"),
+            "artigo_nature_okabe": _tr("preset_desc_artigo_nature_okabe"),
+            "artigo_duplo_tol": _tr("preset_desc_artigo_duplo_tol"),
+            "tese_abnt": _tr("preset_desc_tese_abnt"),
+            "apresentacao_slides": _tr("preset_desc_apresentacao_slides"),
+            "impressao_pb": _tr("preset_desc_impressao_pb"),
+        }
         idx_preset_eisq = obter_indice_opcao_sessao(st.session_state, "eisq", "preset_vis", opcoes_presets_eisq, 0)
         preset_help_key = st.session_state.get(chave(_KEY, "preset_vis"), opcoes_presets_eisq[idx_preset_eisq])
         preset_id = p1.selectbox(
-            "Preset de Visualização e Exportação",
+            _tr("preset_vis_label"),
             options=opcoes_presets_eisq,
             index=idx_preset_eisq,
-            format_func=lambda k: PRESETS_VISUALIZACAO[k].nome,
-            help=PRESETS_VISUALIZACAO[preset_help_key].descricao
+            format_func=lambda k: rotulos_presets_eisq.get(k, PRESETS_VISUALIZACAO[k].nome),
+            help=desc_presets_eisq.get(preset_help_key, PRESETS_VISUALIZACAO[preset_help_key].descricao)
             if preset_help_key in PRESETS_VISUALIZACAO
             else "",
             key=chave(_KEY, "preset_vis"),
         )
         opcoes_paleta = ["_preset_"] + list(PALETAS_CORES.keys())
+        rotulos_paletas_eisq = {
+            "_preset_": _tr("paleta_auto_preset"),
+            "origin_classico": _tr("paleta_origin_classico"),
+            "okabe_ito": _tr("paleta_okabe_ito"),
+            "tol_bright": _tr("paleta_tol_bright"),
+            "tol_muted": _tr("paleta_tol_muted"),
+            "grayscale_pub": _tr("paleta_grayscale_pub"),
+        }
         pal_sel = p2.selectbox(
-            "Paleta de Cores (Daltonismo / Contraste)",
+            _tr("paleta_label"),
             options=opcoes_paleta,
             index=obter_indice_opcao_sessao(st.session_state, "eisq", "preset_pal", opcoes_paleta, 0),
-            format_func=lambda k: "Automática do Preset" if k == "_preset_" else ROTULOS_PALETAS[k],
+            format_func=lambda k: rotulos_paletas_eisq.get(k, ROTULOS_PALETAS.get(k, k)),
             key=chave(_KEY, "preset_pal"),
         )
         salvar_param_sessao(st.session_state, "eisq", "preset_vis", str(preset_id))
@@ -964,7 +1010,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 exibir_diagnostico_leitura(entrada.slot_diag, esp.leitura_meta, arq.name)
                 diag_mostrado = True
         except Exception as exc:  # noqa: BLE001
-            msg_erro_leitura(arq.name, exc, contexto="espectro EIS")
+            msg_erro_leitura(arq.name, exc, contexto=_tr("ctx_espectro_eis"))
 
     if not espectros:
         _podar_estado_eisq(limpar_tudo=True)
@@ -972,11 +1018,8 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         return
 
     # Edição de metadados inferidos (amostra, condição/gás, tensão/amplitude)
-    with st.expander("🏷️ Metadados Inferidos (editáveis por arquivo)", expanded=True):
-        st.caption(
-            "Os gráficos de Nyquist agrupam automaticamente por **Amostra**, sobrepondo apenas as "
-            "**Condições** daquela amostra. Edite os campos abaixo se o nome do arquivo não seguir o padrão."
-        )
+    with st.expander(_tr("expander_metadados"), expanded=True):
+        st.caption(_tr("caption_metadados"))
         df_meta_in = pd.DataFrame(
             [
                 {
@@ -1009,13 +1052,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             num_rows="fixed",
             disabled=["Arquivo", "Pontos", "Colunas mapeadas"],
             column_config={
-                "Ativo": st.column_config.CheckboxColumn("Ativo", default=True),
-                "Arquivo": st.column_config.TextColumn("Arquivo"),
-                "Amostra": st.column_config.TextColumn("Amostra"),
-                "Condição / Gás": st.column_config.TextColumn("Condição / Gás"),
-                "Tensão / Amplitude": st.column_config.TextColumn("Tensão / Amplitude"),
-                "Pontos": st.column_config.NumberColumn("Pontos", format="%d"),
-                "Colunas mapeadas": st.column_config.TextColumn("Colunas mapeadas"),
+                "Ativo": st.column_config.CheckboxColumn(_tr("col_ativo"), default=True),
+                "Arquivo": st.column_config.TextColumn(_tr("col_arquivo")),
+                "Amostra": st.column_config.TextColumn(_tr("col_amostra")),
+                "Condição / Gás": st.column_config.TextColumn(_tr("col_condicao_gas")),
+                "Tensão / Amplitude": st.column_config.TextColumn(_tr("col_tensao_amplitude")),
+                "Pontos": st.column_config.NumberColumn(_tr("col_pontos"), format="%d"),
+                "Colunas mapeadas": st.column_config.TextColumn(_tr("col_colunas_mapeadas")),
             },
         )
 
@@ -1043,7 +1086,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         st.session_state.pop("eisq_zip_cache", None)
         limpar_estado_controle_series(chave(_KEY, "series"))
         publicar_espectros_eis_ui(_ID_SHARE_EISQ, f"{ICON} {TITLE}", [])
-        msg_aviso("Nenhum espectro marcado como ativo na tabela de metadados.")
+        msg_aviso(_tr("aviso_nenhum_ativo"))
         return
 
     # Execução KK + EEC com isolamento de falhas
@@ -1063,7 +1106,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             analises.append(an)
             extras_analises.append(ext_e)
         except Exception as exc:  # noqa: BLE001
-            msg_erro_leitura(esp.metadados.arquivo, exc, contexto="análise KK/EEC")
+            msg_erro_leitura(esp.metadados.arquivo, exc, contexto=_tr("ctx_analise_kk_eec"))
 
     if not analises:
         publicar_espectros_eis_ui(_ID_SHARE_EISQ, f"{ICON} {TITLE}", [])
@@ -1094,7 +1137,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         for av in an.avisos:
             avisos_unicos.append(f"**{ident}**: {av}")
     if avisos_unicos:
-        with st.expander(f"⚠️ Avisos de Validação KK e Ajuste EEC ({len(avisos_unicos)})", expanded=True):
+        with st.expander(_tr("expander_avisos_kk_eec", qtd=len(avisos_unicos)), expanded=True):
             for av in avisos_unicos:
                 st.warning(av)
 
@@ -1158,17 +1201,38 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     n_amostras = len({a.espectro.metadados.amostra for a in analises_ord})
     linha_metricas(
         [
-            ("Espectros analisados", len(analises_ord)),
-            ("Amostras distintas", n_amostras),
-            ("KK dentro da tolerância", f"{n_ok_kk}/{len(analises_ord)}"),
-            ("EEC convergidos", f"{n_conv}/{len(analises_ord)}"),
+            (_tr("metrica_espectros"), len(analises_ord)),
+            (_tr("metrica_amostras"), n_amostras),
+            (_tr("metrica_kk_ok"), f"{n_ok_kk}/{len(analises_ord)}"),
+            (_tr("metrica_eec_conv"), f"{n_conv}/{len(analises_ord)}"),
         ],
         usar_virgula=usar_virgula,
     )
 
     df_params_raw = tabela_parametros_consolidados(analises_ord)
-    st.markdown("#### 📋 Parâmetros Ajustados (EEC) e Validação Kramers-Kronig")
-    st.dataframe(_formatar_resumo_tabela(df_params_raw, usar_virgula), use_container_width=True, hide_index=True)
+    st.markdown(f"#### {_tr('titulo_tabela_params')}")
+    df_params_vis = _formatar_resumo_tabela(
+        df_params_raw,
+        usar_virgula,
+        sim_txt=_tr("kk_sim"),
+        nao_txt=_tr("kk_nao"),
+    )
+    st.dataframe(
+        df_params_vis,
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "Amostra": _tr("col_amostra"),
+            "Condição": _tr("col_condicao"),
+            "Tensão/Ampl.": _tr("col_tensao_ampl"),
+            "KK Válido": _tr("col_kk_valido"),
+            "KK RMS (%)": _tr("col_kk_rms"),
+            "Pts > Tol.": _tr("col_pts_fora_tol"),
+            "Modelo EEC": _tr("col_modelo_eec"),
+            "Convergiu": _tr("col_convergiu"),
+            "χ² red.": _tr("col_chi2_red"),
+        },
+    )
 
     c_dl1, c_dl2 = st.columns(2)
     with c_dl1:
@@ -1177,7 +1241,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             "Parametros_EIS_EEC_KK_Consolidados",
             cfg_efetivo,
             chave(_KEY, "dl_params"),
-            label="📊 Baixar Tabela de Parâmetros (.CSV)",
+            label=_tr("btn_dl_params_csv"),
         )
     with c_dl2:
         assin_zip = _assinatura_zip_eisq(
@@ -1196,13 +1260,14 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             notacao_pot=notacao_pot,
             flag_zim=flag_zim,
             opcoes_parser=entrada.opcoes,
+            idioma=str(st.session_state.get("idioma", DEFAULT_LOCALE)),
         )
         cache_zip = st.session_state.get("eisq_zip_cache")
         if cache_zip and cache_zip[0] != assin_zip:
             st.session_state.pop("eisq_zip_cache", None)
             cache_zip = None
 
-        if st.button("📦 Gerar Pacote Consolidado (.ZIP)", key=chave(_KEY, "btn_zip"), use_container_width=True):
+        if st.button(_tr("btn_gerar_zip"), key=chave(_KEY, "btn_zip"), use_container_width=True):
             try:
                 pacote_bytes = exportar_pacote_zip_eis(
                     analises_ord,
@@ -1220,11 +1285,11 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 )
                 cache_zip = st.session_state["eisq_zip_cache"]
             except Exception as exc:  # noqa: BLE001
-                msg_aviso(f"Não foi possível montar o pacote .zip: {type(exc).__name__}: {exc}")
+                msg_aviso(_tr("aviso_erro_zip", erro=f"{type(exc).__name__}: {exc}"))
 
         if cache_zip:
             st.download_button(
-                "📥 Baixar Pacote Completo EIS (.ZIP — CSVs + Figuras)",
+                _tr("btn_dl_zip"),
                 data=cache_zip[1],
                 file_name=cache_zip[2],
                 mime="application/zip",
@@ -1238,10 +1303,16 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         "📉 Bode Comparativo",
         "🧪 Resíduos KK & Ajuste",
     )
+    rotulos_subabas_eisq = {
+        _SUBABAS_EISQ[0]: _tr("subaba_nyquist"),
+        _SUBABAS_EISQ[1]: _tr("subaba_bode"),
+        _SUBABAS_EISQ[2]: _tr("subaba_residuos"),
+    }
     subaba_eisq = seletor_abas_lazy(
         _SUBABAS_EISQ,
         key=chave(_KEY, "subaba_vis"),
-        label="Visualização EIS Quantitativo",
+        label=_tr("label_subabas"),
+        format_func=lambda s: rotulos_subabas_eisq.get(s, s),
     )
 
     if subaba_eisq == _SUBABAS_EISQ[0]:
@@ -1256,7 +1327,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
         try:
             for idx_am, (amostra_nome, fig_nyq) in enumerate(figs_nyq.items()):
-                st.markdown(f"**Amostra: `{amostra_nome}`**")
+                st.markdown(_tr("titulo_amostra_nyquist", amostra=amostra_nome))
                 st.pyplot(fig_nyq)
                 botao_download_figura(
                     fig_nyq,
@@ -1273,14 +1344,14 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         chave_bode = chave(_KEY, "bode_sel_ch", sig_bode)
         _podar_estado_eisq(manter_bode=chave_bode)
         sel_bode = st.multiselect(
-            "Selecionar amostras/condições para comparar no Bode",
+            _tr("sel_bode_label"),
             options=chaves_ord,
             default=chaves_ord,
             format_func=lambda ch: f"{rotulos_mapa_bode.get(ch, ch)} [{por_chave_eisq[ch].espectro.metadados.arquivo}]",
             key=chave_bode,
         )
         if not sel_bode:
-            msg_aviso("Selecione ao menos um espectro para gerar o diagrama de Bode.")
+            msg_aviso(_tr("aviso_bode_vazio"))
         else:
             fig_bode = plotar_bode_comparativo(
                 [por_chave_eisq[ch] for ch in sel_bode],
@@ -1301,7 +1372,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         if key_res in st.session_state and st.session_state[key_res] not in chaves_ord:
             st.session_state.pop(key_res, None)
         ch_sel_ui = st.selectbox(
-            "Selecionar espectro para diagnóstico de resíduos",
+            _tr("sel_residuos_label"),
             options=chaves_ord,
             format_func=lambda ch: (
                 f"{rotulos_mapa_bode.get(ch, ch)} "
@@ -1318,9 +1389,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             key_res_modo,
             an_sel.ajuste is not None,
         )
-        rot_modo = {"ambos": "KK + Ajuste EEC", "kk": "Somente Kramers-Kronig", "ajuste": "Somente Ajuste EEC"}
+        rot_modo = {
+            "ambos": _tr("modo_res_ambos"),
+            "kk": _tr("modo_res_kk"),
+            "ajuste": _tr("modo_res_ajuste"),
+        }
         modo_res = st.radio(
-            "Resíduos exibidos",
+            _tr("radio_residuos_label"),
             options=opcoes_modo,
             horizontal=True,
             format_func=lambda m: rot_modo[m],
@@ -1331,7 +1406,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             cfg_efetivo,
             modo=modo_res,
             notacao_potencia_freq=notacao_pot,
-            titulo=f"Diagnóstico de Resíduos — {rot_sel_custom}" if rot_sel_custom else None,
+            titulo=_tr("titulo_diag_residuos", rotulo=rot_sel_custom) if rot_sel_custom else None,
         )
         try:
             st.pyplot(fig_res)
@@ -1346,7 +1421,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             plt.close(fig_res)
 
         if an_sel.kk.n_pontos_fora > 0:
-            st.markdown(f"**Pontos fora da tolerância KK (±{an_sel.kk.tolerancia_pct:g}%):**")
+            st.markdown(_tr("titulo_pts_fora_kk", tol=f"{an_sel.kk.tolerancia_pct:g}"))
             df_pts_fora = pd.DataFrame(
                 {
                     "Freq (Hz)": an_sel.kk.freq[an_sel.kk.mascara_fora_tolerancia],
