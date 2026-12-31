@@ -40,6 +40,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from core.estilo import aplicar_estilo_figura, aplicar_estilo_origin, legenda_origin
+from core.i18n import DEFAULT_LOCALE, t
 from core.parsers import (
     OpcoesParser,
     ResultadoLeituraTabela,
@@ -101,6 +102,28 @@ def msg_erro_leitura(nome_arquivo: str, exc: BaseException, contexto: str = "") 
     from core.ui import msg_erro_leitura as _msg_erro_leitura  # noqa: PLC0415
 
     _msg_erro_leitura(nome_arquivo, exc, contexto=contexto)
+
+
+_TITULO_PADRAO_METADADOS = "🏷️ Metadados Inferidos (editáveis por arquivo)"
+_LABEL_GERAR_ZIP_PADRAO = "📦 Gerar Pacote Consolidado (.ZIP)"
+_LABEL_BAIXAR_ZIP_PADRAO = "📥 Baixar Pacote (.ZIP)"
+_CONTEXTO_ERRO_TABULAR_PADRAO = "arquivo tabular"
+
+
+def _idioma_ativo(st_mod: Any = None) -> str:
+    """Lê o idioma ativo em `session_state['idioma']` com fallback para `DEFAULT_LOCALE`."""
+    try:
+        alvo = _obter_streamlit() if st_mod is None else st_mod
+        estado = getattr(alvo, "session_state", None)
+        if isinstance(estado, Mapping):
+            return str(estado.get("idioma", DEFAULT_LOCALE) or DEFAULT_LOCALE)
+    except Exception:
+        pass
+    return DEFAULT_LOCALE
+
+
+def _tr(chave_tr: str, st_mod: Any = None, **kwargs: Any) -> str:
+    return t(f"core.addon_utils.{chave_tr}", lang=_idioma_ativo(st_mod), **kwargs)
 
 
 # ==============================================================================
@@ -901,7 +924,12 @@ def editar_metadados_ui(
             del estado._store[k]
 
     st_mod = _obter_streamlit()
-    with st_mod.expander(titulo, expanded=expanded):
+    titulo_efetivo = (
+        _tr("meta_expander_title", st_mod)
+        if titulo == _TITULO_PADRAO_METADADOS
+        else titulo
+    )
+    with st_mod.expander(titulo_efetivo, expanded=expanded):
         df_ed = st_mod.data_editor(
             df_in,
             key=chave_ed,
@@ -910,11 +938,11 @@ def editar_metadados_ui(
             num_rows="fixed",
             disabled=desabilitadas,
             column_config={
-                "Ativo": st_mod.column_config.CheckboxColumn("Ativo", default=True),
-                "Arquivo": st_mod.column_config.TextColumn("Arquivo"),
-                "Amostra": st_mod.column_config.TextColumn("Amostra"),
-                "Condição": st_mod.column_config.TextColumn("Condição"),
-                "Parâmetros": st_mod.column_config.TextColumn("Parâmetros"),
+                "Ativo": st_mod.column_config.CheckboxColumn(_tr("meta_col_active", st_mod), default=True),
+                "Arquivo": st_mod.column_config.TextColumn(_tr("meta_col_file", st_mod)),
+                "Amostra": st_mod.column_config.TextColumn(_tr("meta_col_sample", st_mod)),
+                "Condição": st_mod.column_config.TextColumn(_tr("meta_col_condition", st_mod)),
+                "Parâmetros": st_mod.column_config.TextColumn(_tr("meta_col_params", st_mod)),
             },
         )
 
@@ -990,15 +1018,31 @@ def seletor_preset_ui(
     else:
         c1, c2 = alvo, None
 
+    nomes_presets_ui: Dict[str, str] = {
+        "sidebar_global": _tr("preset_name_sidebar_global", st_mod),
+        "artigo_nature_okabe": _tr("preset_name_artigo_nature_okabe", st_mod),
+        "artigo_duplo_tol": _tr("preset_name_artigo_duplo_tol", st_mod),
+        "tese_abnt": _tr("preset_name_tese_abnt", st_mod),
+        "apresentacao_slides": _tr("preset_name_apresentacao_slides", st_mod),
+        "impressao_pb": _tr("preset_name_impressao_pb", st_mod),
+    }
+    desc_presets_ui: Dict[str, str] = {
+        "sidebar_global": _tr("preset_desc_sidebar_global", st_mod),
+        "artigo_nature_okabe": _tr("preset_desc_artigo_nature_okabe", st_mod),
+        "artigo_duplo_tol": _tr("preset_desc_artigo_duplo_tol", st_mod),
+        "tese_abnt": _tr("preset_desc_tese_abnt", st_mod),
+        "apresentacao_slides": _tr("preset_desc_apresentacao_slides", st_mod),
+        "impressao_pb": _tr("preset_desc_impressao_pb", st_mod),
+    }
     kwargs_preset: Dict[str, Any] = {
         "options": opcoes_presets,
-        "format_func": lambda k: PRESETS_VISUALIZACAO[k].nome,
-        "help": PRESETS_VISUALIZACAO[preset_atual].descricao,
+        "format_func": lambda k: nomes_presets_ui.get(k, PRESETS_VISUALIZACAO[k].nome),
+        "help": desc_presets_ui.get(preset_atual, PRESETS_VISUALIZACAO[preset_atual].descricao),
         "key": estado.key("preset_vis"),
     }
     if not estado.has("preset_vis"):
         kwargs_preset["index"] = opcoes_presets.index(preset_atual)
-    preset_id = c1.selectbox("Preset de Visualização e Exportação", **kwargs_preset)
+    preset_id = c1.selectbox(_tr("preset_select_label", st_mod), **kwargs_preset)
     if store_alvo is not None:
         salvar_param_sessao(store_alvo, ns_preset, "preset_vis", str(preset_id))
 
@@ -1006,14 +1050,22 @@ def seletor_preset_ui(
     if mostrar_paleta and c2 is not None:
         if estado.has("preset_pal") and estado.get("preset_pal") not in opcoes_pal:
             estado.pop("preset_pal", None)
+        rotulos_paletas_ui: Dict[str, str] = {
+            "_preset_": _tr("palette_auto_from_preset", st_mod),
+            "origin_classico": _tr("palette_origin_classico", st_mod),
+            "okabe_ito": _tr("palette_okabe_ito", st_mod),
+            "tol_bright": _tr("palette_tol_bright", st_mod),
+            "tol_muted": _tr("palette_tol_muted", st_mod),
+            "grayscale_pub": _tr("palette_grayscale_pub", st_mod),
+        }
         kwargs_pal: Dict[str, Any] = {
             "options": opcoes_pal,
-            "format_func": lambda k: "Automática do Preset" if k == "_preset_" else ROTULOS_PALETAS[k],
+            "format_func": lambda k: rotulos_paletas_ui.get(k, ROTULOS_PALETAS.get(k, k)),
             "key": estado.key("preset_pal"),
         }
         if not estado.has("preset_pal"):
             kwargs_pal["index"] = 0
-        pal_sel = c2.selectbox("Paleta de Cores", **kwargs_pal)
+        pal_sel = c2.selectbox(_tr("palette_select_label", st_mod), **kwargs_pal)
         if store_alvo is not None:
             salvar_param_sessao(store_alvo, ns_preset, "preset_pal", str(pal_sel))
         pal_override = None if pal_sel == "_preset_" else pal_sel
@@ -1086,10 +1138,20 @@ def render_botao_exportacao_zip(
         cache = None
 
     st_mod = _obter_streamlit()
-    if st_mod.button(label_gerar, key=estado.key("btn", key_sufixo), use_container_width=True):
+    label_gerar_efetivo = (
+        _tr("zip_generate_button", st_mod)
+        if label_gerar == _LABEL_GERAR_ZIP_PADRAO
+        else label_gerar
+    )
+    label_baixar_efetivo = (
+        _tr("zip_download_button", st_mod)
+        if label_baixar == _LABEL_BAIXAR_ZIP_PADRAO
+        else label_baixar
+    )
+    if st_mod.button(label_gerar_efetivo, key=estado.key("btn", key_sufixo), use_container_width=True):
         zip_bytes = executar_com_aviso_ui(
             construtor_zip,
-            contexto="geração do pacote .zip",
+            contexto=_tr("zip_generate_context", st_mod),
             fallback=None,
         )
         if zip_bytes is not None:
@@ -1098,7 +1160,7 @@ def render_botao_exportacao_zip(
 
     if cache:
         st_mod.download_button(
-            label_baixar,
+            label_baixar_efetivo,
             data=cache[1],
             file_name=cache[2],
             mime="application/zip",
@@ -1122,17 +1184,18 @@ def executar_com_aviso_ui(
     Executa `fn(*args, **kwargs)` exibindo aviso/erro amigável no Streamlit em
     caso de falha, sem derrubar a aba nem o restante da aplicação.
     """
-    prefixo = f"Durante {contexto}: " if contexto else ""
     try:
         return fn(*args, **kwargs)
     except (ValueError, KeyError, ZeroDivisionError) as exc:
+        prefixo = _tr("error_during_prefix", contexto=contexto) if contexto else ""
         msg_aviso(f"{prefixo}{exc}")
         return fallback
     except Exception as exc:  # noqa: BLE001
         st_mod = _obter_streamlit()
+        prefixo = _tr("error_during_prefix", st_mod, contexto=contexto) if contexto else ""
         st_mod.error(f"{prefixo}{type(exc).__name__}: {exc}")
         if mostrar_detalhes:
-            with st_mod.expander("🔍 Ver detalhes técnicos", expanded=False):
+            with st_mod.expander(_tr("technical_details_expander", st_mod), expanded=False):
                 st_mod.code(traceback.format_exc(), language="python")
         return fallback
 
@@ -1163,5 +1226,10 @@ def ler_arquivos_flexiveis_ui(
                 exibir_diagnostico_leitura(entrada.slot_diag, tab.meta_leitura, str(arq.name))
                 diag_exibido = True
         except Exception as exc:  # noqa: BLE001
-            msg_erro_leitura(str(arq.name), exc, contexto=contexto_erro)
+            ctx_efetivo = (
+                _tr("default_tabular_context")
+                if contexto_erro == _CONTEXTO_ERRO_TABULAR_PADRAO
+                else contexto_erro
+            )
+            msg_erro_leitura(str(arq.name), exc, contexto=ctx_efetivo)
     return tabelas

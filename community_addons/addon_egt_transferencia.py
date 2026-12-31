@@ -53,6 +53,7 @@ from core.addon_utils import (
     seletor_preset_ui,
     validar_colunas_tabela,
 )
+from core.i18n import DEFAULT_LOCALE, t
 from core.parsers import OpcoesParser, ResultadoLeituraTabela, converter_serie_float
 from core.plotting import aplicar_estilo_origin, botao_download_csv, botao_download_figura, fmt_cientifico, fmt_num
 from core.presets_export import cor_da_paleta, estilo_serie_cfg, nome_seguro_arquivo
@@ -2033,8 +2034,12 @@ def _construir_handles_legenda_transferencia(
     mostrar_igs: bool = True,
     mostrar_marcadores: bool = True,
     diferenciar_ida_volta: bool = False,
+    rotulos_plot: Optional[Mapping[str, str]] = None,
 ) -> List[Line2D]:
     """Constrói handles Line2D idênticos aos do gráfico Double-Y para uso na legenda isolada."""
+    rp = rotulos_plot or {}
+    lbl_ida = str(rp.get("fwd", "Ida"))
+    lbl_volta = str(rp.get("rev", "Volta"))
     lw_base, ms_base = estilo_serie_cfg(cfg_plot)
     lw_ids = max(1.8, lw_base * 1.2)
     lw_igs = max(0.9, lw_base * 0.68)
@@ -2061,7 +2066,7 @@ def _construir_handles_legenda_transferencia(
                     markeredgecolor=cor,
                     color=cor,
                     linewidth=lw_ids,
-                    label=f"$|\\mathrm{{I}}_{{\\mathrm{{DS}}}}|$ {res.rotulo} (Ida)",
+                    label=f"$|\\mathrm{{I}}_{{\\mathrm{{DS}}}}|$ {res.rotulo} ({lbl_ida})",
                 )
             )
             handles_ids.append(
@@ -2075,7 +2080,7 @@ def _construir_handles_legenda_transferencia(
                     markeredgecolor=cor,
                     color=cor,
                     linewidth=lw_ids,
-                    label=f"$|\\mathrm{{I}}_{{\\mathrm{{DS}}}}|$ {res.rotulo} (Volta)",
+                    label=f"$|\\mathrm{{I}}_{{\\mathrm{{DS}}}}|$ {res.rotulo} ({lbl_volta})",
                 )
             )
         else:
@@ -2118,6 +2123,7 @@ def plotar_legenda_isolada(
     diferenciar_ida_volta: bool = False,
     ncol: int = 1,
     mostrar_trechos: str = "ida_volta",
+    rotulos_plot: Optional[Mapping[str, str]] = None,
 ) -> Figure:
     """
     Gera uma figura enxuta contendo exclusivamente a caixa de legenda com as
@@ -2133,6 +2139,7 @@ def plotar_legenda_isolada(
         mostrar_igs=mostrar_igs,
         mostrar_marcadores=mostrar_marcadores,
         diferenciar_ida_volta=diferenciar_ida_volta,
+        rotulos_plot=rotulos_plot,
     )
     n_cols = max(1, int(ncol))
     n_itens = max(1, len(handles))
@@ -2186,6 +2193,7 @@ def plotar_transferencia_double_y(
     ylim_igs: Optional[Tuple[float, float]] = None,
     mostrar_marcadores: bool = True,
     diferenciar_ida_volta: bool = False,
+    rotulos_plot: Optional[Mapping[str, str]] = None,
 ) -> Figure:
     """
     Gráfico Principal Double-Y no estilo OriginPro:
@@ -2216,6 +2224,7 @@ def plotar_transferencia_double_y(
             ylim_igs=ylim_igs,
             mostrar_marcadores=mostrar_marcadores,
             diferenciar_ida_volta=diferenciar_ida_volta,
+            rotulos_plot=rotulos_plot,
         )
     except Exception:
         plt.close(fig)
@@ -2237,7 +2246,11 @@ def _preencher_transferencia_double_y(
     ylim_igs: Optional[Tuple[float, float]],
     mostrar_marcadores: bool,
     diferenciar_ida_volta: bool,
+    rotulos_plot: Optional[Mapping[str, str]] = None,
 ) -> Figure:
+    rp = rotulos_plot or {}
+    lbl_ida = str(rp.get("fwd", "Ida"))
+    lbl_volta = str(rp.get("rev", "Volta"))
     fig.patch.set_facecolor("white")
     ax.set_facecolor("white")
     lw_base, ms_base = estilo_serie_cfg(cfg_plot)
@@ -2275,7 +2288,7 @@ def _preencher_transferencia_double_y(
                     markeredgecolor=cor,
                     color=cor,
                     linewidth=lw_ids,
-                    label=f"$|\\mathrm{{I}}_{{\\mathrm{{DS}}}}|$ {res.rotulo} (Ida)",
+                    label=f"$|\\mathrm{{I}}_{{\\mathrm{{DS}}}}|$ {res.rotulo} ({lbl_ida})",
                     zorder=4,
                 )
                 handles_ids.append(h_i)
@@ -2297,7 +2310,7 @@ def _preencher_transferencia_double_y(
                     markeredgecolor=cor,
                     color=cor,
                     linewidth=lw_ids,
-                    label=f"$|\\mathrm{{I}}_{{\\mathrm{{DS}}}}|$ {res.rotulo} (Volta)",
+                    label=f"$|\\mathrm{{I}}_{{\\mathrm{{DS}}}}|$ {res.rotulo} ({lbl_volta})",
                     zorder=4,
                 )
                 handles_ids.append(h_v)
@@ -2529,6 +2542,7 @@ def plotar_auditoria_ajustes(
     cfg_plot: Mapping[str, Any],
     *,
     mostrar_volta: bool = True,
+    rotulos_plot: Optional[Mapping[str, str]] = None,
 ) -> Figure:
     """
     Figura 1×3 de auditoria matemática dos ajustes para uma curva selecionada:
@@ -2540,7 +2554,14 @@ def plotar_auditoria_ajustes(
     altura_base = max(4.2, float(cfg_plot.get("fig_h", 5.5)) * 0.78)
     fig, axes = plt.subplots(1, 3, figsize=(largura_base, altura_base), dpi=150)
     try:
-        return _preencher_auditoria_ajustes(fig, axes, resultado, cfg_plot, mostrar_volta=mostrar_volta)
+        return _preencher_auditoria_ajustes(
+            fig,
+            axes,
+            resultado,
+            cfg_plot,
+            mostrar_volta=mostrar_volta,
+            rotulos_plot=rotulos_plot,
+        )
     except Exception:
         plt.close(fig)
         raise
@@ -2553,7 +2574,16 @@ def _preencher_auditoria_ajustes(
     cfg_plot: Mapping[str, Any],
     *,
     mostrar_volta: bool,
+    rotulos_plot: Optional[Mapping[str, str]] = None,
 ) -> Figure:
+    rp = rotulos_plot or {}
+    lbl_ida = str(rp.get("fwd", "Ida"))
+    lbl_volta = str(rp.get("rev", "Volta"))
+    lbl_ss_fit = str(rp.get("ss_fit", "Ajuste SS"))
+    lbl_vth_extrap = str(rp.get("vth_extrap", "Extrapolação $V_{th}$"))
+    lbl_vth_title = str(rp.get("vth_title", "Tensão de Threshold ($V_{th}$)"))
+    lbl_gm_title = str(rp.get("gm_title", r"Transcondutância ($g_m$)"))
+    lbl_audit_prefix = str(rp.get("audit_suptitle_prefix", "Auditoria de Extração"))
     fig.patch.set_facecolor("white")
     for ax_sub in axes:
         ax_sub.set_facecolor("white")
@@ -2579,7 +2609,7 @@ def _preencher_auditoria_ajustes(
         markersize=max(3.0, ms * 0.75),
         linewidth=lw,
         color=cor_ida,
-        label="Ida",
+        label=lbl_ida,
         zorder=3,
     )
     if volta is not None:
@@ -2592,7 +2622,7 @@ def _preencher_auditoria_ajustes(
             linewidth=max(1.0, lw * 0.85),
             color=cor_volta,
             alpha=0.85,
-            label="Volta",
+            label=lbl_volta,
             zorder=2,
         )
     ax_a.scatter(
@@ -2609,7 +2639,7 @@ def _preencher_auditoria_ajustes(
         vx = np.linspace(aj.vgs_min, aj.vgs_max, 40)
         vy = aj.slope * vx + aj.intercept
         ax_a.axvspan(aj.vgs_min, aj.vgs_max, color=cor_fit, alpha=0.12, zorder=1)
-        ax_a.plot(vx, vy, linestyle="-", linewidth=max(2.0, lw * 1.4), color=cor_fit, label="Ajuste SS", zorder=6)
+        ax_a.plot(vx, vy, linestyle="-", linewidth=max(2.0, lw * 1.4), color=cor_fit, label=lbl_ss_fit, zorder=6)
         txt_a = (
             f"SS = {fmt_num(aj.valor_parametro, 1, usar_virgula)} mV/dec\n"
             f"$R^2$ = {fmt_num(aj.r2, 4, usar_virgula)}"
@@ -2643,7 +2673,7 @@ def _preencher_auditoria_ajustes(
         markersize=max(3.0, ms * 0.75),
         linewidth=lw,
         color=cor_ida,
-        label="Ida",
+        label=lbl_ida,
         zorder=3,
     )
     if volta is not None:
@@ -2656,7 +2686,7 @@ def _preencher_auditoria_ajustes(
             linewidth=max(1.0, lw * 0.85),
             color=cor_volta,
             alpha=0.85,
-            label="Volta",
+            label=lbl_volta,
             zorder=2,
         )
 
@@ -2680,7 +2710,7 @@ def _preencher_auditoria_ajustes(
         vx_ext = np.linspace(v_ext_lo, v_ext_hi, 50)
         vy_ext = (aj_v.slope * vx_ext + aj_v.intercept) * escala_sqrt_ma
         ax_b.axvspan(aj_v.vgs_min, aj_v.vgs_max, color=cor_fit, alpha=0.12, zorder=1)
-        ax_b.plot(vx_ext, vy_ext, linestyle="-", linewidth=max(2.0, lw * 1.4), color=cor_fit, label="Extrapolação $V_{th}$", zorder=6)
+        ax_b.plot(vx_ext, vy_ext, linestyle="-", linewidth=max(2.0, lw * 1.4), color=cor_fit, label=lbl_vth_extrap, zorder=6)
         ax_b.axhline(0.0, color="#666666", linestyle=":", linewidth=0.9, zorder=1)
         if lim_lo <= float(aj_v.valor_parametro) <= lim_hi:
             ax_b.scatter([aj_v.valor_parametro], [0.0], color=cor_fit, edgecolor="black", s=60, zorder=7)
@@ -2711,7 +2741,7 @@ def _preencher_auditoria_ajustes(
 
     ax_b.set_xlabel(r"$V_{\mathrm{GS}}$ (V)", fontsize=font_labels)
     ax_b.set_ylabel(r"$\sqrt{|I_{\mathrm{DS}}|}$ ($\mathrm{mA}^{1/2}$)", fontsize=font_labels)
-    ax_b.set_title("Tensão de Threshold ($V_{th}$)", fontsize=font_labels, pad=6)
+    ax_b.set_title(lbl_vth_title, fontsize=font_labels, pad=6)
     aplicar_estilo_origin(ax_b, dict(cfg_plot), log_x=False, log_y=False)
     legenda_origin(ax_b, dict(cfg_plot), loc="lower right", fontsize=max(8, font_legend - 1))
 
@@ -2725,7 +2755,7 @@ def _preencher_auditoria_ajustes(
         markersize=max(3.0, ms * 0.75),
         linewidth=lw,
         color=cor_ida,
-        label="$g_m$ Ida",
+        label=f"$g_m$ {lbl_ida}",
         zorder=3,
     )
     if volta is not None:
@@ -2738,7 +2768,7 @@ def _preencher_auditoria_ajustes(
             linewidth=max(1.0, lw * 0.85),
             color=cor_volta,
             alpha=0.85,
-            label="$g_m$ Volta",
+            label=f"$g_m$ {lbl_volta}",
             zorder=2,
         )
     if np.isfinite(ida.gm_max_uS) and np.isfinite(ida.vgs_gm_max):
@@ -2762,11 +2792,11 @@ def _preencher_auditoria_ajustes(
 
     ax_c.set_xlabel(r"$V_{\mathrm{GS}}$ (V)", fontsize=font_labels)
     ax_c.set_ylabel(r"$g_m$ ($\mu$S)", fontsize=font_labels)
-    ax_c.set_title(r"Transcondutância ($g_m$)", fontsize=font_labels, pad=6)
+    ax_c.set_title(lbl_gm_title, fontsize=font_labels, pad=6)
     aplicar_estilo_origin(ax_c, dict(cfg_plot), log_x=False, log_y=False)
     legenda_origin(ax_c, dict(cfg_plot), loc="lower right", fontsize=max(8, font_legend - 1))
 
-    fig.suptitle(f"Auditoria de Extração — {resultado.rotulo}", fontsize=font_labels + 1, fontweight="bold")
+    fig.suptitle(f"{lbl_audit_prefix} — {resultado.rotulo}", fontsize=font_labels + 1, fontweight="bold")
     fig.tight_layout()
     return fig
 
@@ -2807,6 +2837,8 @@ def _series_evolucao_por_grupo(
 def plotar_evolucao_vds(
     resultados: Sequence[ResultadoCurvaEGT],
     cfg_plot: Mapping[str, Any],
+    *,
+    rotulos_plot: Optional[Mapping[str, str]] = None,
 ) -> Figure:
     """
     Gráfico 2×2 para Modo 2 (Variação de VDS): Ion/Ioff, SS, Vth (Ida/Volta) e gm,max vs. VDS.
@@ -2834,6 +2866,7 @@ def plotar_evolucao_vds(
             axes,
             grupos_series,
             cfg_plot,
+            rotulos_plot=rotulos_plot,
         )
     except Exception:
         plt.close(fig)
@@ -2845,7 +2878,14 @@ def _preencher_evolucao_vds(
     axes: Any,
     grupos_series: Sequence[Tuple[str, Dict[str, np.ndarray]]],
     cfg_plot: Mapping[str, Any],
+    *,
+    rotulos_plot: Optional[Mapping[str, str]] = None,
 ) -> Figure:
+    rp = rotulos_plot or {}
+    lbl_ida = str(rp.get("fwd", "Ida"))
+    lbl_volta = str(rp.get("rev", "Volta"))
+    lbl_evol_prefix = str(rp.get("evol_suptitle_prefix", r"Evolução dos Parâmetros com $V_{DS}$"))
+    lbl_evol_multi = str(rp.get("evol_multi", "Múltiplas Amostras"))
     fig.patch.set_facecolor("white")
     for ax_sub in axes.ravel():
         ax_sub.set_facecolor("white")
@@ -2874,22 +2914,22 @@ def _preencher_evolucao_vds(
 
         m_io = np.isfinite(ion_ioff) & (ion_ioff > 0.0)
         if np.any(m_io):
-            ax00.plot(vds[m_io], ion_ioff[m_io], "-o", color=c0, linewidth=lw, markersize=ms, label="Ida")
+            ax00.plot(vds[m_io], ion_ioff[m_io], "-o", color=c0, linewidth=lw, markersize=ms, label=lbl_ida)
 
         m_ss = np.isfinite(ss_ida)
         if np.any(m_ss):
-            ax01.plot(vds[m_ss], ss_ida[m_ss], "-s", color=c1, linewidth=lw, markersize=ms, label="SS Ida")
+            ax01.plot(vds[m_ss], ss_ida[m_ss], "-s", color=c1, linewidth=lw, markersize=ms, label=f"SS {lbl_ida}")
 
         m_vi = np.isfinite(vth_ida)
         if np.any(m_vi):
-            ax10.plot(vds[m_vi], vth_ida[m_vi], "-o", color=c0, linewidth=lw, markersize=ms, label=r"$V_{th}$ Ida")
+            ax10.plot(vds[m_vi], vth_ida[m_vi], "-o", color=c0, linewidth=lw, markersize=ms, label=f"$V_{{th}}$ {lbl_ida}")
         m_vv = np.isfinite(vth_volta)
         if np.any(m_vv):
-            ax10.plot(vds[m_vv], vth_volta[m_vv], "--^", color=c2, linewidth=lw, markersize=ms, label=r"$V_{th}$ Volta")
+            ax10.plot(vds[m_vv], vth_volta[m_vv], "--^", color=c2, linewidth=lw, markersize=ms, label=f"$V_{{th}}$ {lbl_volta}")
 
         m_gm = np.isfinite(gm_ida)
         if np.any(m_gm):
-            ax11.plot(vds[m_gm], gm_ida[m_gm], "-D", color=c0, linewidth=lw, markersize=ms, label=r"$g_{m,\max}$ Ida")
+            ax11.plot(vds[m_gm], gm_ida[m_gm], "-D", color=c0, linewidth=lw, markersize=ms, label=f"$g_{{m,\\max}}$ {lbl_ida}")
         m_dv = np.isfinite(delta_vth_mv)
         if ax11_r is not None and np.any(m_dv):
             ax11_r.plot(
@@ -2950,7 +2990,7 @@ def _preencher_evolucao_vds(
                     color=cor,
                     linewidth=lw,
                     markersize=ms,
-                    label=f"{am_nome} (Ida)",
+                    label=f"{am_nome} ({lbl_ida})",
                 )
             m_vv = np.isfinite(vth_volta)
             if np.any(m_vv):
@@ -2962,7 +3002,7 @@ def _preencher_evolucao_vds(
                     color=cor,
                     linewidth=lw,
                     markersize=ms,
-                    label=f"{am_nome} (Volta)",
+                    label=f"{am_nome} ({lbl_volta})",
                 )
 
             m_gm = np.isfinite(gm_ida)
@@ -3027,13 +3067,13 @@ def _preencher_evolucao_vds(
 
     if not multi_amostra:
         fig.suptitle(
-            f"Evolução dos Parâmetros com $V_{{DS}}$ — {grupos_series[0][0]}",
+            f"{lbl_evol_prefix} — {grupos_series[0][0]}",
             fontsize=font_labels + 1,
             fontweight="bold",
         )
     else:
         fig.suptitle(
-            "Evolução dos Parâmetros com $V_{DS}$ — Múltiplas Amostras",
+            f"{lbl_evol_prefix} — {lbl_evol_multi}",
             fontsize=font_labels + 1,
             fontweight="bold",
         )
@@ -3178,6 +3218,7 @@ def plotar_comparacao_figuras_merito(
     agrupar_por_amostra: bool = False,
     incluir_volta: bool = True,
     metricas: Optional[Sequence[str]] = None,
+    rotulos_plot: Optional[Mapping[str, str]] = None,
 ) -> Figure:
     """
     Gráfico comparativo de figuras de mérito entre curvas sem jamais misturar
@@ -3208,14 +3249,16 @@ def plotar_comparacao_figuras_merito(
     else:
         modo_efetivo = "por_curva"
 
+    rp = rotulos_plot or {}
+    lbl_vds_nd = str(rp.get("vds_nd", "VDS n/d"))
     specs_metricas: Dict[str, Tuple[str, str, bool, bool]] = {
         # chave: (titulo, ylabel, is_log, suporta_volta)
-        "ion_ioff": (r"Razão $I_{\mathrm{on}}/I_{\mathrm{off}}$", r"$I_{\mathrm{on}} / I_{\mathrm{off}}$", True, False),
+        "ion_ioff": (str(rp.get("merit_ion_ioff", r"Razão $I_{\mathrm{on}}/I_{\mathrm{off}}$")), r"$I_{\mathrm{on}} / I_{\mathrm{off}}$", True, False),
         "ss": ("Subthreshold Swing (SS)", "SS (mV/dec)", False, True),
-        "vth": (r"Tensão de Threshold ($V_{th}$)", r"$V_{th}$ (V)", False, True),
-        "gm_max": (r"Transcondutância ($g_{m,\max}$)", r"$g_{m,\max}$ ($\mu$S)", False, True),
-        "mobilidade": (r"Mobilidade ($\mu_{\mathrm{sat}}$)", r"$\mu_{\mathrm{sat}}$ ($\mathrm{cm}^2/\mathrm{V\cdot s}$)", False, True),
-        "delta_vth": (r"Histerese ($\Delta V_{th}$)", r"$\Delta V_{th}$ (mV)", False, False),
+        "vth": (str(rp.get("vth_title", r"Tensão de Threshold ($V_{th}$)")), r"$V_{th}$ (V)", False, True),
+        "gm_max": (str(rp.get("merit_gm", r"Transcondutância ($g_{m,\max}$)")), r"$g_{m,\max}$ ($\mu$S)", False, True),
+        "mobilidade": (str(rp.get("merit_mob", r"Mobilidade ($\mu_{\mathrm{sat}}$)")), r"$\mu_{\mathrm{sat}}$ ($\mathrm{cm}^2/\mathrm{V\cdot s}$)", False, True),
+        "delta_vth": (str(rp.get("merit_hyst", r"Histerese ($\Delta V_{th}$)")), r"$\Delta V_{th}$ (mV)", False, False),
     }
 
     if metricas is not None:
@@ -3282,7 +3325,7 @@ def plotar_comparacao_figuras_merito(
             grupos_av.setdefault((am, vk), []).append(r)
         for (am, vk), gr in grupos_av.items():
             lista_grupos.append(gr)
-            vds_txt = f"{_formatar_vds_curto(vk, usar_virgula)} V" if vk is not None else "VDS n/d"
+            vds_txt = f"{_formatar_vds_curto(vk, usar_virgula)} V" if vk is not None else lbl_vds_nd
             suf_n = f" (n={len(gr)})" if len(gr) > 1 else ""
             labels_x.append(f"{am}\n{vds_txt}{suf_n}")
         n_cat = len(lista_grupos)
@@ -3296,7 +3339,7 @@ def plotar_comparacao_figuras_merito(
         for vk in chaves_v_ord:
             gr = grupos_v[vk]
             lista_grupos.append(gr)
-            vds_txt = f"{_formatar_vds_curto(vk, usar_virgula)} V" if vk is not None else "VDS n/d"
+            vds_txt = f"{_formatar_vds_curto(vk, usar_virgula)} V" if vk is not None else lbl_vds_nd
             labels_x.append(f"{vds_txt}\n(n={len(gr)})")
         n_cat = len(lista_grupos)
         n_barras_subplot = n_cat * (2 if incluir_volta else 1)
@@ -3341,6 +3384,7 @@ def plotar_comparacao_figuras_merito(
             rot_mode_x=rot_mode_x,
             nrows=nrows,
             ncols=ncols,
+            rotulos_plot=rotulos_plot,
         )
     except Exception:
         plt.close(fig)
@@ -3374,7 +3418,15 @@ def _preencher_comparacao_figuras_merito(
     rot_mode_x: Optional[str],
     nrows: int,
     ncols: int,
+    rotulos_plot: Optional[Mapping[str, str]] = None,
 ) -> Figure:
+    rp = rotulos_plot or {}
+    lbl_ida = str(rp.get("fwd", "Ida"))
+    lbl_volta = str(rp.get("rev", "Volta"))
+    lbl_vds_nd = str(rp.get("vds_nd", "VDS n/d"))
+    lbl_cmp_prefix = str(rp.get("cmp_suptitle_prefix", "Comparação de Figuras de Mérito"))
+    lbl_fwd_solid = str(rp.get("fwd_solid", "Ida (sólida)"))
+    lbl_rev_hatched = str(rp.get("rev_hatched", "Volta (hachura)"))
     fig.patch.set_facecolor("white")
     n_m = len(escolhidas)
     axes_flat = list(axes_arr.ravel())
@@ -3533,7 +3585,7 @@ def _preencher_comparacao_figuras_merito(
                         linewidth=0.8,
                         yerr=yerr_i,
                         capsize=4 if yerr_i is not None else 0,
-                        label="Ida",
+                        label=lbl_ida,
                         zorder=3,
                     )
                 if np.any(mask_v):
@@ -3549,7 +3601,7 @@ def _preencher_comparacao_figuras_merito(
                         alpha=0.85,
                         yerr=yerr_v,
                         capsize=4 if yerr_v is not None else 0,
-                        label="Volta",
+                        label=lbl_volta,
                         zorder=3,
                     )
             else:
@@ -3609,16 +3661,16 @@ def _preencher_comparacao_figuras_merito(
         axes_flat[k].set_visible(False)
 
     nomes_modo = {
-        "por_curva": "Por Curva",
-        "amostra_x_vds": "Por Amostra × VDS",
-        "media_por_vds": "Média entre Amostras por VDS (± DP)",
-        "agrupado_amostra_vds": "Média ± DP por (Amostra, VDS)",
+        "por_curva": str(rp.get("cmp_mode_por_curva", "Por Curva")),
+        "amostra_x_vds": str(rp.get("cmp_mode_amostra_x_vds", "Por Amostra × VDS")),
+        "media_por_vds": str(rp.get("cmp_mode_media_por_vds", "Média entre Amostras por VDS (± DP)")),
+        "agrupado_amostra_vds": str(rp.get("cmp_mode_agrupado", "Média ± DP por (Amostra, VDS)")),
     }
-    sub_modo = nomes_modo.get(modo_efetivo, "Comparação")
+    sub_modo = nomes_modo.get(modo_efetivo, str(rp.get("cmp_default", "Comparação")))
     if vds_filtro is not None and np.isfinite(vds_filtro):
         sub_modo = f"{sub_modo} | VDS = {_formatar_vds_curto(float(vds_filtro), usar_virgula)} V"
 
-    fig.suptitle(f"Comparação de Figuras de Mérito ({sub_modo})", fontsize=font_labels + 1, fontweight="bold", y=0.985)
+    fig.suptitle(f"{lbl_cmp_prefix} ({sub_modo})", fontsize=font_labels + 1, fontweight="bold", y=0.985)
 
     rect_top = 0.94
     if modo_efetivo == "amostra_x_vds":
@@ -3627,15 +3679,15 @@ def _preencher_comparacao_figuras_merito(
                 facecolor=cor_da_paleta(j_v, cfg_plot),
                 edgecolor="black",
                 linewidth=0.8,
-                label=(f"VDS = {_formatar_vds_curto(vk, usar_virgula)} V" if vk is not None else "VDS n/d"),
+                label=(f"VDS = {_formatar_vds_curto(vk, usar_virgula)} V" if vk is not None else lbl_vds_nd),
             )
             for j_v, vk in enumerate(vds_keys)
         ]
         if algum_volta_global:
             handles_globais.extend(
                 [
-                    Patch(facecolor="#D5D8DC", edgecolor="black", linewidth=0.8, label="Ida (sólida)"),
-                    Patch(facecolor="#D5D8DC", edgecolor="black", linewidth=0.8, hatch="//", alpha=0.65, label="Volta (hachura)"),
+                    Patch(facecolor="#D5D8DC", edgecolor="black", linewidth=0.8, label=lbl_fwd_solid),
+                    Patch(facecolor="#D5D8DC", edgecolor="black", linewidth=0.8, hatch="//", alpha=0.65, label=lbl_rev_hatched),
                 ]
             )
         ncol_glob = min(len(handles_globais), 6)
@@ -3702,9 +3754,11 @@ def _assinatura_pacote_zip_egt(
     opts_plot: Mapping[str, Any],
     cfg_efetivo: Mapping[str, Any],
     opcoes_parser: Optional[OpcoesParser] = None,
+    idioma: str = DEFAULT_LOCALE,
 ) -> str:
     """Gera assinatura determinística completa para cache de exportação `.zip` do módulo EGT."""
     payload = {
+        "idioma": str(idioma),
         "curvas": [
             (_digest_curva_egt(r.curva), str(r.curva.amostra), str(r.rotulo))
             for r in resultados
@@ -3743,6 +3797,7 @@ def construir_pacote_zip_egt(
     opts_plot: Optional[Mapping[str, Any]] = None,
     modo_trabalho: str = "comparacao",
     avisos: Sequence[str] = (),
+    rotulos_plot: Optional[Mapping[str, str]] = None,
 ) -> bytes:
     """Gera o pacote `.zip` em memória com figuras, legenda isolada, comparação, resumo e curvas tratadas."""
     if not resultados:
@@ -3770,6 +3825,7 @@ def construir_pacote_zip_egt(
             ylim_igs=opts.get("ylim_igs"),
             mostrar_marcadores=mostrar_marcadores,
             diferenciar_ida_volta=diferenciar_ida_volta,
+            rotulos_plot=rotulos_plot,
         )
 
         figuras["figuras/legenda_transferencia"] = plotar_legenda_isolada(
@@ -3780,6 +3836,7 @@ def construir_pacote_zip_egt(
             diferenciar_ida_volta=diferenciar_ida_volta,
             ncol=int(opts.get("legenda_ncol", 1)),
             mostrar_trechos=mostrar_trechos,
+            rotulos_plot=rotulos_plot,
         )
 
         cmp_vds_filtro = opts.get("cmp_vds_filtro")
@@ -3792,6 +3849,7 @@ def construir_pacote_zip_egt(
                 vds_filtro=cmp_vds_filtro,
                 agrupar_por_amostra=bool(opts.get("cmp_agrupar_amostra", False)),
                 incluir_volta=bool(opts.get("cmp_incluir_volta", True)),
+                rotulos_plot=rotulos_plot,
             )
 
         mostrar_volta_aud = mostrar_trechos != "ida"
@@ -3805,6 +3863,7 @@ def construir_pacote_zip_egt(
                 res,
                 cfg_plot,
                 mostrar_volta=mostrar_volta_aud,
+                rotulos_plot=rotulos_plot,
             )
             geo_res = resumir_geometria_canal(
                 res.w,
@@ -3830,7 +3889,11 @@ def construir_pacote_zip_egt(
 
         vds_distintos = {round(float(r.curva.vds), 4) for r in resultados if r.curva.vds is not None and np.isfinite(r.curva.vds)}
         if modo_trabalho == "variacao_vds" and len(vds_distintos) >= 2:
-            figuras["figuras/evolucao_parametros_vds"] = plotar_evolucao_vds(resultados, cfg_plot)
+            figuras["figuras/evolucao_parametros_vds"] = plotar_evolucao_vds(
+                resultados,
+                cfg_plot,
+                rotulos_plot=rotulos_plot,
+            )
 
         return exportar_resultados_zip(
             cfg_plot,
@@ -4480,8 +4543,19 @@ def _id_curva(curva: CurvaEGTCarregada) -> str:
     return hashlib.sha1(f"{curva.arquivo}::{curva.aba}".encode("utf-8")).hexdigest()[:10]
 
 
-def _formatar_tabela_exibicao(df: pd.DataFrame, usar_virgula: bool) -> pd.DataFrame:
+def _formatar_tabela_exibicao(
+    df: pd.DataFrame,
+    usar_virgula: bool,
+    *,
+    mapa_display_valores: Optional[Mapping[str, Mapping[str, str]]] = None,
+) -> pd.DataFrame:
     df_ex = df.copy()
+    if mapa_display_valores:
+        for col_m, mapa_col in mapa_display_valores.items():
+            if col_m in df_ex.columns:
+                df_ex[col_m] = df_ex[col_m].map(
+                    lambda v, _m=mapa_col: _m.get(str(v), v) if pd.notna(v) else v
+                )
     cols_sci = (
         "Ion Ida (A)",
         "Ioff Ida (A)",
@@ -4684,13 +4758,51 @@ def _ler_overrides_salvos(estado: Any, cid: str) -> Dict[str, Optional[Tuple[flo
     }
 
 
+def _idioma_ativo() -> str:
+    try:
+        return str(st.session_state.get("idioma", DEFAULT_LOCALE) or DEFAULT_LOCALE)
+    except Exception:
+        return DEFAULT_LOCALE
+
+
+def _tr(chave_tr: str, **kwargs: Any) -> str:
+    return t(f"addons.egt_transferencia.{chave_tr}", lang=_idioma_ativo(), **kwargs)
+
+
+def _montar_rotulos_plot_egt() -> Dict[str, str]:
+    """Constrói mapa de rótulos localizados para as funções puras de plotagem."""
+    return {
+        "fwd": _tr("plot_fwd"),
+        "rev": _tr("plot_rev"),
+        "ss_fit": _tr("plot_ss_fit"),
+        "vth_extrap": _tr("plot_vth_extrap"),
+        "vth_title": _tr("plot_vth_title"),
+        "gm_title": _tr("plot_gm_title"),
+        "audit_suptitle_prefix": _tr("plot_audit_suptitle_prefix"),
+        "evol_suptitle_prefix": _tr("plot_evol_suptitle_prefix"),
+        "evol_multi": _tr("plot_evol_multi"),
+        "merit_ion_ioff": _tr("plot_merit_ion_ioff", sym=r"$I_{\mathrm{on}}/I_{\mathrm{off}}$"),
+        "merit_gm": _tr("plot_merit_gm", sym=r"$g_{m,\max}$"),
+        "merit_mob": _tr("plot_merit_mob", sym=r"$\mu_{\mathrm{sat}}$"),
+        "merit_hyst": _tr("plot_merit_hyst", sym=r"$\Delta V_{th}$"),
+        "vds_nd": _tr("plot_vds_nd"),
+        "cmp_mode_por_curva": _tr("plot_cmp_mode_por_curva"),
+        "cmp_mode_amostra_x_vds": _tr("plot_cmp_mode_amostra_x_vds"),
+        "cmp_mode_media_por_vds": _tr("plot_cmp_mode_media_por_vds"),
+        "cmp_mode_agrupado": _tr("plot_cmp_mode_agrupado"),
+        "cmp_default": _tr("plot_cmp_default"),
+        "cmp_suptitle_prefix": _tr("plot_cmp_suptitle_prefix"),
+        "fwd_solid": _tr("plot_fwd_solid"),
+        "rev_hatched": _tr("plot_rev_hatched"),
+    }
+
+
 def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     estado = namespace_estado("egt")
 
     cabecalho_secao(
-        "Caracterização de Transistores de Porta Eletrolítica (EGTs)",
-        "Leitura nativa de planilhas `.xls` multi-aba do Keithley 4200 (e fallback tabular), "
-        "segmentação Ida/Volta, extração fiel ao OriginLab (Ion/Ioff, SS, Vth, gm,max) e análise de histerese.",
+        _tr("header_title"),
+        _tr("header_subtitle"),
         icone=ICON,
     )
 
@@ -4698,6 +4810,10 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         "Modo 1 — Comparação entre Amostras / Arquivos",
         "Modo 2 — Variação de VDS (Dedicado)",
     ]
+    rotulos_modo_egt = {
+        opcoes_modo_egt[0]: _tr("mode_1_label"),
+        opcoes_modo_egt[1]: _tr("mode_2_label"),
+    }
     chave_modo_egt = estado.key("modo")
     modo_salvo_egt = estado.get("modo_salvo")
     if chave_modo_egt not in st.session_state and modo_salvo_egt in opcoes_modo_egt:
@@ -4706,8 +4822,9 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         st.session_state[chave_modo_egt] = opcoes_modo_egt[0]
 
     modo_label = st.radio(
-        "Modo de Trabalho",
+        _tr("work_mode_label"),
         options=opcoes_modo_egt,
+        format_func=lambda k: rotulos_modo_egt.get(k, k),
         horizontal=True,
         key=chave_modo_egt,
     )
@@ -4719,9 +4836,9 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     estado.set("modo_prev", modo_trabalho)
 
     rotulo_up = (
-        "Carregar arquivos de transferência (.xls do Keithley 4200, .xlsx, .csv, .txt, .dat)"
+        _tr("upload_label_cmp")
         if modo_trabalho == "comparacao"
-        else "Carregar arquivo `.xls` único com abas de variação de VDS (Data, Append1, Append2...)"
+        else _tr("upload_label_vds")
     )
     entrada = painel_entrada(
         estado.prefixo,
@@ -4732,7 +4849,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     )
     if entrada.vazia:
         _podar_estado_egt(estado, limpar_zip=True)
-        msg_sem_dados("Envie acima o(s) arquivo(s) `.xls` do Keithley 4200 ou tabelas CSV/TXT para iniciar a análise.")
+        msg_sem_dados(_tr("msg_no_data"))
         return
 
     usar_virgula_ini = bool(cfg_plot.get("usar_virgula", True))
@@ -4747,7 +4864,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             )
             arquivos_lidos.append(lido)
         except Exception as exc:  # noqa: BLE001
-            msg_erro_leitura(str(arq.name), exc, contexto="arquivo EGT")
+            msg_erro_leitura(str(arq.name), exc, contexto=_tr("ctx_read_error"))
 
     if not arquivos_lidos:
         _podar_estado_egt(estado, limpar_zip=True)
@@ -4760,33 +4877,46 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         if a.settings_por_aba or a.abas_ignoradas
     ]
     if settings_exibiveis:
-        with st.expander("🧾 Metadados do Keithley 4200 (`Settings`) e Abas Detectadas", expanded=False):
+        with st.expander(_tr("expander_settings"), expanded=False):
             for nome_arq, sets_dict, ign in settings_exibiveis:
-                st.markdown(f"**{nome_arq}**" + (f" — abas auxiliares/vazias ignoradas: `{', '.join(ign)}`" if ign else ""))
+                suf_ign = _tr("settings_ignored_sheets", sheets=", ".join(ign)) if ign else ""
+                st.markdown(f"**{nome_arq}**{suf_ign}")
                 if sets_dict:
                     linhas_set = [{"Bloco": k, **v} for k, v in sets_dict.items()]
-                    st.dataframe(pd.DataFrame(linhas_set), use_container_width=True, hide_index=True)
+                    st.dataframe(
+                        pd.DataFrame(linhas_set),
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={
+                            "Bloco": st.column_config.TextColumn(_tr("settings_col_block")),
+                        },
+                    )
 
     todas_curvas: List[CurvaEGTCarregada] = [c for a in arquivos_lidos for c in a.curvas]
     if not todas_curvas:
         _podar_estado_egt(estado, limpar_zip=True)
-        msg_aviso("Nenhuma curva válida foi encontrada nos arquivos carregados.")
+        msg_aviso(_tr("warn_no_valid_curves"))
         return
 
     # Controles de extração física, geometria/capacitância (W, L, Ci) e preset visual (sem st.sidebar)
-    with st.expander("⚙️ Parâmetros de Extração Física, Geometria (W, L, Ci) e Estilo Visual", expanded=False):
+    with st.expander(_tr("expander_extraction"), expanded=False):
         p1, p2, p3, p4 = st.columns(4)
         opcoes_tipo_canal = ["Tipo-n (VGS crescente liga)", "Tipo-p (VGS decrescente liga)"]
+        rotulos_tipo_canal = {
+            opcoes_tipo_canal[0]: _tr("channel_n_label"),
+            opcoes_tipo_canal[1]: _tr("channel_p_label"),
+        }
         tipo_canal_lbl = p1.selectbox(
-            "Tipo de Canal",
+            _tr("label_channel_type"),
             options=opcoes_tipo_canal,
+            format_func=lambda k: rotulos_tipo_canal.get(k, k),
             index=obter_indice_opcao_sessao(st.session_state, "egt_ext", "tipo_canal", opcoes_tipo_canal, 0),
             key=estado.key("tipo_canal"),
         )
         tipo_canal = "p" if tipo_canal_lbl.startswith("Tipo-p") else "n"
         janela_ss = int(
             p2.number_input(
-                "Janela SS (pts)",
+                _tr("label_ss_window"),
                 min_value=3,
                 max_value=20,
                 value=int(obter_numero_sessao(st.session_state, "egt_ext", "win_ss", 6, min_val=3, max_val=20, tipo=int)),
@@ -4796,7 +4926,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
         r2_min_ss = float(
             p3.number_input(
-                "R² mínimo (SS)",
+                _tr("label_r2_min_ss"),
                 min_value=0.80,
                 max_value=0.9999,
                 value=float(obter_numero_sessao(st.session_state, "egt_ext", "r2_ss", 0.98, min_val=0.80, max_val=0.9999, tipo=float)),
@@ -4807,7 +4937,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
         janela_vth = int(
             p4.number_input(
-                "Janela Vth (pts)",
+                _tr("label_vth_window"),
                 min_value=3,
                 max_value=30,
                 value=int(obter_numero_sessao(st.session_state, "egt_ext", "win_vth", 8, min_val=3, max_val=30, tipo=int)),
@@ -4819,7 +4949,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         q1, q2, q3, q4 = st.columns(4)
         r2_min_vth = float(
             q1.number_input(
-                "R² mínimo (Vth)",
+                _tr("label_r2_min_vth"),
                 min_value=0.80,
                 max_value=0.9999,
                 value=float(obter_numero_sessao(st.session_state, "egt_ext", "r2_vth", 0.99, min_val=0.80, max_val=0.9999, tipo=float)),
@@ -4830,7 +4960,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
         suavizar_gm = bool(
             q2.checkbox(
-                "Suavizar gm (Savitzky-Golay)",
+                _tr("chk_smooth_gm"),
                 value=obter_bool_sessao(st.session_state, "egt_ext", "sg_on", False),
                 key=estado.key("sg_on"),
             )
@@ -4840,7 +4970,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             sg_win_def = 7
         savgol_win = int(
             q3.number_input(
-                "Janela Savitzky-Golay",
+                _tr("label_savgol_win"),
                 min_value=5,
                 max_value=21,
                 value=sg_win_def,
@@ -4851,7 +4981,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
         ignorar_bordas_gm = int(
             q4.number_input(
-                "Ignorar bordas em gm (pts)",
+                _tr("label_gm_edges"),
                 min_value=0,
                 max_value=5,
                 value=int(obter_numero_sessao(st.session_state, "egt_ext", "gm_edge", 0, min_val=0, max_val=5, tipo=int)),
@@ -4868,10 +4998,17 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         salvar_param_sessao(st.session_state, "egt_ext", "sg_win", savgol_win)
         salvar_param_sessao(st.session_state, "egt_ext", "gm_edge", ignorar_bordas_gm)
 
-        st.markdown("**Geometria do Canal e Capacitância (Mobilidade de Saturação)**")
+        st.markdown(_tr("geom_section_title"))
         opcoes_preset_keys = [k for k, _, _ in PRESETS_GEOMETRIA_EGT]
-        rotulos_preset_map = {k: rot for k, rot, _ in PRESETS_GEOMETRIA_EGT}
+        rotulos_preset_map = {
+            "personalizado": _tr("geom_preset_custom"),
+            "ossila_ito_ide": _tr("geom_preset_ossila"),
+        }
         cfg_preset_map = {k: cfg for k, _, cfg in PRESETS_GEOMETRIA_EGT}
+        rotulos_origem_geo = {
+            OPCOES_ORIGEM_GEOMETRIA[0]: _tr("geom_origin_nominal"),
+            OPCOES_ORIGEM_GEOMETRIA[1]: _tr("geom_origin_measured"),
+        }
 
         preset_era_ausente = not estado.has("mob_preset")
         restaurar_widgets_sem_default_sessao(
@@ -4926,7 +5063,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         g_pre1, g_pre2, g_pre3 = st.columns([1.45, 1.45, 1.0])
         preset_geo = str(
             g_pre1.selectbox(
-                "Preset de Geometria",
+                _tr("label_geom_preset"),
                 options=opcoes_preset_keys,
                 format_func=lambda k: rotulos_preset_map.get(k, k),
                 key=estado.key("mob_preset"),
@@ -4945,26 +5082,27 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
         tipo_entrada = str(
             g_pre2.selectbox(
-                "Tipo de Entrada da Geometria",
+                _tr("label_geom_input_type"),
                 options=["direto", "ide_dedos"],
                 format_func=lambda k: (
-                    "Direto — W_eff total (Paralelo ou IDE comercial)"
+                    _tr("geom_input_direct")
                     if k == "direto"
-                    else "Interdigitado por dedos (IDE customizado)"
+                    else _tr("geom_input_ide")
                 ),
                 key=estado.key("mob_tipo_entrada"),
             )
         )
         origem_geometria = str(
             g_pre3.selectbox(
-                "Origem da geometria",
+                _tr("label_geom_origin"),
                 options=list(OPCOES_ORIGEM_GEOMETRIA),
+                format_func=lambda k: rotulos_origem_geo.get(k, k),
                 key=estado.key("mob_origem"),
             )
         )
 
         m1, m2, m3, m4, m5, m6 = st.columns([1.05, 0.72, 1.05, 0.72, 1.15, 0.85])
-        rotulo_w_campo = "W_dedo (sobreposição)" if tipo_entrada == "ide_dedos" else "Largura W padrão"
+        rotulo_w_campo = _tr("label_w_finger") if tipo_entrada == "ide_dedos" else _tr("label_w_default")
         w_padrao = float(
             m1.number_input(
                 rotulo_w_campo,
@@ -4976,7 +5114,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
         unidade_w = str(
             m2.selectbox(
-                "Unidade W",
+                _tr("label_unit_w"),
                 options=list(UNIDADES_COMPRIMENTO_W),
                 key=estado.key("mob_un_w"),
             )
@@ -4984,7 +5122,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         step_l_inp = 1.0 if str(estado.get("mob_un_l", "µm")) == "µm" else 0.1
         l_padrao = float(
             m3.number_input(
-                "Comprimento L padrão",
+                _tr("label_l_default"),
                 min_value=0.0,
                 step=step_l_inp,
                 format="%.4g",
@@ -4993,24 +5131,24 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
         unidade_l = str(
             m4.selectbox(
-                "Unidade L",
+                _tr("label_unit_l"),
                 options=list(UNIDADES_COMPRIMENTO_L),
                 key=estado.key("mob_un_l"),
             )
         )
         ci_padrao = float(
             m5.number_input(
-                "Ci opcional (0 = apenas μ·Ci)",
+                _tr("label_ci_optional"),
                 min_value=0.0,
                 step=0.5,
                 format="%.4g",
-                help="Informe Ci > 0 para calcular μ_sat (cm²/V·s). Deixe 0 para calcular apenas o produto μ·Ci (A/V²).",
+                help=_tr("help_ci_optional"),
                 key=estado.key("mob_ci"),
             )
         )
         unidade_ci = str(
             m6.selectbox(
-                "Unidade Ci",
+                _tr("label_unit_ci"),
                 options=["µF/cm²", "F/cm²"],
                 key=estado.key("mob_un_ci"),
             )
@@ -5020,13 +5158,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             ide1, ide2 = st.columns([1.5, 1.0])
             ide_modo = str(
                 ide1.radio(
-                    "Informar IDE por",
+                    _tr("label_ide_mode"),
                     options=["canais", "dedos"],
                     horizontal=True,
                     format_func=lambda k: (
-                        "Nº de canais ativos"
+                        _tr("ide_mode_channels")
                         if k == "canais"
-                        else "Nº total de dedos (N → N−1 canais)"
+                        else _tr("ide_mode_fingers")
                     ),
                     key=estado.key("mob_ide_modo"),
                 )
@@ -5034,7 +5172,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             if ide_modo == "dedos":
                 n_dedos_padrao = int(
                     ide2.number_input(
-                        "Nº total de dedos (N)",
+                        _tr("label_num_fingers"),
                         min_value=2,
                         step=1,
                         key=estado.key("mob_dedos"),
@@ -5044,7 +5182,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             else:
                 canais_padrao = int(
                     ide2.number_input(
-                        "Nº de canais ativos",
+                        _tr("label_num_channels"),
                         min_value=1,
                         step=1,
                         key=estado.key("mob_canais"),
@@ -5081,14 +5219,21 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             w_eff_txt = fmt_num(geo_padrao["w_eff"], 3, usar_virgula=usar_virg_geo)
             l_txt = fmt_num(geo_padrao["l"], 3, usar_virgula=usar_virg_geo)
             wl_txt = fmt_num(geo_padrao["razao_w_l"], 2, usar_virgula=usar_virg_geo)
+            origem_geo_disp = rotulos_origem_geo.get(origem_geometria, origem_geometria)
             st.caption(
-                f"W_eff = {w_eff_txt} {unidade_w} ({geo_padrao['n_canais']} canal/canais) | "
-                f"L = {l_txt} {unidade_l} | W_eff / L = {wl_txt} | Origem: {origem_geometria}"
+                _tr(
+                    "caption_geom_summary",
+                    w_eff=w_eff_txt,
+                    un_w=unidade_w,
+                    n_canais=geo_padrao["n_canais"],
+                    l_val=l_txt,
+                    un_l=unidade_l,
+                    wl=wl_txt,
+                    origem=origem_geo_disp,
+                )
             )
             if geo_padrao["alerta_l_maior_w"]:
-                st.warning(
-                    "L > W_eff: verifique se Largura (W) e Comprimento do canal (L) não foram digitados invertidos."
-                )
+                st.warning(_tr("warn_l_gt_w"))
 
         cfg_efetivo = seletor_preset_ui(cfg_plot, estado, mostrar_paleta=True)
 
@@ -5120,8 +5265,8 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     )
     suf_grade_ativa = f"grade_curvas_{modo_trabalho}_{assin_grade}"
 
-    rot_col_w = f"{'W_dedo' if tipo_entrada == 'ide_dedos' else 'W'} ({unidade_w})"
-    with st.expander("📋 Curvas Carregadas, Seleção de Abas ($V_{DS}$), Geometria e Legendas Editáveis", expanded=(modo_trabalho == "comparacao")):
+    rot_col_w = f"{_tr('col_w_finger_short') if tipo_entrada == 'ide_dedos' else 'W'} ({unidade_w})"
+    with st.expander(_tr("expander_curves_table"), expanded=(modo_trabalho == "comparacao")):
         df_grade_ed = st.data_editor(
             df_grade_in,
             key=estado.key(suf_grade_ativa),
@@ -5130,13 +5275,16 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             num_rows="fixed",
             disabled=["Arquivo", "Aba", "VDS (V)", "Pontos"],
             column_config={
-                "Ativa": st.column_config.CheckboxColumn("Ativa", default=True),
+                "Ativa": st.column_config.CheckboxColumn(_tr("col_active"), default=True),
+                "Arquivo": st.column_config.TextColumn(_tr("col_file")),
+                "Aba": st.column_config.TextColumn(_tr("col_sheet")),
                 "VDS (V)": st.column_config.NumberColumn("VDS (V)", format="%.2f"),
-                "Amostra": st.column_config.TextColumn("Amostra"),
-                "Legenda": st.column_config.TextColumn("Legenda no Gráfico"),
+                "Pontos": st.column_config.NumberColumn(_tr("col_points"), format="%d"),
+                "Amostra": st.column_config.TextColumn(_tr("col_sample")),
+                "Legenda": st.column_config.TextColumn(_tr("col_plot_legend")),
                 "W": st.column_config.NumberColumn(rot_col_w, min_value=0.0, format="%.4g"),
                 "L": st.column_config.NumberColumn(f"L ({unidade_l})", min_value=0.0, format="%.4g"),
-                "Canais": st.column_config.NumberColumn("Canais", min_value=1, step=1, format="%d"),
+                "Canais": st.column_config.NumberColumn(_tr("col_channels"), min_value=1, step=1, format="%d"),
                 "Ci": st.column_config.NumberColumn(f"Ci ({unidade_ci})", min_value=0.0, format="%.4g"),
             },
         )
@@ -5168,14 +5316,21 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     if not curvas_ativas:
         _podar_estado_egt(estado, chave_grade_ativa=suf_grade_ativa, cids_ativos=(), limpar_zip=True)
-        msg_aviso("Nenhuma curva marcada como ativa na tabela acima.")
+        msg_aviso(_tr("warn_no_active_curves"))
         return
 
-    with st.expander("🎨 Opções do Gráfico Principal (Double-Y) e Legenda", expanded=False):
+    with st.expander(_tr("expander_main_plot_opts"), expanded=False):
         g1, g2, g3, g4 = st.columns(4)
+        opcoes_trecho = ["Ida + Volta (Laço completo)", "Apenas Ida", "Apenas Volta"]
+        rotulos_trecho = {
+            opcoes_trecho[0]: _tr("sweep_both"),
+            opcoes_trecho[1]: _tr("sweep_fwd_only"),
+            opcoes_trecho[2]: _tr("sweep_rev_only"),
+        }
         trecho_lbl = g1.selectbox(
-            "Trechos exibidos",
-            options=["Ida + Volta (Laço completo)", "Apenas Ida", "Apenas Volta"],
+            _tr("label_displayed_sweeps"),
+            options=opcoes_trecho,
+            format_func=lambda k: rotulos_trecho.get(k, k),
             index=0,
             key=estado.key("trechos"),
         )
@@ -5186,13 +5341,23 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         else:
             mostrar_trechos = "ida_volta"
 
-        mostrar_igs = bool(g2.checkbox("Exibir |IGS| no eixo direito", value=True, key=estado.key("show_igs")))
-        mostrar_marcadores = bool(g3.checkbox("Marcadores em |IDS| (-o)", value=True, key=estado.key("show_markers")))
+        mostrar_igs = bool(g2.checkbox(_tr("chk_show_igs"), value=True, key=estado.key("show_igs")))
+        mostrar_marcadores = bool(g3.checkbox(_tr("chk_show_markers"), value=True, key=estado.key("show_markers")))
         opcoes_leg_keys = [k for k, _ in OPCOES_LEGENDA_EGT]
-        rotulos_leg_map = dict(OPCOES_LEGENDA_EGT)
+        rotulos_leg_map = {
+            "lower right": _tr("leg_lower_right"),
+            "best": _tr("leg_best"),
+            "upper left": _tr("leg_upper_left"),
+            "upper right": _tr("leg_upper_right"),
+            "lower left": _tr("leg_lower_left"),
+            "fora_direita": _tr("leg_out_right"),
+            "fora_acima": _tr("leg_out_top"),
+            "fora_abaixo": _tr("leg_out_bottom"),
+            "ocultar": _tr("leg_hide"),
+        }
         legenda_loc = str(
             g4.selectbox(
-                "Posição da Legenda",
+                _tr("label_legend_pos"),
                 options=opcoes_leg_keys,
                 index=0,
                 format_func=lambda k: rotulos_leg_map.get(k, k),
@@ -5202,36 +5367,37 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
         h1, h2, h3, h4 = st.columns([1.2, 1.0, 0.9, 0.9])
         rotulo_interno = h1.text_input(
-            "Rótulo interno no gráfico (canto sup. esquerdo)",
+            _tr("label_inner_tag"),
             value="",
-            placeholder="Ex.: Kraft Paper",
+            placeholder=_tr("placeholder_inner_tag"),
             key=estado.key("rotulo_interno"),
         )
         diferenciar_ida_volta = bool(
             h2.checkbox(
-                "Diferenciar Ida (sólida) e Volta (tracejada)",
+                _tr("chk_diff_fwd_rev"),
                 value=False,
                 key=estado.key("diff_ida_volta"),
             )
         )
-        acoplar_eixos_y = bool(h3.checkbox("Acoplar décadas de |IDS| e |IGS|", value=True, key=estado.key("acoplar_y")))
-        ajuste_lim_manual = bool(h4.checkbox("Limites manuais do eixo Y", value=False, key=estado.key("ylim_manual")))
+        acoplar_eixos_y = bool(h3.checkbox(_tr("chk_couple_y"), value=True, key=estado.key("acoplar_y")))
+        ajuste_lim_manual = bool(h4.checkbox(_tr("chk_manual_ylim"), value=False, key=estado.key("ylim_manual")))
 
         ylim_ids: Optional[Tuple[float, float]] = None
         ylim_igs: Optional[Tuple[float, float]] = None
         if ajuste_lim_manual:
             l1, l2, l3, l4 = st.columns(4)
-            exp_ids_min = int(l1.number_input("log10 |IDS| mín", -14, 0, -11, key=estado.key("exp_ids_min")))
-            exp_ids_max = int(l2.number_input("log10 |IDS| máx", -10, 2, -2, key=estado.key("exp_ids_max")))
+            exp_ids_min = int(l1.number_input(_tr("label_log_ids_min"), -14, 0, -11, key=estado.key("exp_ids_min")))
+            exp_ids_max = int(l2.number_input(_tr("label_log_ids_max"), -10, 2, -2, key=estado.key("exp_ids_max")))
             if exp_ids_max > exp_ids_min:
                 ylim_ids = (10.0 ** exp_ids_min, 10.0 ** exp_ids_max)
             if not acoplar_eixos_y:
-                exp_igs_min = int(l3.number_input("log10 |IGS| mín", -14, 0, -11, key=estado.key("exp_igs_min")))
-                exp_igs_max = int(l4.number_input("log10 |IGS| máx", -10, 2, -2, key=estado.key("exp_igs_max")))
+                exp_igs_min = int(l3.number_input(_tr("label_log_igs_min"), -14, 0, -11, key=estado.key("exp_igs_min")))
+                exp_igs_max = int(l4.number_input(_tr("label_log_igs_max"), -10, 2, -2, key=estado.key("exp_igs_max")))
                 if exp_igs_max > exp_igs_min:
                     ylim_igs = (10.0 ** exp_igs_min, 10.0 ** exp_igs_max)
 
     usar_virgula = bool(cfg_efetivo.get("usar_virgula", True))
+    rotulos_plot = _montar_rotulos_plot_egt()
 
     cids_ativos: List[str] = []
     vistos_cid: set = set()
@@ -5283,11 +5449,11 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             unidade_ci=unidade_ci,
             n_canais=canais_ed,
             origem_geometria=origem_geometria,
-            contexto=f"análise de '{legenda_ed}'",
+            contexto=_tr("ctx_analyze_curve", legenda=legenda_ed),
             fallback=None,
         )
         if res_curva is None:
-            avisos_globais.append(f"Falha ao processar '{legenda_ed}'.")
+            avisos_globais.append(_tr("warn_curve_failed", legenda=legenda_ed))
             continue
         resultados.append(res_curva)
         cids_resultados.append(cid)
@@ -5309,7 +5475,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         return
 
     # 1) Gráfico Principal — Transferência Double-Y + Legenda Isolada
-    st.markdown("### 📈 Gráfico Principal — Transferência Double-Y")
+    st.markdown(_tr("section_main_plot"))
     fig_main = plotar_transferencia_double_y(
         resultados,
         cfg_efetivo,
@@ -5322,6 +5488,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         ylim_igs=ylim_igs,
         mostrar_marcadores=mostrar_marcadores,
         diferenciar_ida_volta=diferenciar_ida_volta,
+        rotulos_plot=rotulos_plot,
     )
     try:
         st.pyplot(fig_main)
@@ -5334,10 +5501,10 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     finally:
         plt.close(fig_main)
 
-    with st.expander("🏷️ Legenda Isolada para Publicação", expanded=(legenda_loc == "ocultar")):
+    with st.expander(_tr("expander_isolated_legend"), expanded=(legenda_loc == "ocultar")):
         legenda_ncol = int(
             st.number_input(
-                "Número de colunas da legenda isolada",
+                _tr("label_legend_cols"),
                 min_value=1,
                 max_value=4,
                 value=1,
@@ -5353,6 +5520,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             diferenciar_ida_volta=diferenciar_ida_volta,
             ncol=legenda_ncol,
             mostrar_trechos=mostrar_trechos,
+            rotulos_plot=rotulos_plot,
         )
         try:
             st.pyplot(fig_leg)
@@ -5370,7 +5538,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     cmp_modo = "por_curva"
     cmp_incluir_volta = True
     if len(resultados) >= 2:
-        st.markdown("### 📊 Comparação de Figuras de Mérito")
+        st.markdown(_tr("section_merit_cmp"))
         vds_unicos_cmp = listar_vds_distintos(resultados)
         amostras_unicas_cmp = list(dict.fromkeys(str(r.curva.amostra or r.rotulo).strip() for r in resultados))
         opcoes_vds_cmp: List[Optional[float]] = [None] + vds_unicos_cmp
@@ -5378,13 +5546,17 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             estado.set("cmp_vds_filtro", None)
 
         opcoes_modo_cmp = [k for k, _ in MODOS_COMPARACAO_MERITO]
-        rotulos_modo_cmp = dict(MODOS_COMPARACAO_MERITO)
+        rotulos_modo_cmp = {
+            "por_curva": _tr("cmp_mode_por_curva"),
+            "amostra_x_vds": _tr("cmp_mode_amostra_x_vds"),
+            "media_por_vds": _tr("cmp_mode_media_por_vds"),
+        }
 
         cm1, cm2, cm3 = st.columns([1.0, 1.45, 1.05])
         cmp_vds_filtro = cm1.selectbox(
-            "Filtro de VDS",
+            _tr("label_vds_filter"),
             options=opcoes_vds_cmp,
-            format_func=lambda v: "Todos os VDS" if v is None else f"{_formatar_vds_curto(float(v), usar_virgula)} V",
+            format_func=lambda v: _tr("filter_all_vds") if v is None else f"{_formatar_vds_curto(float(v), usar_virgula)} V",
             key=estado.key("cmp_vds_filtro"),
         )
 
@@ -5401,7 +5573,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
         cmp_modo = str(
             cm2.selectbox(
-                "Modo de comparação",
+                _tr("label_cmp_mode"),
                 options=opcoes_modo_cmp,
                 format_func=lambda k: rotulos_modo_cmp.get(k, k),
                 key=estado.key("cmp_modo"),
@@ -5409,7 +5581,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
         cmp_incluir_volta = bool(
             cm3.checkbox(
-                "Incluir ramo de Volta na comparação",
+                _tr("chk_cmp_include_rev"),
                 value=True,
                 key=estado.key("cmp_volta"),
             )
@@ -5422,7 +5594,8 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             modo_comparacao=cmp_modo,
             vds_filtro=cmp_vds_filtro,
             incluir_volta=cmp_incluir_volta,
-            contexto="comparação de figuras de mérito",
+            rotulos_plot=rotulos_plot,
+            contexto=_tr("ctx_merit_cmp"),
             fallback=None,
         )
         if fig_cmp is not None:
@@ -5445,8 +5618,8 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     # 3) Seção dedicada de Evolução vs VDS (Modo 2)
     vds_distintos = {round(float(r.curva.vds), 4) for r in resultados if r.curva.vds is not None and np.isfinite(r.curva.vds)}
     if modo_trabalho == "variacao_vds" and len(vds_distintos) >= 2:
-        st.markdown("### 📉 Evolução dos Parâmetros em Função de $V_{DS}$")
-        fig_vds = plotar_evolucao_vds(resultados, cfg_efetivo)
+        st.markdown(_tr("section_evol_vds"))
+        fig_vds = plotar_evolucao_vds(resultados, cfg_efetivo, rotulos_plot=rotulos_plot)
         try:
             st.pyplot(fig_vds)
             botao_download_figura(
@@ -5472,10 +5645,24 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 ]
             ]
         )
-        st.dataframe(_formatar_tabela_exibicao(df_evol_vds, usar_virgula), use_container_width=True, hide_index=True)
+        st.dataframe(
+            _formatar_tabela_exibicao(df_evol_vds, usar_virgula),
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Aba": st.column_config.TextColumn(_tr("col_sheet")),
+                "Ion/Ioff Ida": st.column_config.TextColumn(_tr("col_ion_ioff_fwd")),
+                "SS Ida (mV/dec)": st.column_config.TextColumn(_tr("col_ss_fwd")),
+                "Vth Ida (V)": st.column_config.TextColumn(_tr("col_vth_fwd")),
+                "Vth Volta (V)": st.column_config.TextColumn(_tr("col_vth_rev")),
+                "Delta_Vth (mV)": st.column_config.TextColumn(_tr("col_delta_vth_mv")),
+                "gm,max Ida (uS)": st.column_config.TextColumn(_tr("col_gm_fwd")),
+                "Mobilidade Ida (cm²/V.s)": st.column_config.TextColumn(_tr("col_mob_fwd")),
+            },
+        )
 
     # 4) Auditoria dos Ajustes e Override Manual por Curva
-    st.markdown("### 🔬 Auditoria dos Ajustes (Ida vs. Volta) e Override Manual")
+    st.markdown(_tr("section_audit"))
     cids_aud: List[str] = list(cids_resultados)
     mapa_aud: Dict[str, ResultadoCurvaEGT] = dict(zip(cids_aud, resultados))
 
@@ -5484,7 +5671,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     cid_sel = str(
         st.selectbox(
-            "Selecionar curva para auditoria",
+            _tr("label_select_audit_curve"),
             options=cids_aud,
             format_func=lambda cid_k: mapa_aud[cid_k].rotulo,
             key=estado.key("sel_auditoria"),
@@ -5508,16 +5695,16 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         else (v_min_curva, v_max_curva)
     )
 
-    with st.expander("🎛️ Override Manual das Faixas de Ajuste (curva selecionada)", expanded=False):
+    with st.expander(_tr("expander_manual_override"), expanded=False):
         oa1, oa2 = st.columns(2)
         with oa1:
-            ovr_ss_on = st.checkbox("Override manual de SS (Ida)", value=False, key=estado.key(f"ovr_ss_ida_on_{cid_aud}"))
+            ovr_ss_on = st.checkbox(_tr("chk_ovr_ss_fwd"), value=False, key=estado.key(f"ovr_ss_ida_on_{cid_aud}"))
             val_ss_i = _sanitizar_intervalo_slider_egt(
                 estado, f"ovr_ss_ida_rng_{cid_aud}", v_min_curva, v_max_curva, ss_def
             )
             if val_ss_i is not None:
                 st.slider(
-                    "Faixa VGS para SS Ida (V)",
+                    _tr("slider_ss_fwd"),
                     min_value=v_min_curva,
                     max_value=v_max_curva,
                     value=val_ss_i,
@@ -5526,7 +5713,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                     key=estado.key(f"ovr_ss_ida_rng_{cid_aud}"),
                 )
             else:
-                st.caption("Faixa de VGS constante — override manual de SS (Ida) indisponível.")
+                st.caption(_tr("caption_const_vgs_ss_fwd"))
             if res_aud.volta is not None:
                 v_min_v = float(np.min(res_aud.volta.vgs_ord))
                 v_max_v = float(np.max(res_aud.volta.vgs_ord))
@@ -5536,13 +5723,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                     if res_aud.volta.ss_ajuste
                     else (v_min_v, v_max_v)
                 )
-                ovr_ss_v_on = st.checkbox("Override manual de SS (Volta)", value=False, key=estado.key(f"ovr_ss_volta_on_{cid_aud}"))
+                ovr_ss_v_on = st.checkbox(_tr("chk_ovr_ss_rev"), value=False, key=estado.key(f"ovr_ss_volta_on_{cid_aud}"))
                 val_ss_v = _sanitizar_intervalo_slider_egt(
                     estado, f"ovr_ss_volta_rng_{cid_aud}", v_min_v, v_max_v, ss_v_def
                 )
                 if val_ss_v is not None:
                     st.slider(
-                        "Faixa VGS para SS Volta (V)",
+                        _tr("slider_ss_rev"),
                         min_value=v_min_v,
                         max_value=v_max_v,
                         value=val_ss_v,
@@ -5551,15 +5738,15 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                         key=estado.key(f"ovr_ss_volta_rng_{cid_aud}"),
                     )
                 else:
-                    st.caption("Faixa de VGS constante — override manual de SS (Volta) indisponível.")
+                    st.caption(_tr("caption_const_vgs_ss_rev"))
         with oa2:
-            ovr_vth_on = st.checkbox("Override manual de Vth (Ida)", value=False, key=estado.key(f"ovr_vth_ida_on_{cid_aud}"))
+            ovr_vth_on = st.checkbox(_tr("chk_ovr_vth_fwd"), value=False, key=estado.key(f"ovr_vth_ida_on_{cid_aud}"))
             val_vth_i = _sanitizar_intervalo_slider_egt(
                 estado, f"ovr_vth_ida_rng_{cid_aud}", v_min_curva, v_max_curva, vth_def
             )
             if val_vth_i is not None:
                 st.slider(
-                    "Faixa VGS para Vth Ida (V)",
+                    _tr("slider_vth_fwd"),
                     min_value=v_min_curva,
                     max_value=v_max_curva,
                     value=val_vth_i,
@@ -5568,7 +5755,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                     key=estado.key(f"ovr_vth_ida_rng_{cid_aud}"),
                 )
             else:
-                st.caption("Faixa de VGS constante — override manual de Vth (Ida) indisponível.")
+                st.caption(_tr("caption_const_vgs_vth_fwd"))
             if res_aud.volta is not None:
                 v_min_v = float(np.min(res_aud.volta.vgs_ord))
                 v_max_v = float(np.max(res_aud.volta.vgs_ord))
@@ -5578,13 +5765,13 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                     if res_aud.volta.vth_ajuste
                     else (v_min_v, v_max_v)
                 )
-                ovr_vth_v_on = st.checkbox("Override manual de Vth (Volta)", value=False, key=estado.key(f"ovr_vth_volta_on_{cid_aud}"))
+                ovr_vth_v_on = st.checkbox(_tr("chk_ovr_vth_rev"), value=False, key=estado.key(f"ovr_vth_volta_on_{cid_aud}"))
                 val_vth_v = _sanitizar_intervalo_slider_egt(
                     estado, f"ovr_vth_volta_rng_{cid_aud}", v_min_v, v_max_v, vth_v_def
                 )
                 if val_vth_v is not None:
                     st.slider(
-                        "Faixa VGS para Vth Volta (V)",
+                        _tr("slider_vth_rev"),
                         min_value=v_min_v,
                         max_value=v_max_v,
                         value=val_vth_v,
@@ -5593,38 +5780,58 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                         key=estado.key(f"ovr_vth_volta_rng_{cid_aud}"),
                     )
                 else:
-                    st.caption("Faixa de VGS constante — override manual de Vth (Volta) indisponível.")
+                    st.caption(_tr("caption_const_vgs_vth_rev"))
+
+    mapa_hyst_disp = {
+        "Anti-horária (CCW)": _tr("hyst_ccw"),
+        "Horária (CW)": _tr("hyst_cw"),
+        "Desprezível": _tr("hyst_negligible"),
+    }
+    mapa_sweep_disp = {
+        "Dupla (Ida+Volta)": _tr("sweep_type_dual"),
+        "Simples": _tr("sweep_type_single"),
+    }
 
     mob_aud = res_aud.ida.mobilidade
     if mob_aud is not None and np.isfinite(mob_aud.mu_sat_cm2_Vs):
-        card_mob = ("μ_sat Ida (cm²/V·s)", mob_aud.mu_sat_cm2_Vs)
+        card_mob = (_tr("metric_mu_sat_fwd"), mob_aud.mu_sat_cm2_Vs)
     elif mob_aud is not None and np.isfinite(mob_aud.mu_ci_A_V2):
         txt_muci = f"{mob_aud.mu_ci_A_V2:.2e}".replace(".", ",") if usar_virgula else f"{mob_aud.mu_ci_A_V2:.2e}"
-        card_mob = ("μ·Ci Ida (A/V²)", txt_muci)
+        card_mob = (_tr("metric_mu_ci_fwd"), txt_muci)
     else:
-        card_mob = ("μ_sat Ida (cm²/V·s)", float("nan"))
+        card_mob = (_tr("metric_mu_sat_fwd"), float("nan"))
 
+    hyst_card_val = (
+        mapa_hyst_disp.get(res_aud.histerese.sentido, res_aud.histerese.sentido)
+        if res_aud.histerese
+        else _tr("sweep_type_single")
+    )
     linha_metricas(
         [
-            ("Ion/Ioff (Ida)", f"{res_aud.ida.ion_ioff:.2e}".replace(".", ",") if usar_virgula else f"{res_aud.ida.ion_ioff:.2e}"),
-            ("SS Ida (mV/dec)", res_aud.ida.ss_ajuste.valor_parametro if res_aud.ida.ss_ajuste else float("nan")),
-            ("Vth Ida (V)", res_aud.ida.vth_ajuste.valor_parametro if res_aud.ida.vth_ajuste else float("nan")),
+            (_tr("metric_ion_ioff_fwd"), f"{res_aud.ida.ion_ioff:.2e}".replace(".", ",") if usar_virgula else f"{res_aud.ida.ion_ioff:.2e}"),
+            (_tr("metric_ss_fwd"), res_aud.ida.ss_ajuste.valor_parametro if res_aud.ida.ss_ajuste else float("nan")),
+            (_tr("metric_vth_fwd"), res_aud.ida.vth_ajuste.valor_parametro if res_aud.ida.vth_ajuste else float("nan")),
             card_mob,
-            ("gm,max Ida (µS)", res_aud.ida.gm_max_uS),
+            (_tr("metric_gm_max_fwd"), res_aud.ida.gm_max_uS),
             ("ΔVth (mV)", res_aud.histerese.delta_vth_mV if res_aud.histerese else float("nan")),
-            ("Histerese", res_aud.histerese.sentido if res_aud.histerese else "Simples"),
+            (_tr("metric_hysteresis"), hyst_card_val),
         ],
         usar_virgula=usar_virgula,
         casas=3,
     )
 
     mostrar_volta_aud = st.checkbox(
-        "Sobrepor ramo de Volta nos gráficos de auditoria",
+        _tr("chk_overlay_rev_audit"),
         value=(res_aud.volta is not None),
         disabled=(res_aud.volta is None),
         key=estado.key("show_volta_aud"),
     )
-    fig_aud = plotar_auditoria_ajustes(res_aud, cfg_efetivo, mostrar_volta=mostrar_volta_aud)
+    fig_aud = plotar_auditoria_ajustes(
+        res_aud,
+        cfg_efetivo,
+        mostrar_volta=mostrar_volta_aud,
+        rotulos_plot=rotulos_plot,
+    )
     try:
         st.pyplot(fig_aud)
         botao_download_figura(
@@ -5637,7 +5844,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         plt.close(fig_aud)
 
     if mob_aud is not None and mob_aud.alerta_l_maior_w:
-        st.warning("L > W_eff: verifique se Largura (W) e Comprimento do canal (L) não foram digitados invertidos.")
+        st.warning(_tr("warn_l_gt_w"))
     geo_aud = resumir_geometria_canal(
         res_aud.w,
         res_aud.unidade_w,
@@ -5646,10 +5853,18 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         n_canais=res_aud.n_canais,
     )
     if geo_aud is not None:
+        origem_aud_disp = rotulos_origem_geo.get(res_aud.origem_geometria, res_aud.origem_geometria)
         st.caption(
-            f"Geometria ({res_aud.origem_geometria}): W_eff = {fmt_num(geo_aud['w_eff'], 3, usar_virgula)} "
-            f"{res_aud.unidade_w} ({geo_aud['n_canais']} canal/canais) | L = {fmt_num(geo_aud['l'], 3, usar_virgula)} "
-            f"{res_aud.unidade_l} | W_eff/L = {fmt_num(geo_aud['razao_w_l'], 2, usar_virgula)}"
+            _tr(
+                "caption_geom_audit",
+                origem=origem_aud_disp,
+                w_eff=fmt_num(geo_aud["w_eff"], 3, usar_virgula),
+                un_w=res_aud.unidade_w,
+                n_canais=geo_aud["n_canais"],
+                l_val=fmt_num(geo_aud["l"], 3, usar_virgula),
+                un_l=res_aud.unidade_l,
+                wl=fmt_num(geo_aud["razao_w_l"], 2, usar_virgula),
+            )
         )
 
     if res_aud.avisos:
@@ -5657,12 +5872,65 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             st.caption(f"ℹ️ {av}")
 
     # 5) Tabela Resumo Completa & Exportação .CSV / .ZIP
-    st.markdown("### 📊 Tabela Resumo de Parâmetros e Exportação")
+    st.markdown(_tr("section_summary_export"))
     df_resumo = montar_tabela_resumo_egt(resultados, usar_virgula=usar_virgula)
+    origem_cfg_disp = rotulos_origem_geo.get(origem_geometria, origem_geometria)
     st.caption(
-        f"Geometria configurada — Origem: {origem_geometria} | Unidade W: {unidade_w} | Unidade L: {unidade_l} | Unidade Ci: {unidade_ci}"
+        _tr(
+            "caption_geom_configured",
+            origem=origem_cfg_disp,
+            un_w=unidade_w,
+            un_l=unidade_l,
+            un_ci=unidade_ci,
+        )
     )
-    st.dataframe(_formatar_tabela_exibicao(df_resumo, usar_virgula), use_container_width=True, hide_index=True)
+    st.dataframe(
+        _formatar_tabela_exibicao(
+            df_resumo,
+            usar_virgula,
+            mapa_display_valores={
+                "Varredura": mapa_sweep_disp,
+                "Origem Geometria": rotulos_origem_geo,
+                "Sentido Histerese": mapa_hyst_disp,
+            },
+        ),
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "Amostra": st.column_config.TextColumn(_tr("col_sample")),
+            "Legenda": st.column_config.TextColumn(_tr("col_legend")),
+            "Aba": st.column_config.TextColumn(_tr("col_sheet")),
+            "Varredura": st.column_config.TextColumn(_tr("col_sweep")),
+            "Canais": st.column_config.TextColumn(_tr("col_channels")),
+            "Origem Geometria": st.column_config.TextColumn(_tr("col_geom_origin")),
+            "Ion Ida (A)": st.column_config.TextColumn(_tr("col_ion_fwd")),
+            "Ioff Ida (A)": st.column_config.TextColumn(_tr("col_ioff_fwd")),
+            "VGS_Ioff Ida (V)": st.column_config.TextColumn(_tr("col_vgs_ioff_fwd")),
+            "Ion/Ioff Ida": st.column_config.TextColumn(_tr("col_ion_ioff_fwd")),
+            "Ion/Ioff Volta": st.column_config.TextColumn(_tr("col_ion_ioff_rev")),
+            "SS Ida (mV/dec)": st.column_config.TextColumn(_tr("col_ss_fwd")),
+            "R2_SS Ida": st.column_config.TextColumn(_tr("col_r2_ss_fwd")),
+            "Faixa SS Ida": st.column_config.TextColumn(_tr("col_range_ss_fwd")),
+            "SS Volta (mV/dec)": st.column_config.TextColumn(_tr("col_ss_rev")),
+            "Vth Ida (V)": st.column_config.TextColumn(_tr("col_vth_fwd")),
+            "R2_Vth Ida": st.column_config.TextColumn(_tr("col_r2_vth_fwd")),
+            "Faixa Vth Ida": st.column_config.TextColumn(_tr("col_range_vth_fwd")),
+            "Vth Volta (V)": st.column_config.TextColumn(_tr("col_vth_rev")),
+            "Slope sqrt(|IDS|) Ida (A^1/2/V)": st.column_config.TextColumn(_tr("col_slope_sqrt_fwd")),
+            "Constante 2L/(W*Ci) (cm²/F)": st.column_config.TextColumn(_tr("col_const_2lwci")),
+            "mu*Ci Ida (A/V²)": st.column_config.TextColumn(_tr("col_muci_fwd")),
+            "Mobilidade Ida (cm²/V.s)": st.column_config.TextColumn(_tr("col_mob_fwd")),
+            "Mobilidade Volta (cm²/V.s)": st.column_config.TextColumn(_tr("col_mob_rev")),
+            "Delta_Vth (V)": st.column_config.TextColumn(_tr("col_delta_vth_v")),
+            "Delta_Vth (mV)": st.column_config.TextColumn(_tr("col_delta_vth_mv")),
+            "Delta_V_meia (V)": st.column_config.TextColumn(_tr("col_delta_vmid_v")),
+            "Sentido Histerese": st.column_config.TextColumn(_tr("col_hyst_dir")),
+            "gm,max Ida (uS)": st.column_config.TextColumn(_tr("col_gm_fwd")),
+            "VGS_gm,max Ida (V)": st.column_config.TextColumn(_tr("col_vgs_gm_fwd")),
+            "gm,max Volta (uS)": st.column_config.TextColumn(_tr("col_gm_rev")),
+            "Arquivo": st.column_config.TextColumn(_tr("col_file")),
+        },
+    )
 
     opts_plot = {
         "mostrar_trechos": mostrar_trechos,
@@ -5692,7 +5960,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             "Resumo_Parametros_EGT",
             cfg_efetivo,
             estado.key("dl_csv"),
-            label="📊 Baixar Tabela Resumo (.CSV)",
+            label=_tr("btn_download_csv"),
         )
     with col_dl2:
         assinatura_zip = _assinatura_pacote_zip_egt(
@@ -5716,6 +5984,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             opts_plot=opts_plot,
             cfg_efetivo=cfg_efetivo,
             opcoes_parser=entrada.opcoes,
+            idioma=_idioma_ativo(),
         )
 
         render_botao_exportacao_zip(
@@ -5728,6 +5997,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 opts_plot=opts_plot,
                 modo_trabalho=modo_trabalho,
                 avisos=list(dict.fromkeys(avisos_globais)),
+                rotulos_plot=rotulos_plot,
             ),
             assinatura=assinatura_zip,
             nome_arquivo="Pacote_EGT_Transferencia.zip",

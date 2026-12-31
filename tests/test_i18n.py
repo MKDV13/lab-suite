@@ -455,3 +455,280 @@ class TestChavesAddonsInternacionalizados:
             declaradas = {k[len("addons.montador_paineis."):] for k in catalogo if k.startswith("addons.montador_paineis.")}
             sobrando = sorted(declaradas - usadas)
             assert not sobrando, f"Chaves sem uso em {loc}: {sobrando}"
+
+    def test_chaves_usadas_pelo_core_addon_utils_existem_em_pt_br_e_en(self):
+        fonte = (RAIZ_PROJETO / "core" / "addon_utils.py").read_text(encoding="utf-8")
+        usadas = set(re.findall(r'\b_tr\(\s*["\']([a-z0-9_]+)["\']', fonte))
+        assert usadas, "Nenhuma chamada _tr(...) encontrada em core/addon_utils.py"
+
+        i18n.clear_locale_cache()
+        for loc in i18n.SUPPORTED_LOCALES:
+            catalogo = i18n.load_locale(loc)
+            faltando = sorted(k for k in usadas if f"core.addon_utils.{k}" not in catalogo)
+            assert not faltando, f"Chaves ausentes em {loc}: {faltando}"
+            declaradas = {k[len("core.addon_utils."):] for k in catalogo if k.startswith("core.addon_utils.")}
+            sobrando = sorted(declaradas - usadas)
+            assert not sobrando, f"Chaves sem uso em {loc}: {sobrando}"
+
+    def test_chaves_usadas_pelo_core_eis_share_existem_em_pt_br_e_en(self):
+        fonte = (RAIZ_PROJETO / "core" / "eis_share.py").read_text(encoding="utf-8")
+        usadas = set(re.findall(r'\b_tr\(\s*["\']([a-z0-9_]+)["\']', fonte))
+        assert usadas, "Nenhuma chamada _tr(...) encontrada em core/eis_share.py"
+
+        i18n.clear_locale_cache()
+        for loc in i18n.SUPPORTED_LOCALES:
+            catalogo = i18n.load_locale(loc)
+            faltando = sorted(k for k in usadas if f"core.eis_share.{k}" not in catalogo)
+            assert not faltando, f"Chaves ausentes em {loc}: {faltando}"
+            declaradas = {k[len("core.eis_share."):] for k in catalogo if k.startswith("core.eis_share.")}
+            sobrando = sorted(declaradas - usadas)
+            assert not sobrando, f"Chaves sem uso em {loc}: {sobrando}"
+
+    def test_chaves_usadas_pelo_addon_egt_transferencia_existem_em_pt_br_e_en(self):
+        fonte = (RAIZ_PROJETO / "community_addons" / "addon_egt_transferencia.py").read_text(encoding="utf-8")
+        usadas = set(re.findall(r'\b_tr\(\s*["\']([a-z0-9_]+)["\']', fonte))
+        assert usadas, "Nenhuma chamada _tr(...) encontrada em addon_egt_transferencia.py"
+
+        i18n.clear_locale_cache()
+        for loc in i18n.SUPPORTED_LOCALES:
+            catalogo = i18n.load_locale(loc)
+            faltando = sorted(k for k in usadas if f"addons.egt_transferencia.{k}" not in catalogo)
+            assert not faltando, f"Chaves ausentes em {loc}: {faltando}"
+            declaradas = {k[len("addons.egt_transferencia."):] for k in catalogo if k.startswith("addons.egt_transferencia.")}
+            sobrando = sorted(declaradas - usadas)
+            assert not sobrando, f"Chaves sem uso em {loc}: {sobrando}"
+
+
+class TestComportamentoI18nCoreEEgt:
+    def test_addon_utils_e_eis_share_continuam_headless_sem_streamlit(self):
+        script = r"""
+import sys
+sys.modules["streamlit"] = None
+
+from core import addon_utils as AU
+from core import eis_share as ES
+
+assert AU._tr("preset_select_label") == "Preset de Visualização e Exportação"
+assert ES._tr("btn_link") == "🔗 Vincular espectros"
+assert sys.modules.get("streamlit") is None
+"""
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=str(RAIZ_PROJETO),
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, f"Falha headless:\n{proc.stderr}\n{proc.stdout}"
+
+    def test_addon_utils_renderiza_em_en_preservando_ids_e_arquivos(self, monkeypatch):
+        from contextlib import nullcontext
+        from core import addon_utils as AU
+
+        store: Dict[str, Any] = {"idioma": "en"}
+        chamadas_sel: List[Dict[str, Any]] = []
+        expanders: List[str] = []
+        botoes: List[str] = []
+        downloads: List[Dict[str, Any]] = []
+        avisos: List[str] = []
+        erros: List[str] = []
+
+        class _Col:
+            def selectbox(self, label, **kw):
+                opts = list(kw["options"])
+                fmt_fn = kw.get("format_func", lambda x: x)
+                chamadas_sel.append(
+                    {
+                        "label": label,
+                        "options": opts,
+                        "formatted": [fmt_fn(o) for o in opts],
+                        "help": kw.get("help"),
+                    }
+                )
+                return opts[kw.get("index", 0)]
+
+        class _ColCfg:
+            def CheckboxColumn(self, label, **kw):
+                return ("chk", label)
+
+            def TextColumn(self, label, **kw):
+                return ("txt", label)
+
+        col_configs: List[Dict[str, Any]] = []
+        fake_st = SimpleNamespace(
+            session_state=store,
+            columns=lambda spec: tuple(_Col() for _ in spec),
+            expander=lambda title, **kw: (expanders.append(str(title)) or nullcontext()),
+            column_config=_ColCfg(),
+            data_editor=lambda df_in, **kw: (col_configs.append(kw["column_config"]) or df_in),
+            button=lambda label, **kw: (botoes.append(str(label)) or True),
+            download_button=lambda label, **kw: downloads.append({"label": label, "file_name": kw["file_name"]}),
+            error=lambda msg: erros.append(str(msg)),
+            code=lambda *a, **kw: None,
+        )
+        monkeypatch.setattr(AU, "_obter_streamlit", lambda: fake_st)
+        monkeypatch.setattr(AU, "msg_aviso", lambda msg: avisos.append(str(msg)))
+
+        estado = AU.namespace_estado("tst_i18n_au", store=store)
+        cfg_eff = AU.seletor_preset_ui({"palette_id": "origin_classico"}, estado, mostrar_paleta=True)
+        assert cfg_eff["preset_id"] == "sidebar_global"
+        assert chamadas_sel[0]["label"] == "Visualization and Export Preset"
+        assert chamadas_sel[0]["options"][0] == "sidebar_global"
+        assert chamadas_sel[0]["formatted"][0] == "Global Default (Sidebar)"
+        assert chamadas_sel[1]["label"] == "Color Palette"
+        assert chamadas_sel[1]["options"][0] == "_preset_"
+        assert chamadas_sel[1]["formatted"][0] == "Automatic from Preset"
+
+        AU.editar_metadados_ui([AU.MetadadosArquivo(arquivo="a.dat", amostra="a")], estado)
+        assert expanders[0] == "🏷️ Inferred Metadata (editable per file)"
+        assert col_configs[0]["Ativo"] == ("chk", "Active")
+        assert col_configs[0]["Arquivo"] == ("txt", "File")
+
+        AU.render_botao_exportacao_zip(
+            estado,
+            cfg_eff,
+            lambda: b"PK\x05\x06",
+            assinatura="sig1",
+            nome_arquivo="pacote_dados.zip",
+        )
+        assert botoes[0] == "📦 Build Consolidated Package (.ZIP)"
+        assert downloads[0]["label"] == "📥 Download Package (.ZIP)"
+        assert downloads[0]["file_name"] == "pacote_dados.zip"
+
+        AU.executar_com_aviso_ui(
+            lambda: (_ for _ in ()).throw(ValueError("bad value")),
+            contexto="fitting",
+        )
+        assert avisos == ["During fitting: bad value"]
+
+        AU.executar_com_aviso_ui(
+            lambda: (_ for _ in ()).throw(RuntimeError("boom")),
+            contexto="export",
+            mostrar_detalhes=True,
+        )
+        assert erros == ["During export: RuntimeError: boom"]
+        assert "🔍 View technical details" in expanders
+
+    def test_eis_share_renderiza_em_en_preservando_origem_id(self, monkeypatch):
+        from contextlib import nullcontext
+        from core import eis_share as ES
+
+        estado: Dict[str, Any] = {"idioma": "en"}
+        df = pd.DataFrame({"Freq": [100.0, 10.0], "Z_real": [10.0, 20.0], "Z_imag": [-5.0, -8.0]})
+        ES.publicar_espectros_eis(
+            "eis_solartron",
+            "EIS Plots",
+            [ES.normalizar_item_compartilhado("a.z", conteudo_bytes=b"1,2,3\n", df=df)],
+            estado=estado,
+        )
+
+        expanders: List[str] = []
+        sel_calls: List[Dict[str, Any]] = []
+        botoes: List[str] = []
+        infos: List[str] = []
+
+        class _Slot:
+            def selectbox(self, label, options=(), index=0, format_func=None, key=None, **kw):
+                sel_calls.append(
+                    {
+                        "label": label,
+                        "options": list(options),
+                        "formatted": [format_func(o) for o in options] if format_func else list(options),
+                    }
+                )
+                return options[index]
+
+            def button(self, label, **kw):
+                botoes.append(str(label))
+                return False
+
+        monkeypatch.setattr(ES.st, "expander", lambda title, **kw: (expanders.append(str(title)) or nullcontext()))
+        monkeypatch.setattr(ES.st, "columns", lambda spec: tuple(_Slot() for _ in spec))
+        monkeypatch.setattr(ES.st, "info", lambda msg: infos.append(str(msg)))
+
+        ES.render_seletor_vinculo_eis("impedancia_solartron", "imp_link", tem_upload_proprio=False, estado=estado)
+        assert expanders == ["🔗 Reuse spectra from another EIS module (optional)"]
+        assert sel_calls[0]["options"] == ["eis_solartron"]
+        assert "1 active" in sel_calls[0]["formatted"][0]
+        assert botoes == ["🔗 Link spectra"]
+
+        estado["imp_link_share_origem"] = "eis_solartron"
+        botoes.clear()
+        ES.render_seletor_vinculo_eis("impedancia_solartron", "imp_link", tem_upload_proprio=True, estado=estado)
+        assert any("Active shared source" in m and "own upload paused while linked" in m for m in infos)
+        assert botoes == ["🔄 Sync order, labels, and colors", "🔓 Unlink / Use own upload"]
+
+    def test_egt_assinatura_zip_muda_com_idioma_e_batch_spec_headless(self):
+        import ast
+        import inspect
+        import numpy as np
+        from community_addons import addon_egt_transferencia as egt
+
+        df = pd.DataFrame(
+            {
+                "VGS": np.linspace(-0.5, 2.0, 21),
+                "IDS": np.maximum(1e-9, 1e-4 * np.maximum(0.0, np.linspace(-0.5, 2.0, 21) - 0.5) ** 2),
+                "VDS": np.full(21, 1.0),
+                "IGS": np.full(21, 1e-9),
+            }
+        )
+        curva = egt.CurvaEGTCarregada(arquivo="a.csv", amostra="A1", aba="Data", vds=1.0, df=df)
+        res = egt.analisar_curva_egt(curva)
+        cfg = {"fig_w": 6.4, "fig_h": 4.6, "export_dpi": 150, "export_fmt": "PNG"}
+
+        sig_pt = egt._assinatura_pacote_zip_egt(
+            [res],
+            ["id0"],
+            modo_trabalho="comparacao",
+            tipo_canal="n",
+            preset_geo="personalizado",
+            origem_geometria="Nominal (desenho)",
+            unidade_w="mm",
+            unidade_l="µm",
+            unidade_ci="µF/cm²",
+            janela_ss=6,
+            r2_min_ss=0.98,
+            janela_vth=8,
+            r2_min_vth=0.99,
+            suavizar_gm=False,
+            savgol_win=7,
+            ignorar_bordas_gm=0,
+            overrides_por_curva={},
+            opts_plot={},
+            cfg_efetivo=cfg,
+            idioma="pt_br",
+        )
+        sig_en = egt._assinatura_pacote_zip_egt(
+            [res],
+            ["id0"],
+            modo_trabalho="comparacao",
+            tipo_canal="n",
+            preset_geo="personalizado",
+            origem_geometria="Nominal (desenho)",
+            unidade_w="mm",
+            unidade_l="µm",
+            unidade_ci="µF/cm²",
+            janela_ss=6,
+            r2_min_ss=0.98,
+            janela_vth=8,
+            r2_min_vth=0.99,
+            suavizar_gm=False,
+            savgol_win=7,
+            ignorar_bordas_gm=0,
+            overrides_por_curva={},
+            opts_plot={},
+            cfg_efetivo=cfg,
+            idioma="en",
+        )
+        assert sig_pt != sig_en
+
+        spec = egt.get_batch_spec()
+        for fn in (egt.get_batch_spec, spec.parsear, spec.calcular, spec.gerar_saida, spec.gerar_figura_grupo):
+            if not callable(fn):
+                continue
+            tree = ast.parse(inspect.getsource(fn))
+            hits = [
+                n.attr
+                for n in ast.walk(tree)
+                if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "st"
+            ]
+            assert hits == [], f"addon_egt_transferencia.{fn.__name__} referenciou st.*: {hits}"

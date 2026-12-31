@@ -21,6 +21,7 @@ from core.estilo import (
     podar_chaves_revisao_series,
     resolver_paleta_series,
 )
+from core.i18n import DEFAULT_LOCALE, t
 from core.presets_export import PALETAS_CORES
 
 _normalizar_cor_hex_serie = normalizar_cor_hex_serie
@@ -471,6 +472,33 @@ def arquivos_efemeros_do_pacote(
 # ==============================================================================
 # CAMADA 2: INTERFACE STREAMLIT (sem `st.sidebar` e sem `st.rerun`)
 # ==============================================================================
+def _idioma_ativo(
+    st_mod: Any = None,
+    estado: Optional[Mapping[str, Any]] = None,
+) -> str:
+    """Lê o idioma ativo em `estado`/`session_state['idioma']` com fallback para `DEFAULT_LOCALE`."""
+    if isinstance(estado, Mapping) and "idioma" in estado:
+        return str(estado.get("idioma", DEFAULT_LOCALE) or DEFAULT_LOCALE)
+    try:
+        alvo = _obter_streamlit() if st_mod is None else st_mod
+        ss = getattr(alvo, "session_state", None)
+        if isinstance(ss, Mapping):
+            return str(ss.get("idioma", DEFAULT_LOCALE) or DEFAULT_LOCALE)
+    except Exception:
+        pass
+    return DEFAULT_LOCALE
+
+
+def _tr(
+    chave_tr: str,
+    *,
+    st_mod: Any = None,
+    estado: Optional[Mapping[str, Any]] = None,
+    **kwargs: Any,
+) -> str:
+    return t(f"core.eis_share.{chave_tr}", lang=_idioma_ativo(st_mod, estado), **kwargs)
+
+
 def publicar_espectros_eis_ui(
     origem_id: str,
     origem_rotulo: str,
@@ -522,15 +550,9 @@ def render_seletor_vinculo_eis(
             if callable(on_desvincular):
                 on_desvincular()
             if sem_bytes_validos:
-                _st.info(
-                    "ℹ️ A origem compartilhada não possui mais payload bruto em bytes exigido por este módulo; "
-                    "o vínculo foi encerrado automaticamente."
-                )
+                _st.info(_tr("info_unlink_no_bytes", st_mod=_st, estado=st_state))
             else:
-                _st.info(
-                    "ℹ️ A origem compartilhada foi esvaziada ou não possui curvas ativas; "
-                    "o vínculo foi encerrado automaticamente."
-                )
+                _st.info(_tr("info_unlink_empty", st_mod=_st, estado=st_state))
             return None, False
 
         def _desvincular_cb() -> None:
@@ -541,29 +563,36 @@ def render_seletor_vinculo_eis(
         n_ativos = len(pacote["itens"])
         ver = int(pacote.get("versao", 1))
         suf_vinc = (
-            " (upload próprio pausado enquanto vinculado)"
+            _tr("paused_own_upload_suffix", st_mod=_st, estado=st_state)
             if tem_upload_proprio
             else ""
         )
         _st.info(
-            f"🔗 **Origem compartilhada ativa:** **{pacote['origem_rotulo']}** — "
-            f"**{n_ativos}** espectro(s)/curva(s) ativo(s) (versão {ver}){suf_vinc}."
+            _tr(
+                "info_active_source",
+                st_mod=_st,
+                estado=st_state,
+                origem_rotulo=pacote["origem_rotulo"],
+                n_ativos=n_ativos,
+                versao=ver,
+                sufixo=suf_vinc,
+            )
         )
         c_sync, c_desv = _st.columns([1.15, 1.35])
         clicou_sync = bool(
             c_sync.button(
-                "🔄 Sincronizar ordem, rótulos e cores",
+                _tr("btn_sync", st_mod=_st, estado=st_state),
                 key=f"{pref}_share_btn_sync",
                 use_container_width=True,
-                help="Reaplica a ordem, legendas e cores da origem neste módulo.",
+                help=_tr("help_sync", st_mod=_st, estado=st_state),
             )
         )
         c_desv.button(
-            "🔓 Desvincular / Usar upload próprio",
+            _tr("btn_unlink", st_mod=_st, estado=st_state),
             key=f"{pref}_share_btn_desv",
             on_click=_desvincular_cb,
             use_container_width=True,
-            help="Encerra o vínculo com a origem e retorna para os arquivos enviados nesta aba.",
+            help=_tr("help_unlink", st_mod=_st, estado=st_state),
         )
         return pacote, clicou_sync
 
@@ -579,7 +608,14 @@ def render_seletor_vinculo_eis(
 
     ids_origens = [o["origem_id"] for o in origens]
     rotulos_por_id = {
-        o["origem_id"]: f"{o['origem_rotulo']} ({o['n_itens']} ativo(s) · v{o['versao']})"
+        o["origem_id"]: _tr(
+            "source_option_format",
+            st_mod=_st,
+            estado=st_state,
+            origem_rotulo=o["origem_rotulo"],
+            n_itens=o["n_itens"],
+            versao=o["versao"],
+        )
         for o in origens
     }
     if k_sel in st_state and st_state[k_sel] not in ids_origens:
@@ -591,10 +627,10 @@ def render_seletor_vinculo_eis(
             st_state[k_orig] = escolhida
             st_state.pop(k_sig, None)
 
-    with _st.expander("🔗 Reutilizar espectros de outro módulo EIS (opcional)", expanded=not tem_upload_proprio):
+    with _st.expander(_tr("expander_reuse", st_mod=_st, estado=st_state), expanded=not tem_upload_proprio):
         c_orig, c_vinc = _st.columns([2.2, 1.0])
         c_orig.selectbox(
-            "Origem dos espectros ativos",
+            _tr("select_source_label", st_mod=_st, estado=st_state),
             options=ids_origens,
             index=0,
             format_func=lambda oid: rotulos_por_id.get(oid, oid),
@@ -602,10 +638,10 @@ def render_seletor_vinculo_eis(
             label_visibility="collapsed",
         )
         c_vinc.button(
-            "🔗 Vincular espectros",
+            _tr("btn_link", st_mod=_st, estado=st_state),
             key=f"{pref}_share_btn_vinc",
             on_click=_vincular_cb,
             use_container_width=True,
-            help="Reaproveita os espectros ativos do módulo escolhido sem precisar reenviar arquivos.",
+            help=_tr("help_link", st_mod=_st, estado=st_state),
         )
     return None, False
