@@ -329,3 +329,17 @@ class TestChavesAddonsInternacionalizados:
             declaradas = {k[len("addons.iv_dc."):] for k in catalogo if k.startswith("addons.iv_dc.")}
             sobrando = sorted(declaradas - usadas)
             assert not sobrando, f"Chaves sem uso em {loc}: {sobrando}"
+
+    def test_chaves_usadas_pelo_addon_it_transiente_existem_em_pt_br_e_en(self):
+        fonte = (RAIZ_PROJETO / "addons" / "addon_it_transiente.py").read_text(encoding="utf-8")
+        usadas = set(re.findall(r'\b_tr\(\s*["\']([a-z0-9_]+)["\']', fonte))
+        assert usadas, "Nenhuma chamada _tr(...) encontrada em addon_it_transiente.py"
+
+        i18n.clear_locale_cache()
+        for loc in i18n.SUPPORTED_LOCALES:
+            catalogo = i18n.load_locale(loc)
+            faltando = sorted(k for k in usadas if f"addons.it_transiente.{k}" not in catalogo)
+            assert not faltando, f"Chaves ausentes em {loc}: {faltando}"
+            declaradas = {k[len("addons.it_transiente."):] for k in catalogo if k.startswith("addons.it_transiente.")}
+            sobrando = sorted(declaradas - usadas)
+            assert not sobrando, f"Chaves sem uso em {loc}: {sobrando}"
