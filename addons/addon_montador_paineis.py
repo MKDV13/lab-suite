@@ -22,6 +22,7 @@ import streamlit as st
 from matplotlib.figure import Figure
 
 from core.addon_utils import executar_com_aviso_ui, namespace_estado
+from core.i18n import DEFAULT_LOCALE, t
 from core.plotting import (
     MAX_FIGURAS_PAINEL,
     adicionar_figura_painel,
@@ -455,21 +456,25 @@ def _ao_limpar_galeria() -> None:
     _podar_chaves_titulos_painel(namespace_estado("painel"), set())
 
 
+def _tr(chave_tr: str, **kwargs: Any) -> str:
+    idioma = st.session_state.get("idioma", DEFAULT_LOCALE)
+    return t(f"addons.montador_paineis.{chave_tr}", lang=idioma, **kwargs)
+
+
 def _render_corpo(cfg_plot: dict) -> None:
     estado = namespace_estado("painel")
 
     cabecalho_secao(
-        "Montador de Painéis de Subfiguras (a), (b), (c), (d)",
-        "Combine gráficos capturados nas abas via botão **➕ Painel** ou imagens exportadas "
-        "(PNG/JPG, incluindo legendas isoladas) em grades prontas para publicação.",
+        _tr("cabecalho_titulo"),
+        _tr("cabecalho_subtitulo"),
         icone=ICON,
     )
 
     # 1. Fontes de imagem: uploader + galeria da sessão
-    with st.expander("📥 Adicionar Imagens Externas (PNG / JPG)", expanded=False):
+    with st.expander(_tr("expander_imagens_externas"), expanded=False):
         c_up, c_btn = st.columns([2.6, 1.0])
         arqs_img = c_up.file_uploader(
-            "Enviar gráficos ou legendas isoladas (.png, .jpg, .jpeg)",
+            _tr("uploader_imagens"),
             type=["png", "jpg", "jpeg"],
             accept_multiple_files=True,
             key=estado.key("uploader_imgs"),
@@ -477,7 +482,7 @@ def _render_corpo(cfg_plot: dict) -> None:
         with c_btn:
             st.write("")
             if st.button(
-                "➕ Importar para a galeria",
+                _tr("btn_importar_galeria"),
                 disabled=not bool(arqs_img),
                 use_container_width=True,
                 key=estado.key("btn_importar"),
@@ -489,20 +494,20 @@ def _render_corpo(cfg_plot: dict) -> None:
                         adicionar_figura_painel,
                         arq.getvalue(),
                         titulo=titulo_padrao,
-                        contexto=f"importação de '{arq.name}'",
+                        contexto=_tr("ctx_importar_img", nome=arq.name),
                         fallback=None,
                     )
                     if res_add is not None:
                         adicionadas += 1
                 if adicionadas:
-                    st.success(f"{adicionadas} imagem(ns) adicionada(s) à galeria do painel.")
+                    st.success(_tr("msg_imagens_adicionadas", qtd=adicionadas))
 
     galeria = listar_figuras_painel()
     _podar_chaves_titulos_painel(estado, {str(item["id"]) for item in galeria})
     ct1, ct2 = st.columns([3.0, 1.0])
-    ct1.markdown(f"**Figuras na Galeria da Sessão:** `{len(galeria)}/{MAX_FIGURAS_PAINEL}`")
+    ct1.markdown(_tr("lbl_figuras_galeria", qtd=len(galeria), maximo=MAX_FIGURAS_PAINEL))
     ct2.button(
-        "🗑️ Limpar galeria",
+        _tr("btn_limpar_galeria"),
         disabled=(len(galeria) == 0),
         use_container_width=True,
         key=estado.key("btn_limpar"),
@@ -510,38 +515,54 @@ def _render_corpo(cfg_plot: dict) -> None:
     )
 
     if not galeria:
-        msg_sem_dados(
-            "Nenhuma figura na galeria ainda. Em qualquer gráfico das demais abas, clique no botão "
-            "**➕ Painel** ao lado do download, ou importe arquivos PNG/JPG acima."
-        )
+        msg_sem_dados(_tr("msg_galeria_vazia"))
         return
 
     # 2. Configuração do Painel
-    with st.expander("📐 Layout, Rótulos e Dimensões do Painel", expanded=True):
+    with st.expander(_tr("expander_config_painel"), expanded=True):
         c_lay, c_est, c_pos = st.columns([1.2, 1.0, 1.3])
+        rotulos_layout_ui = {
+            "1x2": _tr("layout_1x2"),
+            "2x1": _tr("layout_2x1"),
+            "2x2": _tr("layout_2x2"),
+            "1x3": _tr("layout_1x3"),
+            "3x1": _tr("layout_3x1"),
+            "2x3": _tr("layout_2x3"),
+            "personalizado": _tr("layout_personalizado"),
+        }
         layout_sel = str(
             c_lay.selectbox(
-                "Layout da grade",
+                _tr("sel_layout_grade"),
                 options=list(LAYOUTS_PAINEL.keys()),
-                format_func=lambda k: ROTULOS_LAYOUTS.get(k, k),
+                format_func=lambda k: rotulos_layout_ui.get(k, k),
                 index=0,
                 key=estado.key("layout"),
             )
         )
+        rotulos_estilo_ui = {
+            "(a)": ROTULOS_ESTILOS["(a)"],
+            "a)": ROTULOS_ESTILOS["a)"],
+            "A": ROTULOS_ESTILOS["A"],
+            "nenhum": _tr("estilo_rotulo_nenhum"),
+        }
         estilo_sel = str(
             c_est.selectbox(
-                "Estilo dos rótulos",
+                _tr("sel_estilo_rotulos"),
                 options=list(ESTILOS_ROTULO),
-                format_func=lambda k: ROTULOS_ESTILOS.get(k, k),
+                format_func=lambda k: rotulos_estilo_ui.get(k, k),
                 index=0,
                 key=estado.key("estilo_rotulo"),
             )
         )
+        rotulos_pos_ui = {
+            "interno_sup_esq": _tr("pos_interno_sup_esq"),
+            "acima_esq": _tr("pos_acima_esq"),
+        }
         pos_sel = str(
             c_pos.selectbox(
-                "Posição dos rótulos",
+                _tr("sel_pos_rotulos"),
                 options=list(POSICOES_ROTULO),
-                format_func=lambda k: ROTULOS_POSICOES.get(k, k),
+                format_func=lambda k: rotulos_pos_ui.get(k, k),
                 index=0,
                 disabled=(estilo_sel == "nenhum"),
                 key=estado.key("pos_rotulo"),
@@ -552,15 +573,15 @@ def _render_corpo(cfg_plot: dict) -> None:
         n_col_custom = 2
         if layout_sel == "personalizado":
             cp1, cp2 = st.columns(2)
-            n_lin_custom = int(cp1.number_input("Linhas", min_value=1, max_value=6, value=2, step=1, key=estado.key("n_lin")))
-            n_col_custom = int(cp2.number_input("Colunas", min_value=1, max_value=6, value=2, step=1, key=estado.key("n_col")))
+            n_lin_custom = int(cp1.number_input(_tr("input_linhas"), min_value=1, max_value=6, value=2, step=1, key=estado.key("n_lin")))
+            n_col_custom = int(cp2.number_input(_tr("input_colunas"), min_value=1, max_value=6, value=2, step=1, key=estado.key("n_col")))
 
         rows, cols = resolver_grade_painel(layout_sel, n_linhas=n_lin_custom, n_colunas=n_col_custom)
 
         cr1, cr2, cr3, cr4 = st.columns([1.0, 1.0, 1.0, 1.1])
         tam_rotulo = int(
             cr1.number_input(
-                "Tamanho do rótulo",
+                _tr("input_tam_rotulo"),
                 min_value=6,
                 max_value=28,
                 value=max(6, min(28, int(cfg_plot.get("font_labels", 12)))),
@@ -571,7 +592,7 @@ def _render_corpo(cfg_plot: dict) -> None:
         )
         negrito = bool(
             cr2.checkbox(
-                "Rótulo em negrito",
+                _tr("chk_rotulo_negrito"),
                 value=True,
                 disabled=(estilo_sel == "nenhum"),
                 key=estado.key("negrito"),
@@ -579,7 +600,7 @@ def _render_corpo(cfg_plot: dict) -> None:
         )
         wspace = float(
             cr3.slider(
-                "Espaço horizontal (wspace)",
+                _tr("slider_wspace"),
                 min_value=0.0,
                 max_value=0.5,
                 value=0.08,
@@ -589,7 +610,7 @@ def _render_corpo(cfg_plot: dict) -> None:
         )
         hspace = float(
             cr4.slider(
-                "Espaço vertical (hspace)",
+                _tr("slider_hspace"),
                 min_value=0.0,
                 max_value=0.5,
                 value=0.12,
@@ -599,31 +620,32 @@ def _render_corpo(cfg_plot: dict) -> None:
         )
 
         cd1, cd2, cd3, cd4 = st.columns([1.5, 1.1, 1.0, 1.0])
+        rotulos_preset_tam_ui = {
+            "sidebar_global": _tr("preset_sidebar_global", w=cfg_plot.get("fig_w", 7.8), h=cfg_plot.get("fig_h", 5.5)),
+            "artigo_coluna_dupla": _tr("preset_artigo_coluna_dupla"),
+            "slide_16_9": _tr("preset_slide_16_9"),
+            "personalizado": _tr("preset_personalizado"),
+        }
         preset_tam = str(
             cd1.selectbox(
-                "Tamanho base do painel",
+                _tr("sel_tamanho_base"),
                 options=["sidebar_global", "artigo_coluna_dupla", "slide_16_9", "personalizado"],
-                format_func=lambda k: {
-                    "sidebar_global": f"Padrão da barra lateral ({cfg_plot.get('fig_w', 7.8):.2f} × {cfg_plot.get('fig_h', 5.5):.2f} pol)",
-                    "artigo_coluna_dupla": PRESETS_DIMENSAO["artigo_coluna_dupla"].nome,
-                    "slide_16_9": PRESETS_DIMENSAO["slide_16_9"].nome,
-                    "personalizado": "Personalizado (pol)",
-                }.get(k, k),
+                format_func=lambda k: rotulos_preset_tam_ui.get(k, k),
                 index=1,
                 key=estado.key("preset_tam"),
             )
         )
         altura_auto = bool(
             cd2.checkbox(
-                "Altura proporcional auto",
+                _tr("chk_altura_auto"),
                 value=True,
                 key=estado.key("alt_auto"),
-                help="Calcula a altura final com base na proporção média das imagens e na grade.",
+                help=_tr("help_altura_auto"),
             )
         )
         margem_ext = float(
             cd3.number_input(
-                "Margem externa",
+                _tr("input_margem_ext"),
                 min_value=0.01,
                 max_value=0.12,
                 value=0.03,
@@ -642,7 +664,7 @@ def _render_corpo(cfg_plot: dict) -> None:
         else:
             w_base = float(
                 cd4.number_input(
-                    "Largura (pol)",
+                    _tr("input_largura_pol"),
                     min_value=2.5,
                     max_value=18.0,
                     value=7.8,
@@ -663,16 +685,16 @@ def _render_corpo(cfg_plot: dict) -> None:
                 largura_pol=w_base,
                 wspace=wspace,
                 hspace=hspace,
-                contexto="cálculo automático das dimensões do painel",
+                contexto=_tr("ctx_dimensoes_auto"),
                 fallback=(round(w_fallback, 2), round(h_fallback, 2)),
             )
             if preset_tam != "personalizado":
-                cd4.metric("Dimensão final (pol)", f"{w_painel:.2f} × {h_painel:.2f}")
+                cd4.metric(_tr("metrica_dimensao_final"), f"{w_painel:.2f} × {h_painel:.2f}")
         else:
             w_painel = w_base
             h_painel = float(
                 st.number_input(
-                    "Altura manual do painel (pol)",
+                    _tr("input_altura_manual"),
                     min_value=2.0,
                     max_value=18.0,
                     value=max(2.0, min(18.0, float(h_base))),
@@ -682,26 +704,33 @@ def _render_corpo(cfg_plot: dict) -> None:
             )
 
     # 3. Organização da ordem e títulos
-    with st.expander("🗂️ Ordenar, Renomear e Remover Subfiguras", expanded=True):
+    with st.expander(_tr("expander_ordenar_subfiguras"), expanded=True):
         capacidade = rows * cols
         for idx, item in enumerate(galeria):
             item_id = str(item["id"])
-            rot_prev = gerar_rotulo_subfigura(idx, estilo_sel) if idx < capacidade else "fora da grade"
+            rot_prev = gerar_rotulo_subfigura(idx, estilo_sel) if idx < capacidade else _tr("rotulo_fora_da_grade")
             col_img, col_tit, col_dim, col_up, col_dn, col_rm = st.columns([0.9, 2.5, 1.0, 0.5, 0.5, 0.5])
             try:
                 col_img.image(item.get("thumb_bytes") or item["png_bytes"], width=92)
             except Exception:  # noqa: BLE001 - miniatura corrompida não pode impedir o botão de remoção
-                col_img.caption("⚠️ Prévia indisponível")
+                col_img.caption(_tr("caption_previa_indisponivel"))
             key_tit = estado.key("tit", item_id)
             if key_tit not in st.session_state:
                 st.session_state[key_tit] = item["titulo"]
             col_tit.text_input(
-                f"Subfigura {rot_prev or f'#{idx + 1}'}",
+                _tr("input_subfigura", rotulo=rot_prev or f"#{idx + 1}"),
                 key=key_tit,
                 on_change=_ao_renomear_item,
                 args=(item_id, key_tit),
             )
-            col_dim.caption(f"`{item['largura_px']}×{item['altura_px']} px`\nPosição: `{rot_prev or 'sem rótulo'}`")
+            col_dim.caption(
+                _tr(
+                    "caption_dim_posicao",
+                    w=item["largura_px"],
+                    h=item["altura_px"],
+                    pos=rot_prev or _tr("rotulo_sem_rotulo"),
+                )
+            )
             with col_up:
                 st.write("")
                 st.button(
@@ -711,7 +740,7 @@ def _render_corpo(cfg_plot: dict) -> None:
                     use_container_width=True,
                     on_click=_ao_mover_item,
                     args=(item_id, -1),
-                    help="Mover para cima",
+                    help=_tr("help_mover_cima"),
                 )
             with col_dn:
                 st.write("")
@@ -722,7 +751,7 @@ def _render_corpo(cfg_plot: dict) -> None:
                     use_container_width=True,
                     on_click=_ao_mover_item,
                     args=(item_id, 1),
-                    help="Mover para baixo",
+                    help=_tr("help_mover_baixo"),
                 )
             with col_rm:
                 st.write("")
@@ -732,23 +761,27 @@ def _render_corpo(cfg_plot: dict) -> None:
                     use_container_width=True,
                     on_click=_ao_remover_item,
                     args=(item_id,),
-                    help="Remover da galeria",
+                    help=_tr("help_remover_galeria"),
                 )
 
     capacidade = rows * cols
     if len(galeria) > capacidade:
         msg_aviso(
-            f"O layout **{rows}×{cols}** comporta até **{capacidade}** subfigura(s), mas há "
-            f"**{len(galeria)}** na galeria. As primeiras {capacidade} serão exibidas; ajuste o layout "
-            "ou reordene acima para incluir as demais."
+            _tr(
+                "aviso_excesso_galeria",
+                rows=rows,
+                cols=cols,
+                capacidade=capacidade,
+                total=len(galeria),
+            )
         )
 
     # 4. Prévia e Exportação
-    st.markdown("### 🖼️ Prévia do Painel Composto")
+    st.markdown(_tr("secao_previa_painel"))
     arrays_painel = executar_com_aviso_ui(
         _decodificar_galeria_cacheada,
         galeria[:capacidade],
-        contexto="decodificação das imagens do painel",
+        contexto=_tr("ctx_decodificacao"),
         fallback=None,
     )
     if not arrays_painel:
@@ -770,7 +803,7 @@ def _render_corpo(cfg_plot: dict) -> None:
         margem_externa=margem_ext,
         largura_pol=w_painel,
         altura_pol=h_painel,
-        contexto="composição do painel de subfiguras",
+        contexto=_tr("ctx_composicao"),
         fallback=None,
     )
     if fig_painel is None:

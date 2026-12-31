@@ -31,6 +31,7 @@ from matplotlib.figure import Figure
 from scipy import stats as scipy_stats
 
 from core import resultados as res
+from core.i18n import DEFAULT_LOCALE, t
 from core.plotting import (
     botao_download_csv,
     botao_download_figura,
@@ -391,12 +392,14 @@ def calcular_correlacao_xy(
         "std_err": float("nan"),
         "valido_regressao": False,
         "motivo_indisponivel": "",
+        "motivo_codigo": "",
     }
     if n < 2:
         base["motivo_indisponivel"] = (
             "São necessários pelo menos 2 pares válidos após os filtros (NaN / escala log10) "
             "para ajustar a regressão linear."
         )
+        base["motivo_codigo"] = "poucos_pares"
         return base
 
     x_raw = df_pares["x"].to_numpy(dtype=float)
@@ -408,11 +411,13 @@ def calcular_correlacao_xy(
         base["motivo_indisponivel"] = (
             f"A métrica do eixo X (`{col_x}`) possui variância nula nos pares selecionados."
         )
+        base["motivo_codigo"] = "variancia_x"
         return base
     if _variancia_nula(y_fit):
         base["motivo_indisponivel"] = (
             f"A métrica do eixo Y (`{col_y}`) possui variância nula nos pares selecionados."
         )
+        base["motivo_codigo"] = "variancia_y"
         return base
 
     reg = scipy_stats.linregress(x_fit, y_fit)
@@ -436,6 +441,7 @@ def calcular_correlacao_xy(
             "std_err": std_err,
             "valido_regressao": valido,
             "motivo_indisponivel": "" if valido else "Não foi possível convergir a regressão linear.",
+            "motivo_codigo": "" if valido else "nao_convergiu",
         }
     )
     return base
@@ -478,6 +484,9 @@ def plotar_correlacao_xy(
     mostrar_caixa_stats: bool = True,
     mostrar_rotulos: bool = True,
     titulo: str = "",
+    texto_sem_pares: str = "Sem pares válidos para exibir.",
+    rotulo_amostras: str = "Amostras",
+    rotulo_ajuste: str = "Ajuste linear",
 ) -> Figure:
     """Gera figura Matplotlib no estilo Origin com dispersão `X × Y`, regressão linear e caixa de estatísticas."""
     cfg = dict(cfg_plot or {})
@@ -498,7 +507,7 @@ def plotar_correlacao_xy(
             ax.text(
                 0.5,
                 0.5,
-                "Sem pares válidos para exibir.",
+                texto_sem_pares,
                 transform=ax.transAxes,
                 ha="center",
                 va="center",
@@ -526,7 +535,7 @@ def plotar_correlacao_xy(
             edgecolors="white",
             linewidths=0.75,
             zorder=4,
-            label=f"Amostras (N = {n})",
+            label=f"{rotulo_amostras} (N = {n})",
         )
 
         valido_reg = bool(resultado_corr.get("valido_regressao", False))
@@ -553,7 +562,7 @@ def plotar_correlacao_xy(
                 color=cor_fit,
                 linewidth=max(1.4, lw),
                 zorder=3,
-                label=f"Ajuste linear ($R^2$ = {fmt_num(r2_val, 4, usar_virgula)})",
+                label=f"{rotulo_ajuste} ($R^2$ = {fmt_num(r2_val, 4, usar_virgula)})",
             )
 
         if mostrar_rotulos:
@@ -854,13 +863,19 @@ def _formatar_kpi_valor(val: float, usar_virgula: bool, *, casas: int = 4) -> st
     return fmt_num(val, casas, usar_virgula)
 
 
-def _formatar_df_exibicao(df: pd.DataFrame, usar_virgula: bool) -> pd.DataFrame:
+def _formatar_df_exibicao(
+    df: pd.DataFrame,
+    usar_virgula: bool,
+    *,
+    texto_sim: str = "Sim",
+    texto_nao: str = "Não",
+) -> pd.DataFrame:
     if df.empty:
         return df
     df_fmt = df.copy()
     for col in df_fmt.columns:
         if pd.api.types.is_bool_dtype(df_fmt[col]):
-            df_fmt[col] = df_fmt[col].map(lambda v: "Sim" if v else "Não")
+            df_fmt[col] = df_fmt[col].map(lambda v: texto_sim if v else texto_nao)
         elif pd.api.types.is_numeric_dtype(df_fmt[col]):
             df_fmt[col] = df_fmt[col].map(
                 lambda v: "—" if pd.isna(v) else _formatar_kpi_valor(float(v), usar_virgula)
@@ -871,6 +886,11 @@ def _formatar_df_exibicao(df: pd.DataFrame, usar_virgula: bool) -> pd.DataFrame:
 # ==============================================================================
 # INTERFACE PRINCIPAL DO RELATÓRIO CONSOLIDADO
 # ==============================================================================
+def _tr(chave_tr: str, *, _lang: Optional[str] = None, **kwargs: Any) -> str:
+    idioma = st.session_state.get("idioma", DEFAULT_LOCALE) if _lang is None else _lang
+    return t(f"addons.relatorio_consolidado.{chave_tr}", lang=idioma, **kwargs)
+
+
 def _sanitizar_filtros_relatorio(alvo: MutableMapping[str, Any]) -> None:
     """Remove seleções obsoletas de filtros e de renomeação após mutações no registro."""
     amostras_validas = set(res.amostras())
@@ -904,6 +924,7 @@ def _ao_importar_json_relatorio(*, estado: Optional[MutableMapping[str, Any]] = 
     if arq_json is None:
         return
     modo_imp = str(alvo.get("rel_modo_imp", ""))
+    lang_alvo = alvo.get("idioma", DEFAULT_LOCALE)
     try:
         cont = res.importar_json(
             arq_json.getvalue(),
@@ -912,13 +933,16 @@ def _ao_importar_json_relatorio(*, estado: Optional[MutableMapping[str, Any]] = 
         alvo["rel_versao_vista"] = res.versao()
         _sanitizar_filtros_relatorio(alvo)
         alvo.pop("_rel_msg_imp_err", None)
-        alvo["_rel_msg_imp_ok"] = (
-            f"Importação concluída: {cont['novo']} novo(s), "
-            f"{cont['atualizado']} atualizado(s), {cont['inalterado']} inalterado(s)."
+        alvo["_rel_msg_imp_ok"] = _tr(
+            "msg_imp_ok",
+            _lang=lang_alvo,
+            novo=cont["novo"],
+            atualizado=cont["atualizado"],
+            inalterado=cont["inalterado"],
         )
     except ValueError as exc:
         alvo.pop("_rel_msg_imp_ok", None)
-        alvo["_rel_msg_imp_err"] = f"Falha ao importar JSON: {exc}"
+        alvo["_rel_msg_imp_err"] = _tr("msg_imp_err", _lang=lang_alvo, erro=exc)
 
 
 def _ao_renomear_amostra_relatorio(*, estado: Optional[MutableMapping[str, Any]] = None) -> None:
@@ -1000,47 +1024,44 @@ def _executar_extensao_isolada(
     except Exception as exc:
         for fnum in set(plt.get_fignums()) - figs_antes:
             plt.close(fnum)
-        st.error(f"Erro na execução da extensão `{ext['filename']}`: {exc}")
-        with st.expander("Ver traceback", expanded=False):
+        st.error(_tr("erro_exec_extensao", arquivo=ext["filename"], erro=exc))
+        with st.expander(_tr("expander_ver_traceback"), expanded=False):
             st.code(traceback.format_exc(), language="python")
 
 
 def render(cfg_plot: dict) -> None:
     usar_virgula = bool(cfg_plot.get("usar_virgula", True))
-    cabecalho_secao("Relatório Consolidado por Amostra & Extensões de Pesquisa")
+    cabecalho_secao(_tr("cabecalho_titulo"))
 
     # 1. Sincronização com @st.fragment (detecta alterações feitas em outras abas)
     ver_atual = res.versao()
     ver_vista = st.session_state.get("rel_versao_vista", ver_atual)
 
     c_top1, c_top2, c_top3, c_top4 = st.columns([1.1, 1.1, 1.1, 1.4])
-    c_top1.metric("Amostras Registradas", len(res.amostras()))
-    c_top2.metric("Técnicas Ativas", len(res.tecnicas()))
-    c_top3.metric("Registros Totais", res.total())
+    c_top1.metric(_tr("metrica_amostras_reg"), len(res.amostras()))
+    c_top2.metric(_tr("metrica_tecnicas_ativas"), len(res.tecnicas()))
+    c_top3.metric(_tr("metrica_registros_totais"), res.total())
     with c_top4:
         st.write("")
         st.button(
-            "🔄 Sincronizar Dados das Abas",
+            _tr("btn_sincronizar_abas"),
             use_container_width=True,
             key="rel_btn_sync",
             on_click=_ao_sincronizar_relatorio,
         )
 
     if res.mudou_desde(ver_vista):
-        st.info(
-            "🔔 Novos resultados foram registrados ou atualizados em outras abas desde a última "
-            "visualização. Clique em **Sincronizar Dados das Abas** acima para atualizar."
-        )
+        st.info(_tr("info_novos_resultados"))
     else:
         st.session_state["rel_versao_vista"] = ver_atual
 
     # 2. Persistência de Sessão (Backup / Restauração JSON) e Gerenciamento
-    with st.expander("💾 Sessão Analítica (Salvar / Restaurar JSON & Gerenciar Registros)", expanded=False):
+    with st.expander(_tr("expander_sessao_json"), expanded=False):
         cj1, cj2, cj3 = st.columns([1.2, 1.4, 1.0])
         with cj1:
             json_str = res.exportar_json(indent=2)
             st.download_button(
-                label="📥 Exportar Sessão Completa (.JSON)",
+                label=_tr("btn_exportar_json"),
                 data=json_str.encode("utf-8"),
                 file_name="sessao_lab_suite.json",
                 mime="application/json",
@@ -1048,27 +1069,29 @@ def render(cfg_plot: dict) -> None:
                 disabled=(res.total() == 0),
                 key="rel_dl_json",
             )
-            st.caption(
-                "Como o Streamlit limpa o `session_state` ao recarregar a página, salve o `.JSON` "
-                "para retomar seus resultados depois."
-            )
+            st.caption(_tr("caption_exportar_json"))
 
         with cj2:
             arq_json = st.file_uploader(
-                "Restaurar ou mesclar sessão (.JSON)",
+                _tr("uploader_restaurar_json"),
                 type=["json"],
                 accept_multiple_files=False,
                 key="rel_up_json",
             )
             modo_imp = st.radio(
-                "Modo de importação",
+                _tr("radio_modo_imp"),
                 ["Mesclar com registros atuais", "Substituir sessão inteira"],
+                format_func=lambda opt: (
+                    _tr("modo_imp_mesclar")
+                    if opt == "Mesclar com registros atuais"
+                    else _tr("modo_imp_substituir")
+                ),
                 horizontal=True,
                 key="rel_modo_imp",
             )
             if arq_json is not None:
                 st.button(
-                    "📤 Importar JSON",
+                    _tr("btn_importar_json"),
                     use_container_width=True,
                     key="rel_btn_imp",
                     on_click=_ao_importar_json_relatorio,
@@ -1081,18 +1104,18 @@ def render(cfg_plot: dict) -> None:
         with cj3:
             if res.amostras():
                 _sanitizar_filtros_relatorio(st.session_state)
-                st.markdown("**Renomear Amostra:**")
+                st.markdown(_tr("titulo_renomear_amostra"))
                 am_orig = st.selectbox(
-                    "Amostra atual",
+                    _tr("sel_amostra_atual"),
                     res.amostras(),
                     key="rel_ren_orig",
                     on_change=_ao_trocar_amostra_renomear,
                 )
                 if "rel_ren_novo" not in st.session_state:
                     st.session_state["rel_ren_novo"] = am_orig
-                st.text_input("Novo nome (unifica técnicas)", key="rel_ren_novo")
+                st.text_input(_tr("input_novo_nome_amostra"), key="rel_ren_novo")
                 st.button(
-                    "✏️ Renomear",
+                    _tr("btn_renomear_amostra"),
                     use_container_width=True,
                     key="rel_btn_ren",
                     on_click=_ao_renomear_amostra_relatorio,
@@ -1102,7 +1125,7 @@ def render(cfg_plot: dict) -> None:
 
             st.markdown("---")
             st.button(
-                "🗑️ Limpar Todos os Registros",
+                _tr("btn_limpar_registros"),
                 use_container_width=True,
                 disabled=(res.total() == 0),
                 key="rel_btn_clear",
@@ -1110,32 +1133,29 @@ def render(cfg_plot: dict) -> None:
             )
 
     if res.total() == 0:
-        msg_sem_dados(
-            "Nenhum resultado registrado ainda. Execute análises nas outras abas (I×V, I×t, EIS, ZView, UV-Vis) "
-            "ou importe um arquivo `.JSON` de sessão salva acima."
-        )
+        msg_sem_dados(_tr("msg_sem_dados"))
         return
 
     # 3. Filtros Globais do Relatório
-    st.markdown("### 🔎 Filtros do Relatório")
+    st.markdown(_tr("secao_filtros"))
     _sanitizar_filtros_relatorio(st.session_state)
     f1, f2, f3 = st.columns([1.4, 1.4, 0.8])
     todas_amostras = res.amostras()
     todas_tecnicas = res.tecnicas()
 
     sel_amostras = f1.multiselect(
-        "Filtrar Amostras (vazio = todas)",
+        _tr("ms_filtrar_amostras"),
         options=todas_amostras,
         default=[],
         key="rel_filt_amostras",
     )
     sel_tecnicas = f2.multiselect(
-        "Filtrar Técnicas (vazio = todas)",
+        _tr("ms_filtrar_tecnicas"),
         options=todas_tecnicas,
         default=[],
         key="rel_filt_tecnicas",
     )
-    incluir_unidades = f3.checkbox("Unidades nos cabeçalhos", value=True, key="rel_inc_unid")
+    incluir_unidades = f3.checkbox(_tr("chk_incluir_unidades"), value=True, key="rel_inc_unid")
 
     filtro_am = sel_amostras if sel_amostras else None
     filtro_tec = sel_tecnicas if sel_tecnicas else None
@@ -1161,15 +1181,23 @@ def render(cfg_plot: dict) -> None:
     registros_filtrados = res.listar(amostra=filtro_am, tecnica=filtro_tec)
 
     if df_consolidado.empty:
-        msg_aviso("Nenhum registro corresponde aos filtros selecionados.")
+        msg_aviso(_tr("aviso_sem_registros_filtro"))
         return
 
     # 4. Visão Principal: Tabela Consolidada por Amostra
-    st.markdown("### 📊 Tabela Consolidada (1 Linha por Amostra)")
+    texto_sim = _tr("bool_sim")
+    texto_nao = _tr("bool_nao")
+    st.markdown(_tr("secao_tabela_consolidada"))
     st.dataframe(
-        _formatar_df_exibicao(df_consolidado, usar_virgula),
+        _formatar_df_exibicao(
+            df_consolidado,
+            usar_virgula,
+            texto_sim=texto_sim,
+            texto_nao=texto_nao,
+        ),
         use_container_width=True,
         hide_index=True,
+        column_config={"Amostra": st.column_config.TextColumn(_tr("col_amostra"))},
     )
 
     ce1, ce2, ce3 = st.columns(3)
@@ -1179,7 +1207,7 @@ def render(cfg_plot: dict) -> None:
             "Relatorio_Consolidado_Amostras",
             cfg_plot,
             "rel_csv_cons",
-            label="📥 Baixar Consolidado (.CSV)",
+            label=_tr("btn_dl_csv_consolidado"),
         )
     with ce2:
         botao_download_csv(
@@ -1187,7 +1215,7 @@ def render(cfg_plot: dict) -> None:
             "Relatorio_Por_Registro",
             cfg_plot,
             "rel_csv_reg",
-            label="📥 Baixar Por Registro (.CSV)",
+            label=_tr("btn_dl_csv_por_registro"),
         )
     with ce3:
         botao_download_csv(
@@ -1195,7 +1223,7 @@ def render(cfg_plot: dict) -> None:
             "Relatorio_Metricas_Longo",
             cfg_plot,
             "rel_csv_longo",
-            label="📥 Baixar Formato Longo (.CSV)",
+            label=_tr("btn_dl_csv_longo"),
         )
 
     if openpyxl_disponivel():
@@ -1207,7 +1235,7 @@ def render(cfg_plot: dict) -> None:
                 registros_filtrados,
             )
             st.download_button(
-                label="📗 Baixar Relatório (.XLSX)",
+                label=_tr("btn_dl_xlsx"),
                 data=xlsx_bytes,
                 file_name="Relatorio_Consolidado_LabSuite.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1215,21 +1243,15 @@ def render(cfg_plot: dict) -> None:
                 key="rel_dl_xlsx",
             )
         except Exception as exc:
-            st.warning(f"Não foi possível gerar o arquivo `.xlsx`: {exc}")
+            st.warning(_tr("aviso_erro_xlsx", erro=exc))
     else:
-        st.caption(
-            "💡 Para exportar o relatório formatado em Excel (`.xlsx`), instale a dependência opcional "
-            "`openpyxl` (`pip install openpyxl`)."
-        )
+        st.caption(_tr("caption_instalar_openpyxl"))
 
     # 4B. Correlação X × Y entre Técnicas
     cols_corr = colunas_numericas_correlacao(df_consolidado)
     if len(cols_corr) >= 2:
-        st.markdown("### 📈 Correlação entre Técnicas (X × Y)")
-        st.caption(
-            "Cruza duas métricas numéricas registradas por amostra canônica com regressão linear OLS "
-            "e opção de escala log₁₀ independente."
-        )
+        st.markdown(_tr("secao_correlacao"))
+        st.caption(_tr("caption_correlacao"))
         tec_x_padrao = cols_corr[0].split(" · ", 1)[0]
         idx_y_padrao = next(
             (i for i, c in enumerate(cols_corr) if i != 0 and c.split(" · ", 1)[0] != tec_x_padrao),
@@ -1242,27 +1264,27 @@ def render(cfg_plot: dict) -> None:
 
         cc1, cc2 = st.columns(2)
         col_x = cc1.selectbox(
-            "Métrica Eixo X",
+            _tr("sel_corr_x"),
             options=cols_corr,
             index=0,
             key=chave_corr_x,
         )
         col_y = cc2.selectbox(
-            "Métrica Eixo Y",
+            _tr("sel_corr_y"),
             options=cols_corr,
             index=idx_y_padrao,
             key=chave_corr_y,
         )
 
         co1, co2, co3, co4, co5 = st.columns(5)
-        log_x = co1.checkbox("Escala log₁₀ (X)", value=False, key="rel_corr_log_x")
-        log_y = co2.checkbox("Escala log₁₀ (Y)", value=False, key="rel_corr_log_y")
-        mostrar_reg = co3.checkbox("Reta de regressão", value=True, key="rel_corr_reg")
-        mostrar_stats = co4.checkbox("Caixa equação / R²", value=True, key="rel_corr_stats")
-        mostrar_rotulos = co5.checkbox("Rótulos das amostras", value=True, key="rel_corr_rotulos")
+        log_x = co1.checkbox(_tr("chk_corr_log_x"), value=False, key="rel_corr_log_x")
+        log_y = co2.checkbox(_tr("chk_corr_log_y"), value=False, key="rel_corr_log_y")
+        mostrar_reg = co3.checkbox(_tr("chk_corr_regressao"), value=True, key="rel_corr_reg")
+        mostrar_stats = co4.checkbox(_tr("chk_corr_stats"), value=True, key="rel_corr_stats")
+        mostrar_rotulos = co5.checkbox(_tr("chk_corr_rotulos"), value=True, key="rel_corr_rotulos")
 
         if col_x == col_y:
-            msg_aviso("Selecione métricas diferentes para os eixos X e Y.")
+            msg_aviso(_tr("aviso_corr_mesma_metrica"))
         else:
             corr = calcular_correlacao_xy(
                 df_consolidado,
@@ -1273,23 +1295,30 @@ def render(cfg_plot: dict) -> None:
             )
             n_desc_log = corr["resumo_filtro"]["n_descartados_log"]
             if n_desc_log > 0:
-                st.caption(
-                    f"ℹ️ {n_desc_log} amostra(s) descartada(s) por conter valor ≤ 0 incompatível com a escala log₁₀."
-                )
+                st.caption(_tr("caption_corr_desc_log", n=n_desc_log))
 
             if corr["n"] == 0:
-                msg_aviso(
-                    "Nenhuma amostra possui valores válidos simultaneamente para as métricas e escalas selecionadas."
-                )
+                msg_aviso(_tr("aviso_corr_sem_pares"))
             else:
                 km1, km2, km3, km4 = st.columns(4)
                 km1.metric("R²", _formatar_kpi_valor(corr["r2"], usar_virgula))
                 km2.metric("Pearson r", _formatar_kpi_valor(corr["r"], usar_virgula))
-                km3.metric("p-valor", _formatar_kpi_valor(corr["p_valor"], usar_virgula))
-                km4.metric("N (amostras)", str(corr["n"]))
+                km3.metric(_tr("metrica_p_valor"), _formatar_kpi_valor(corr["p_valor"], usar_virgula))
+                km4.metric(_tr("metrica_n_amostras"), str(corr["n"]))
 
                 if not corr["valido_regressao"] and corr["motivo_indisponivel"]:
-                    st.info(corr["motivo_indisponivel"])
+                    cod_motivo = corr.get("motivo_codigo", "")
+                    if cod_motivo == "poucos_pares":
+                        msg_motivo = _tr("corr_motivo_poucos_pares")
+                    elif cod_motivo == "variancia_x":
+                        msg_motivo = _tr("corr_motivo_variancia_x", col=col_x)
+                    elif cod_motivo == "variancia_y":
+                        msg_motivo = _tr("corr_motivo_variancia_y", col=col_y)
+                    elif cod_motivo == "nao_convergiu":
+                        msg_motivo = _tr("corr_motivo_nao_convergiu")
+                    else:
+                        msg_motivo = corr["motivo_indisponivel"]
+                    st.info(msg_motivo)
 
                 fig_corr = plotar_correlacao_xy(
                     corr,
@@ -1297,6 +1326,9 @@ def render(cfg_plot: dict) -> None:
                     mostrar_regressao=mostrar_reg,
                     mostrar_caixa_stats=mostrar_stats,
                     mostrar_rotulos=mostrar_rotulos,
+                    texto_sem_pares=_tr("corr_sem_pares_exibir"),
+                    rotulo_amostras=_tr("corr_legenda_amostras"),
+                    rotulo_ajuste=_tr("corr_legenda_ajuste"),
                 )
                 try:
                     st.pyplot(fig_corr, use_container_width=False)
@@ -1305,49 +1337,86 @@ def render(cfg_plot: dict) -> None:
                 finally:
                     plt.close(fig_corr)
 
-                with st.expander("📋 Pares Utilizados na Correlação", expanded=False):
+                with st.expander(_tr("expander_corr_pares"), expanded=False):
                     df_pares_exib = montar_tabela_pares_correlacao(corr)
                     st.dataframe(
-                        _formatar_df_exibicao(df_pares_exib, usar_virgula),
+                        _formatar_df_exibicao(
+                            df_pares_exib,
+                            usar_virgula,
+                            texto_sim=texto_sim,
+                            texto_nao=texto_nao,
+                        ),
                         use_container_width=True,
                         hide_index=True,
+                        column_config={"Amostra": st.column_config.TextColumn(_tr("col_amostra"))},
                     )
                     botao_download_csv(
                         df_pares_exib,
                         f"Pares_Correlacao_{col_x}_vs_{col_y}",
                         cfg_plot,
                         "rel_corr_pares",
-                        label="📥 Baixar Pares da Correlação (.CSV)",
+                        label=_tr("btn_dl_csv_pares"),
                     )
 
     else:
         _podar_chaves_corr_orfas(())
-    with st.expander("🧾 Detalhamento por Técnica, Metadados e Histórico de Revisões", expanded=False):
+    with st.expander(_tr("expander_detalhamento"), expanded=False):
         tab_reg, tab_longo, tab_aud = st.tabs(
-            ["Por Registro (Amostra × Técnica)", "Lista de Métricas (Longo)", "Auditoria & Metadados"]
+            [_tr("tab_por_registro"), _tr("tab_longo"), _tr("tab_auditoria")]
         )
         with tab_reg:
             st.dataframe(
-                _formatar_df_exibicao(df_por_registro, usar_virgula),
+                _formatar_df_exibicao(
+                    df_por_registro,
+                    usar_virgula,
+                    texto_sim=texto_sim,
+                    texto_nao=texto_nao,
+                ),
                 use_container_width=True,
                 hide_index=True,
+                column_config={
+                    "Amostra": st.column_config.TextColumn(_tr("col_amostra")),
+                    "Técnica": st.column_config.TextColumn(_tr("col_tecnica")),
+                    "Origem": st.column_config.TextColumn(_tr("col_origem")),
+                    "Atualizado em": st.column_config.TextColumn(_tr("col_atualizado_em")),
+                    "Revisão": st.column_config.TextColumn(_tr("col_revisao")),
+                },
             )
         with tab_longo:
             st.dataframe(
-                _formatar_df_exibicao(df_longo, usar_virgula),
+                _formatar_df_exibicao(
+                    df_longo,
+                    usar_virgula,
+                    texto_sim=texto_sim,
+                    texto_nao=texto_nao,
+                ),
                 use_container_width=True,
                 hide_index=True,
+                column_config={
+                    "Amostra": st.column_config.TextColumn(_tr("col_amostra")),
+                    "Técnica": st.column_config.TextColumn(_tr("col_tecnica")),
+                    "Métrica": st.column_config.TextColumn(_tr("col_metrica")),
+                    "Valor": st.column_config.TextColumn(_tr("col_valor")),
+                    "Unidade": st.column_config.TextColumn(_tr("col_unidade")),
+                    "Origem": st.column_config.TextColumn(_tr("col_origem")),
+                    "Atualizado em": st.column_config.TextColumn(_tr("col_atualizado_em")),
+                    "Revisão": st.column_config.TextColumn(_tr("col_revisao")),
+                },
             )
         with tab_aud:
             for item in registros_filtrados:
-                rotulo_exp = (
-                    f"**{item.amostra}** — `{item.tecnica}` "
-                    f"(rev. {item.revisao} | {item.atualizado_em} | origem: `{item.origem or 'n/d'}`)"
+                rotulo_exp = _tr(
+                    "aud_expander_item",
+                    amostra=item.amostra,
+                    tecnica=item.tecnica,
+                    revisao=item.revisao,
+                    atualizado_em=item.atualizado_em,
+                    origem=item.origem or _tr("aud_origem_nd"),
                 )
                 with st.expander(rotulo_exp, expanded=False):
                     ca1, ca2 = st.columns(2)
                     with ca1:
-                        st.markdown("**Métricas e Unidades:**")
+                        st.markdown(_tr("aud_titulo_metricas"))
                         st.json(
                             {
                                 k: {"valor": v, "unidade": item.unidades.get(k, "")}
@@ -1355,7 +1424,7 @@ def render(cfg_plot: dict) -> None:
                             }
                         )
                     with ca2:
-                        st.markdown("**Metadados (`meta`) e Últimas Alterações:**")
+                        st.markdown(_tr("aud_titulo_meta"))
                         st.json(
                             {
                                 "meta": item.meta,
@@ -1366,34 +1435,29 @@ def render(cfg_plot: dict) -> None:
     st.divider()
 
     # 6. Camada Modular Interna: Extensões Específicas da Pesquisa do Usuário
-    st.markdown("### 🧩 Extensões Modulares de Pesquisa (`report_extensions/`)")
-    st.caption(
-        "Acoplamento opcional para análises específicas da sua pesquisa (cálculos derivados, "
-        "correlações entre técnicas, tabelas formatadas para artigo) sem alterar o relatório genérico."
-    )
+    st.markdown(_tr("secao_extensoes"))
+    st.caption(_tr("caption_extensoes"))
 
-    with st.expander("➕ Instalar ou Criar Modelo de Extensão (.py)", expanded=False):
+    with st.expander(_tr("expander_instalar_ext"), expanded=False):
         cm1, cm2 = st.columns([1.1, 1.4])
         with cm1:
             st.download_button(
-                label="📄 Baixar Modelo `exemplo_extensao_pesquisa.py`",
+                label=_tr("btn_dl_modelo_ext"),
                 data=TEMPLATE_EXTENSAO.encode("utf-8"),
                 file_name="exemplo_extensao_pesquisa.py",
                 mime="text/x-python",
                 use_container_width=True,
                 key="rel_dl_tpl_ext",
             )
-            st.caption(
-                "Salve seus scripts na pasta `report_extensions/` do projeto ou envie pelo seletor ao lado."
-            )
+            st.caption(_tr("caption_salvar_ext"))
         with cm2:
             arqs_ext = st.file_uploader(
-                "Enviar extensão(ões) de pesquisa (.py)",
+                _tr("uploader_ext"),
                 type=["py"],
                 accept_multiple_files=True,
                 key="rel_up_ext",
             )
-            if arqs_ext and st.button("📥 Instalar Extensão(ões)", use_container_width=True, key="rel_btn_inst_ext"):
+            if arqs_ext and st.button(_tr("btn_instalar_ext"), use_container_width=True, key="rel_btn_inst_ext"):
                 ok_list, err_list = [], []
                 for arq in arqs_ext:
                     ok_inst, msg_inst = _instalar_extensao_bytes(EXTENSIONS_DIR, arq.name, arq.getvalue())
@@ -1402,23 +1466,20 @@ def render(cfg_plot: dict) -> None:
                     else:
                         err_list.append(msg_inst)
                 if ok_list:
-                    st.success(f"Extensão(ões) instalada(s): {', '.join(ok_list)}")
+                    st.success(_tr("msg_ext_instaladas", nomes=", ".join(ok_list)))
                 if err_list:
                     st.error("\n\n".join(err_list))
 
     extensoes_ativas, erros_ext = _carregar_extensoes(EXTENSIONS_DIR)
 
     if erros_ext:
-        st.warning(f"{len(erros_ext)} extensão(ões) com falha ao carregar:")
+        st.warning(_tr("aviso_ext_falha_carregar", qtd=len(erros_ext)))
         for err in erros_ext:
-            with st.expander(f"❌ Erro em `report_extensions/{err['arquivo']}`", expanded=False):
+            with st.expander(_tr("expander_erro_ext", arquivo=err["arquivo"]), expanded=False):
                 st.code(err["erro"], language="python")
 
     if not extensoes_ativas:
-        st.info(
-            "Nenhuma extensão específica instalada em `report_extensions/`. "
-            "Baixe o modelo acima se quiser plugar análises próprias da sua pesquisa."
-        )
+        st.info(_tr("info_sem_extensoes"))
         return
 
     contexto_extensao = {
