@@ -399,3 +399,31 @@ class TestChavesAddonsInternacionalizados:
             declaradas = {k[len("addons.impedancia_solartron."):] for k in catalogo if k.startswith("addons.impedancia_solartron.")}
             sobrando = sorted(declaradas - usadas)
             assert not sobrando, f"Chaves sem uso em {loc}: {sobrando}"
+
+    def test_chaves_usadas_pelo_addon_uvvis_existem_em_pt_br_e_en(self):
+        fonte = (RAIZ_PROJETO / "addons" / "addon_uvvis.py").read_text(encoding="utf-8")
+        usadas = set(re.findall(r'\b_tr\(\s*["\']([a-z0-9_]+)["\']', fonte))
+        assert usadas, "Nenhuma chamada _tr(...) encontrada em addon_uvvis.py"
+
+        i18n.clear_locale_cache()
+        for loc in i18n.SUPPORTED_LOCALES:
+            catalogo = i18n.load_locale(loc)
+            faltando = sorted(k for k in usadas if f"addons.uvvis.{k}" not in catalogo)
+            assert not faltando, f"Chaves ausentes em {loc}: {faltando}"
+            declaradas = {k[len("addons.uvvis."):] for k in catalogo if k.startswith("addons.uvvis.")}
+            sobrando = sorted(declaradas - usadas)
+            assert not sobrando, f"Chaves sem uso em {loc}: {sobrando}"
+
+    def test_chaves_usadas_pelo_addon_lote_amostras_existem_em_pt_br_e_en(self):
+        fonte = (RAIZ_PROJETO / "addons" / "addon_lote_amostras.py").read_text(encoding="utf-8")
+        usadas = set(re.findall(r'\b_tr\(\s*["\']([a-z0-9_]+)["\']', fonte))
+        assert usadas, "Nenhuma chamada _tr(...) encontrada em addon_lote_amostras.py"
+
+        i18n.clear_locale_cache()
+        for loc in i18n.SUPPORTED_LOCALES:
+            catalogo = i18n.load_locale(loc)
+            faltando = sorted(k for k in usadas if f"addons.lote_amostras.{k}" not in catalogo)
+            assert not faltando, f"Chaves ausentes em {loc}: {faltando}"
+            declaradas = {k[len("addons.lote_amostras."):] for k in catalogo if k.startswith("addons.lote_amostras.")}
+            sobrando = sorted(declaradas - usadas)
+            assert not sobrando, f"Chaves sem uso em {loc}: {sobrando}"

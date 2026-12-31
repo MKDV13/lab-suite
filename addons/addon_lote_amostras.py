@@ -32,6 +32,7 @@ import streamlit as st
 from core import lote as nucleo
 from core import lote_tecnicas as tec_mod
 from core import resultados as registro_central
+from core.i18n import DEFAULT_LOCALE, normalize_locale, t, translate_addon_title
 from core.plotting import botao_download_csv
 from core.presets_export import (
     PALETAS_CORES,
@@ -64,6 +65,103 @@ OPCOES_PADRAO: Dict[str, Any] = {
     "somente_pendentes": False,
     "max_itens_zip": 30,
 }
+
+
+# ==============================================================================
+# INTERNACIONALIZAÇÃO (UI)
+# ==============================================================================
+def _idioma_atual() -> str:
+    return normalize_locale(st.session_state.get("idioma", DEFAULT_LOCALE))
+
+
+def _tr(chave_tr: str, **kwargs: Any) -> str:
+    idioma = st.session_state.get("idioma", DEFAULT_LOCALE)
+    return t(f"addons.lote_amostras.{chave_tr}", lang=idioma, **kwargs)
+
+
+def _rotulo_tecnica_ui(tec: nucleo.TecnicaLote, idioma: Optional[str] = None) -> str:
+    loc = normalize_locale(_idioma_atual() if idioma is None else idioma)
+    if loc == DEFAULT_LOCALE or not tec.origem_modulo:
+        return tec.rotulo
+    return translate_addon_title(tec.origem_modulo, tec.rotulo, lang=loc)
+
+
+def _rotulos_tecnicas_ui(
+    tecnicas: Dict[str, nucleo.TecnicaLote],
+    idioma: Optional[str] = None,
+) -> Dict[str, str]:
+    loc = normalize_locale(_idioma_atual() if idioma is None else idioma)
+    brutos = {tid: _rotulo_tecnica_ui(tec, loc) for tid, tec in tecnicas.items()}
+    contagem: Dict[str, int] = {}
+    for rot in brutos.values():
+        contagem[rot] = contagem.get(rot, 0) + 1
+    return {
+        tid: (f"{rot} ({tid})" if contagem[rot] > 1 else rot)
+        for tid, rot in brutos.items()
+    }
+
+
+def _rotulos_modo_data_ui() -> Dict[str, str]:
+    return {
+        nucleo.DATA_NENHUMA: _tr("modo_data_nenhuma"),
+        nucleo.DATA_FIXA: _tr("modo_data_fixa"),
+        nucleo.DATA_NOME: _tr("modo_data_nome"),
+    }
+
+
+def _rotulos_politica_conflito_ui() -> Dict[str, str]:
+    return {
+        nucleo.CONFLITO_SUBSTITUIR: _tr("conflito_substituir"),
+        nucleo.CONFLITO_MANTER: _tr("conflito_manter"),
+    }
+
+
+def _rotulos_perfil_saida_ui() -> Dict[str, str]:
+    return {
+        nucleo.PERFIL_PADRAO: _tr("perfil_padrao"),
+        nucleo.PERFIL_METRICAS: _tr("perfil_metricas"),
+        nucleo.PERFIL_TODOS: _tr("perfil_todos"),
+    }
+
+
+def _rotulos_status_ui() -> Dict[str, str]:
+    return {
+        nucleo.PENDENTE: _tr("status_pendente"),
+        nucleo.OK: _tr("status_ok"),
+        nucleo.ERRO: _tr("status_erro"),
+        nucleo.IGNORADO: _tr("status_ignorado"),
+    }
+
+
+def _rotulos_status_icone_ui() -> Dict[str, str]:
+    return {
+        nucleo.PENDENTE: _tr("status_icone_pendente"),
+        nucleo.OK: _tr("status_icone_ok"),
+        nucleo.ERRO: _tr("status_icone_erro"),
+        nucleo.IGNORADO: _tr("status_icone_ignorado"),
+    }
+
+
+def _rotulos_presets_ui() -> Dict[str, str]:
+    return {
+        "sidebar_global": _tr("preset_sidebar_global"),
+        "artigo_nature_okabe": _tr("preset_artigo_nature_okabe"),
+        "artigo_duplo_tol": _tr("preset_artigo_duplo_tol"),
+        "tese_abnt": _tr("preset_tese_abnt"),
+        "apresentacao_slides": _tr("preset_apresentacao_slides"),
+        "impressao_pb": _tr("preset_impressao_pb"),
+    }
+
+
+def _rotulos_paletas_ui() -> Dict[str, str]:
+    return {
+        "_preset_": _tr("paleta_auto_preset"),
+        "origin_classico": _tr("paleta_origin_classico"),
+        "okabe_ito": _tr("paleta_okabe_ito"),
+        "tol_bright": _tr("paleta_tol_bright"),
+        "tol_muted": _tr("paleta_tol_muted"),
+        "grayscale_pub": _tr("paleta_grayscale_pub"),
+    }
 
 
 # ==============================================================================
@@ -170,12 +268,12 @@ def _faixa(
     atual: Optional[List[float]] = None,
 ) -> Optional[List[float]]:
     """Checkbox 'restringir' + dois números; None = usar o intervalo inteiro. `atual` = valor já salvo (ou importado)."""
-    usar = st.checkbox(f"Restringir {rotulo}", value=atual is not None, key=_chave_p(tid, nome + "_usar"))
+    usar = st.checkbox(_tr("chk_restringir_faixa", rotulo=rotulo), value=atual is not None, key=_chave_p(tid, nome + "_usar"))
     if not usar:
         return None
     c1, c2 = st.columns(2)
-    lo = c1.number_input("Mínimo", value=float(atual[0]) if atual else padrao_min, step=0.1, key=_chave_p(tid, nome + "_min"))
-    hi = c2.number_input("Máximo", value=float(atual[1]) if atual else padrao_max, step=0.1, key=_chave_p(tid, nome + "_max"))
+    lo = c1.number_input(_tr("input_minimo"), value=float(atual[0]) if atual else padrao_min, step=0.1, key=_chave_p(tid, nome + "_min"))
+    hi = c2.number_input(_tr("input_maximo"), value=float(atual[1]) if atual else padrao_max, step=0.1, key=_chave_p(tid, nome + "_max"))
     return [float(lo), float(hi)]
 
 
@@ -279,50 +377,59 @@ def _banner_registro() -> None:
     """Estado do registro central e sincronia por versao() (mesma ideia do relatório consolidado)."""
     total = registro_central.total()
     do_lote = len(registro_central.listar(origem=nucleo.ORIGEM_LOTE))
-    st.caption(
-        f"📌 Registro central: **{total}** registro(s), **{do_lote}** gerado(s) por este lote · versão {registro_central.versao()}. "
-        "Os resultados aparecem sozinhos na aba de relatório consolidado."
-    )
+    st.caption(_tr("banner_registro", total=total, do_lote=do_lote, versao=registro_central.versao()))
 
 
 def _secao_opcoes(tecnicas: Dict[str, nucleo.TecnicaLote], linhas: List[nucleo.LinhaPlano]) -> Dict[str, Any]:
     atuais = {**OPCOES_PADRAO, **st.session_state.get("lote_opcoes", {})}
-    with st.expander("⚙️ Sugestões de amostra e opções do lote", expanded=False):
-        st.caption(
-            "As sugestões são ajustáveis e nunca bloqueiam: só preenchem campos vazios (o que você digitar é preservado). "
-            "Inclua a data na amostra para não confundir 'S1' de dias ou séries diferentes."
-        )
+    rot_modo_data = _rotulos_modo_data_ui()
+    rot_politica = _rotulos_politica_conflito_ui()
+    with st.expander(_tr("expander_opcoes"), expanded=False):
+        st.caption(_tr("caption_opcoes"))
         c1, c2, c3 = st.columns([1.2, 1.2, 1.0])
-        prefixo = c1.text_input("Prefixo da série (ex.: 'serieA_')", value=str(atuais["prefixo"]), key="lote_opt_prefixo")
-        modo_data = c2.selectbox("Data na amostra sugerida", list(nucleo.MODOS_DATA), index=list(nucleo.MODOS_DATA).index(atuais["modo_data"]) if atuais["modo_data"] in nucleo.MODOS_DATA else 0, key="lote_opt_modo_data")
+        prefixo = c1.text_input(_tr("input_prefixo_serie"), value=str(atuais["prefixo"]), key="lote_opt_prefixo")
+        modo_data = c2.selectbox(
+            _tr("sel_modo_data"),
+            list(nucleo.MODOS_DATA),
+            index=list(nucleo.MODOS_DATA).index(atuais["modo_data"]) if atuais["modo_data"] in nucleo.MODOS_DATA else 0,
+            format_func=lambda k: rot_modo_data.get(k, k),
+            key="lote_opt_modo_data",
+        )
         try:
             data_padrao = date.fromisoformat(atuais["data_fixa"]) if atuais["data_fixa"] else date.today()
         except ValueError:
             data_padrao = date.today()
-        data_fixa = c3.date_input("Data fixa da série", value=data_padrao, key="lote_opt_data_fixa", disabled=modo_data != nucleo.DATA_FIXA)
+        data_fixa = c3.date_input(_tr("input_data_fixa"), value=data_padrao, key="lote_opt_data_fixa", disabled=modo_data != nucleo.DATA_FIXA)
         c4, c5 = st.columns(2)
-        remover = c4.checkbox("Remover 'IV', 'EIS', 'UV'... do nome (a mesma amostra casa entre técnicas)", value=bool(atuais["remover_tokens"]), key="lote_opt_remover")
-        auto = c5.checkbox("Sugerir automaticamente ao enviar novos arquivos", value=bool(atuais["auto_sugerir"]), key="lote_opt_auto")
-        politica = st.radio("Se já existir registro da mesma amostra/técnica vindo de outra aba", list(nucleo.POLITICAS_CONFLITO), index=list(nucleo.POLITICAS_CONFLITO).index(atuais["politica_conflito"]) if atuais["politica_conflito"] in nucleo.POLITICAS_CONFLITO else 0, key="lote_opt_politica", horizontal=True)
+        remover = c4.checkbox(_tr("chk_remover_tokens"), value=bool(atuais["remover_tokens"]), key="lote_opt_remover")
+        auto = c5.checkbox(_tr("chk_auto_sugerir"), value=bool(atuais["auto_sugerir"]), key="lote_opt_auto")
+        politica = st.radio(
+            _tr("radio_politica_conflito"),
+            list(nucleo.POLITICAS_CONFLITO),
+            index=list(nucleo.POLITICAS_CONFLITO).index(atuais["politica_conflito"]) if atuais["politica_conflito"] in nucleo.POLITICAS_CONFLITO else 0,
+            format_func=lambda k: rot_politica.get(k, k),
+            key="lote_opt_politica",
+            horizontal=True,
+        )
         c6, c7 = st.columns(2)
-        so_pend = c6.checkbox("Processar apenas itens pendentes / com erro", value=bool(atuais["somente_pendentes"]), key="lote_opt_so_pend")
-        max_zip = int(c7.number_input("Máx. de itens no pacote de gráficos (.zip)", min_value=1, max_value=500, value=int(atuais["max_itens_zip"]), step=5, key="lote_opt_max_zip"))
+        so_pend = c6.checkbox(_tr("chk_somente_pendentes"), value=bool(atuais["somente_pendentes"]), key="lote_opt_so_pend")
+        max_zip = int(c7.number_input(_tr("input_max_zip"), min_value=1, max_value=500, value=int(atuais["max_itens_zip"]), step=5, key="lote_opt_max_zip"))
 
         b1, b2, b3 = st.columns(3)
         kw = dict(prefixo=prefixo, modo_data=modo_data, data_fixa=data_fixa, remover_tokens_tecnica=remover)
-        if b1.button("✨ Sugerir nas linhas vazias", use_container_width=True, key="lote_btn_sugerir"):
+        if b1.button(_tr("btn_sugerir_vazias"), use_container_width=True, key="lote_btn_sugerir"):
             n = nucleo.aplicar_sugestoes(linhas, tecnicas, sobrescrever=False, **kw)
-            _msg(f"{n} campo(s) preenchido(s) pelas sugestões.")
+            _msg(_tr("msg_sugeridos", qtd=n))
             _salvar_linhas(linhas)
             _bump_editor()
-        if b2.button("♻️ Recalcular sugestões (sobrescreve)", use_container_width=True, key="lote_btn_sugerir_sobrescrever"):
+        if b2.button(_tr("btn_recalcular_sugestoes"), use_container_width=True, key="lote_btn_sugerir_sobrescrever"):
             n = nucleo.aplicar_sugestoes(linhas, tecnicas, sobrescrever=True, **kw)
-            _msg(f"{n} campo(s) recalculado(s) — edições anteriores nesses campos foram substituídas.")
+            _msg(_tr("msg_recalculados", qtd=n))
             _salvar_linhas(linhas)
             _bump_editor()
-        if b3.button("🧹 Limpar mapeamento", use_container_width=True, key="lote_btn_limpar"):
+        if b3.button(_tr("btn_limpar_mapeamento"), use_container_width=True, key="lote_btn_limpar"):
             nucleo.resetar_mapeamento(linhas)
-            _msg("Mapeamento limpo (os arquivos continuam enviados).")
+            _msg(_tr("msg_mapeamento_limpo"))
             _salvar_linhas(linhas)
             _bump_editor()
 
@@ -340,12 +447,12 @@ def _secao_parametros(tecnicas: Dict[str, nucleo.TecnicaLote], linhas: List[nucl
     parametros: Dict[str, Dict[str, Any]] = {k: dict(v) for k, v in st.session_state.get("lote_parametros", {}).items()}
     saidas: Dict[str, List[str]] = {k: list(v) for k, v in st.session_state.get("lote_saidas", {}).items()}
     presentes = [tid for tid in tecnicas if any(l.tecnica == tid for l in linhas)]
-    with st.expander("🎛️ Saídas e parâmetros por técnica", expanded=False):
+    with st.expander(_tr("expander_parametros"), expanded=False):
         if not presentes:
-            st.caption("Escolha a técnica de pelo menos uma linha da grade para configurar saídas e parâmetros.")
+            st.caption(_tr("caption_parametros_vazio"))
         for tid in presentes:
             tec = tecnicas[tid]
-            st.markdown(f"**{tec.rotulo}**")
+            st.markdown(f"**{_rotulo_tecnica_ui(tec)}**")
             if tec.descricao:
                 st.caption(tec.descricao)
             if tec.saidas:
@@ -354,7 +461,7 @@ def _secao_parametros(tecnicas: Dict[str, nucleo.TecnicaLote], linhas: List[nucl
                 padrao = [x for x in saidas.get(tid, list(tec.saidas_padrao)) if x in ids]
                 saidas[tid] = list(
                     st.multiselect(
-                        "Gráficos / saídas desta técnica (linhas com 'Padrão da técnica')",
+                        _tr("multiselect_saidas_tec"),
                         ids,
                         default=padrao,
                         format_func=lambda x, r=rotulos: r[x],
@@ -363,7 +470,7 @@ def _secao_parametros(tecnicas: Dict[str, nucleo.TecnicaLote], linhas: List[nucl
                 )
             else:
                 saidas[tid] = []
-                st.caption("Esta técnica produz apenas métricas tabulares (sem saídas gráficas).")
+                st.caption(_tr("caption_somente_metricas"))
 
             atuais_tid = {**tec.parametros_padrao, **parametros.get(tid, {})}
             if tec.render_parametros is not None:
@@ -384,24 +491,32 @@ def _secao_importar_plano(linhas: List[nucleo.LinhaPlano], tecnicas: Dict[str, n
     Importar um plano (.json). Fica ANTES dos widgets de opções/parâmetros porque reinicia as keys deles
     (o Streamlit só permite trocar o estado de um widget antes de ele ser criado na execução).
     """
-    with st.expander("📤 Importar plano do lote (.json)", expanded=False):
-        arq_json = st.file_uploader("Plano exportado anteriormente", type=["json"], key="lote_json_uploader")
-        st.caption("Reaplica vínculos (casando por nome + impressão digital do arquivo), saídas, parâmetros e opções.")
-        if arq_json is not None and st.button("Aplicar plano aos arquivos enviados", use_container_width=True, key="lote_btn_importar"):
+    with st.expander(_tr("expander_importar_plano"), expanded=False):
+        arq_json = st.file_uploader(_tr("uploader_plano_json"), type=["json"], key="lote_json_uploader")
+        st.caption(_tr("caption_importar_plano"))
+        if arq_json is not None and st.button(_tr("btn_aplicar_plano"), use_container_width=True, key="lote_btn_importar"):
             try:
                 importado = nucleo.plano_de_json(arq_json.getvalue().decode("utf-8"))
             except (ValueError, UnicodeDecodeError) as exc:
-                _msg(f"Plano inválido: {exc}", "erro")
+                _msg(_tr("msg_plano_invalido", erro=exc), "erro")
             else:
                 rel = nucleo.aplicar_plano_importado(linhas, importado)
                 _salvar_linhas(linhas)
                 _aplicar_configuracao_importada(importado, tecnicas)
                 _bump_editor()
+                detalhe_sem_arq = (
+                    f" ({', '.join(rel.plano_sem_arquivo[:5])}{'…' if len(rel.plano_sem_arquivo) > 5 else ''})."
+                    if rel.plano_sem_arquivo
+                    else "."
+                )
                 _msg(
-                    f"Plano aplicado a {len(rel.aplicadas)} arquivo(s). "
-                    f"Arquivos sem correspondência no plano: {len(rel.arquivos_sem_plano)}. "
-                    f"Linhas do plano sem arquivo enviado: {len(rel.plano_sem_arquivo)}"
-                    + (f" ({', '.join(rel.plano_sem_arquivo[:5])}{'…' if len(rel.plano_sem_arquivo) > 5 else ''})." if rel.plano_sem_arquivo else ".")
+                    _tr(
+                        "msg_plano_aplicado",
+                        aplicadas=len(rel.aplicadas),
+                        sem_plano=len(rel.arquivos_sem_plano),
+                        sem_arquivo=len(rel.plano_sem_arquivo),
+                        detalhe=detalhe_sem_arq,
+                    )
                 )
 
 
@@ -417,7 +532,7 @@ def _secao_exportar_plano(linhas: List[nucleo.LinhaPlano]) -> None:
         opcoes=st.session_state.get("lote_opcoes", {}),
     )
     st.download_button(
-        "💾 Baixar plano do lote (.json) — vínculos, saídas, parâmetros e opções",
+        _tr("btn_dl_plano_json"),
         data=nucleo.plano_para_json(plano).encode("utf-8"),
         file_name="plano_lote_amostras.json",
         mime="application/json",
@@ -438,54 +553,67 @@ def _aplicar_configuracao_importada(importado: nucleo.PlanoLote, tecnicas: Dict[
 
 def _secao_acoes_rapidas(linhas: List[nucleo.LinhaPlano], tecnicas: Dict[str, nucleo.TecnicaLote]) -> None:
     selecionadas = [i for i, marcada in enumerate(st.session_state.get("lote_sel", [])) if marcada and i < len(linhas)]
-    with st.expander(f"⚡ Ações rápidas nas linhas marcadas em 'Sel.' ({len(selecionadas)} marcada(s))", expanded=False):
+    with st.expander(_tr("expander_acoes_rapidas", qtd=len(selecionadas)), expanded=False):
         if not selecionadas:
-            st.caption("Marque a coluna 'Sel.' na grade (a ação vale a partir da próxima interação).")
+            st.caption(_tr("caption_acoes_vazio"))
         c1, c2 = st.columns(2)
-        todas = c1.button("☑️ Marcar todas", use_container_width=True, key="lote_btn_marcar_todas")
-        nenhuma = c2.button("⬜ Desmarcar todas", use_container_width=True, key="lote_btn_desmarcar")
+        todas = c1.button(_tr("btn_marcar_todas"), use_container_width=True, key="lote_btn_marcar_todas")
+        nenhuma = c2.button(_tr("btn_desmarcar_todas"), use_container_width=True, key="lote_btn_desmarcar")
         if todas or nenhuma:
             st.session_state["lote_sel"] = [bool(todas)] * len(linhas)
             _bump_editor()
 
         a1, a2, a3 = st.columns([2, 1, 1])
-        texto = a1.text_input("Amostra canônica / prefixo", key="lote_qa_texto", placeholder="ex.: 2026-11-24_S1  ou prefixo  2026-11-24_")
-        if a2.button("Definir amostra", use_container_width=True, key="lote_qa_def_am", disabled=not selecionadas or not texto.strip()):
+        texto = a1.text_input(_tr("input_amostra_prefixo"), key="lote_qa_texto", placeholder=_tr("placeholder_amostra_prefixo"))
+        if a2.button(_tr("btn_definir_amostra"), use_container_width=True, key="lote_qa_def_am", disabled=not selecionadas or not texto.strip()):
             n = nucleo.aplicar_campo(linhas, selecionadas, amostra=texto)
-            _finalizar_acao(linhas, f"Amostra definida em {n} linha(s).")
-        if a3.button("Prefixar amostra", use_container_width=True, key="lote_qa_prefixar", disabled=not selecionadas or not texto.strip()):
+            _finalizar_acao(linhas, _tr("msg_amostra_definida", qtd=n))
+        if a3.button(_tr("btn_prefixar_amostra"), use_container_width=True, key="lote_qa_prefixar", disabled=not selecionadas or not texto.strip()):
             n = nucleo.aplicar_prefixo(linhas, selecionadas, texto)
-            _finalizar_acao(linhas, f"Prefixo aplicado em {n} linha(s).")
+            _finalizar_acao(linhas, _tr("msg_prefixo_aplicado", qtd=n))
 
         b1, b2, b3 = st.columns([2, 1, 1])
         rotulos = nucleo.rotulos_tecnicas(tecnicas)
-        escolha = b1.selectbox("Técnica / add-on alvo", list(rotulos.values()), key="lote_qa_tec")
-        if b2.button("Definir técnica", use_container_width=True, key="lote_qa_def_tec", disabled=not selecionadas):
+        rotulos_ui = _rotulos_tecnicas_ui(tecnicas)
+        mapa_rot_ui = {rotulos[tid]: rotulos_ui[tid] for tid in rotulos}
+        escolha = b1.selectbox(
+            _tr("sel_tecnica_alvo"),
+            list(rotulos.values()),
+            format_func=lambda r: mapa_rot_ui.get(r, r),
+            key="lote_qa_tec",
+        )
+        if b2.button(_tr("btn_definir_tecnica"), use_container_width=True, key="lote_qa_def_tec", disabled=not selecionadas):
             tid = next((k for k, v in rotulos.items() if v == escolha), "")
             n = nucleo.aplicar_campo(linhas, selecionadas, tecnica=tid)
-            _finalizar_acao(linhas, f"Técnica definida em {n} linha(s).")
-        if b3.button("Sugerir amostra e técnica", use_container_width=True, key="lote_qa_sug_tec", disabled=not selecionadas):
+            _finalizar_acao(linhas, _tr("msg_tecnica_definida", qtd=n))
+        if b3.button(_tr("btn_sugerir_amostra_tec"), use_container_width=True, key="lote_qa_sug_tec", disabled=not selecionadas):
             n = nucleo.aplicar_sugestoes(linhas, tecnicas, indices=selecionadas, sobrescrever=True, prefixo="", remover_tokens_tecnica=True)
-            _finalizar_acao(linhas, f"Sugestões reaplicadas em {len(selecionadas)} linha(s) ({n} campo(s) alterado(s)).")
+            _finalizar_acao(linhas, _tr("msg_sugestoes_reaplicadas", linhas=len(selecionadas), campos=n))
 
         g1, g2, g3 = st.columns([2, 1, 1])
-        num_graf = int(g1.number_input("Número do gráfico conjunto (mesmo número = plotam juntos)", min_value=1, max_value=999, value=1, step=1, key="lote_qa_grupo_graf"))
-        if g2.button("Definir gráfico", use_container_width=True, key="lote_qa_def_graf", disabled=not selecionadas):
+        num_graf = int(g1.number_input(_tr("input_num_grafico"), min_value=1, max_value=999, value=1, step=1, key="lote_qa_grupo_graf"))
+        if g2.button(_tr("btn_definir_grafico"), use_container_width=True, key="lote_qa_def_graf", disabled=not selecionadas):
             n = nucleo.aplicar_campo(linhas, selecionadas, grupo_grafico=num_graf)
-            _finalizar_acao(linhas, f"Gráfico #{num_graf} definido em {n} linha(s).")
-        if g3.button("Limpar gráfico", use_container_width=True, key="lote_qa_limpar_graf", disabled=not selecionadas):
+            _finalizar_acao(linhas, _tr("msg_grafico_definido", num=num_graf, qtd=n))
+        if g3.button(_tr("btn_limpar_grafico"), use_container_width=True, key="lote_qa_limpar_graf", disabled=not selecionadas):
             n = nucleo.aplicar_campo(linhas, selecionadas, grupo_grafico=None)
-            _finalizar_acao(linhas, f"Número de gráfico removido de {n} linha(s).")
+            _finalizar_acao(linhas, _tr("msg_grafico_limpo", qtd=n))
 
         d1, d2, d3 = st.columns([2, 1, 1])
-        perfil = d1.selectbox("Saídas das linhas marcadas", list(nucleo.PERFIS_SAIDA), key="lote_qa_perfil")
-        if d2.button("Definir saídas", use_container_width=True, key="lote_qa_def_perfil", disabled=not selecionadas):
+        rot_perfil = _rotulos_perfil_saida_ui()
+        perfil = d1.selectbox(
+            _tr("sel_perfil_saidas"),
+            list(nucleo.PERFIS_SAIDA),
+            format_func=lambda k: rot_perfil.get(k, k),
+            key="lote_qa_perfil",
+        )
+        if d2.button(_tr("btn_definir_saidas"), use_container_width=True, key="lote_qa_def_perfil", disabled=not selecionadas):
             n = nucleo.aplicar_campo(linhas, selecionadas, perfil_saidas=perfil)
-            _finalizar_acao(linhas, f"Saídas definidas em {n} linha(s).")
-        if d3.button("Alternar 'Processar'", use_container_width=True, key="lote_qa_proc", disabled=not selecionadas):
+            _finalizar_acao(linhas, _tr("msg_saidas_definidas", qtd=n))
+        if d3.button(_tr("btn_alternar_processar"), use_container_width=True, key="lote_qa_proc", disabled=not selecionadas):
             novo = not all(linhas[i].processar for i in selecionadas)
             n = nucleo.aplicar_campo(linhas, selecionadas, processar=novo)
-            _finalizar_acao(linhas, f"'Processar' {'marcado' if novo else 'desmarcado'} em {n} linha(s).")
+            _finalizar_acao(linhas, _tr("msg_processar_alternado", estado=_tr("estado_marcado") if novo else _tr("estado_desmarcado"), qtd=n))
 
 
 def _finalizar_acao(linhas: List[nucleo.LinhaPlano], mensagem: str) -> None:
@@ -497,28 +625,46 @@ def _finalizar_acao(linhas: List[nucleo.LinhaPlano], mensagem: str) -> None:
 def _secao_grade(linhas: List[nucleo.LinhaPlano], tecnicas: Dict[str, nucleo.TecnicaLote]) -> None:
     """Grade editável: uma linha por arquivo. As edições voltam para o plano (e o status vira 'pendente')."""
     sel = list(st.session_state.get("lote_sel", []))
+    idioma = _idioma_atual()
+    rot_core = nucleo.rotulos_tecnicas(tecnicas)
+    rot_ui = _rotulos_tecnicas_ui(tecnicas, idioma)
+    mapa_tec_para_ui = {rot_core[tid]: rot_ui[tid] for tid in rot_core}
+    mapa_ui_para_tec = {rot_ui[tid]: rot_core[tid] for tid in rot_core}
+    rot_perfil = _rotulos_perfil_saida_ui()
+    mapa_ui_para_perfil = {v: k for k, v in rot_perfil.items()}
+    rot_status_icone = _rotulos_status_icone_ui()
+    mapa_status_para_ui = {nucleo.ICONE_STATUS[k]: rot_status_icone[k] for k in nucleo.ICONE_STATUS}
+
     base = nucleo.linhas_para_editor(linhas, sel, tecnicas)
+    base_ui = base.copy()
+    base_ui["Técnica"] = base_ui["Técnica"].map(lambda v: mapa_tec_para_ui.get(v, v) if pd.notna(v) else v)
+    base_ui["Saídas"] = base_ui["Saídas"].map(lambda v: rot_perfil.get(v, v) if pd.notna(v) else v)
+    base_ui["Status"] = base_ui["Status"].map(lambda v: mapa_status_para_ui.get(v, v) if pd.notna(v) else v)
+
     rev = int(st.session_state.get("lote_rev", 0))
-    editado = st.data_editor(
-        base,
-        key=f"lote_editor_{rev}_{nucleo.assinatura_arquivos(linhas)}_{nucleo.assinatura_tecnicas(tecnicas)}",
+    editado_ui = st.data_editor(
+        base_ui,
+        key=f"lote_editor_{rev}_{nucleo.assinatura_arquivos(linhas)}_{nucleo.assinatura_tecnicas(tecnicas)}_{idioma}",
         hide_index=True,
         use_container_width=True,
         num_rows="fixed",
         disabled=["Arquivo", "Status", "Mensagem"],
         column_config={
-            "Sel.": st.column_config.CheckboxColumn("Sel.", help="Marque para usar nas ações rápidas.", default=False),
-            "Processar": st.column_config.CheckboxColumn("Processar", default=True),
-            "Arquivo": st.column_config.TextColumn("Arquivo"),
-            "Amostra canônica": st.column_config.TextColumn("Amostra canônica", help="Nome único da amostra (ex.: 2026-11-24_S1). É a chave de junção entre técnicas."),
-            "Técnica": st.column_config.SelectboxColumn("Técnica / add-on", options=list(nucleo.rotulos_tecnicas(tecnicas).values())),
-            "Gráfico": st.column_config.NumberColumn("Gráfico", help="Opcional: use o mesmo número (ex.: 1) para plotar arquivos da mesma técnica juntos.", min_value=1, step=1, format="%d"),
-            "Saídas": st.column_config.SelectboxColumn("Saídas", options=list(nucleo.PERFIS_SAIDA)),
-            "Status": st.column_config.TextColumn("Status"),
-            "Mensagem": st.column_config.TextColumn("Mensagem"),
+            "Sel.": st.column_config.CheckboxColumn(_tr("col_sel"), help=_tr("help_col_sel"), default=False),
+            "Processar": st.column_config.CheckboxColumn(_tr("col_processar"), default=True),
+            "Arquivo": st.column_config.TextColumn(_tr("col_arquivo")),
+            "Amostra canônica": st.column_config.TextColumn(_tr("col_amostra_canonica"), help=_tr("help_col_amostra_canonica")),
+            "Técnica": st.column_config.SelectboxColumn(_tr("col_tecnica_addon"), options=list(rot_ui.values())),
+            "Gráfico": st.column_config.NumberColumn(_tr("col_grafico"), help=_tr("help_col_grafico"), min_value=1, step=1, format="%d"),
+            "Saídas": st.column_config.SelectboxColumn(_tr("col_saidas"), options=list(rot_perfil.values())),
+            "Status": st.column_config.TextColumn(_tr("col_status")),
+            "Mensagem": st.column_config.TextColumn(_tr("col_mensagem")),
         },
     )
-    selecao, alteradas = nucleo.aplicar_edicao_editor(linhas, editado, tecnicas)
+    editado_core = editado_ui.copy()
+    editado_core["Técnica"] = editado_core["Técnica"].map(lambda v: mapa_ui_para_tec.get(v, v) if pd.notna(v) else v)
+    editado_core["Saídas"] = editado_core["Saídas"].map(lambda v: mapa_ui_para_perfil.get(v, v) if pd.notna(v) else v)
+    selecao, alteradas = nucleo.aplicar_edicao_editor(linhas, editado_core, tecnicas)
     st.session_state["lote_sel"] = selecao
     if alteradas:
         _salvar_linhas(linhas)
@@ -529,23 +675,30 @@ def _secao_validacao(linhas: List[nucleo.LinhaPlano], tecnicas: Dict[str, nucleo
     erros = [p for p in problemas if p.nivel == nucleo.NIVEL_ERRO]
     avisos = [p for p in problemas if p.nivel == nucleo.NIVEL_AVISO]
     if erros:
-        msg_aviso(f"{len(erros)} problema(s) bloqueante(s): essas linhas não serão processadas até serem corrigidas.")
+        msg_aviso(_tr("aviso_erros_bloqueantes", qtd=len(erros)))
     elif avisos:
-        st.info(f"{len(avisos)} aviso(s) de conferência (não bloqueiam o processamento).")
+        st.info(_tr("info_avisos_conferencia", qtd=len(avisos)))
     if problemas:
-        with st.expander(f"🔎 Conferência do plano ({len(erros)} erro(s), {len(avisos)} aviso(s))", expanded=bool(erros)):
+        mapa_nivel = {nucleo.NIVEL_ERRO: _tr("nivel_erro"), nucleo.NIVEL_AVISO: _tr("nivel_aviso")}
+        with st.expander(_tr("expander_conferencia_plano", erros=len(erros), avisos=len(avisos)), expanded=bool(erros)):
             st.dataframe(
-                pd.DataFrame([{"Nível": p.nivel, "Arquivo": p.arquivo, "Código": p.codigo, "Mensagem": p.mensagem} for p in problemas]),
+                pd.DataFrame([{"Nível": mapa_nivel.get(p.nivel, p.nivel), "Arquivo": p.arquivo, "Código": p.codigo, "Mensagem": p.mensagem} for p in problemas]),
                 use_container_width=True,
                 hide_index=True,
+                column_config={
+                    "Nível": _tr("col_nivel"),
+                    "Arquivo": _tr("col_arquivo"),
+                    "Código": _tr("col_codigo"),
+                    "Mensagem": _tr("col_mensagem"),
+                },
             )
     return problemas
 
 
 def _secao_agrupamento(linhas: List[nucleo.LinhaPlano], tecnicas: Dict[str, nucleo.TecnicaLote]) -> None:
-    with st.expander("🧬 Conferir agrupamento por amostra canônica e por gráfico", expanded=False):
-        filtro = st.text_input("Filtrar amostras (contém)", key="lote_filtro_amostra")
-        rot = nucleo.rotulos_tecnicas(tecnicas)
+    with st.expander(_tr("expander_agrupamento"), expanded=False):
+        filtro = st.text_input(_tr("input_filtro_amostras"), key="lote_filtro_amostra")
+        rot = _rotulos_tecnicas_ui(tecnicas)
         grupos = nucleo.agrupar_por_amostra(linhas)
         tecs = sorted({t for g in grupos.values() for t in g})
         linhas_df = []
@@ -553,27 +706,43 @@ def _secao_agrupamento(linhas: List[nucleo.LinhaPlano], tecnicas: Dict[str, nucl
             if filtro.strip() and filtro.strip().casefold() not in amostra.casefold():
                 continue
             linha = {"Amostra canônica": amostra}
-            for t in tecs:
-                linha[rot.get(t, t)] = "; ".join(por_tec.get(t, []))
+            for t_id in tecs:
+                linha[rot.get(t_id, t_id)] = "; ".join(por_tec.get(t_id, []))
             linhas_df.append(linha)
         if linhas_df:
-            st.dataframe(pd.DataFrame(linhas_df), use_container_width=True, hide_index=True)
+            st.dataframe(
+                pd.DataFrame(linhas_df),
+                use_container_width=True,
+                hide_index=True,
+                column_config={"Amostra canônica": _tr("col_amostra_canonica")},
+            )
         else:
-            st.caption("Nenhuma amostra corresponde ao filtro.")
+            st.caption(_tr("caption_filtro_vazio"))
 
         graficos = nucleo.agrupar_por_grafico(linhas, apenas_processaveis=False)
         if graficos:
-            st.markdown("**Grupos por número de gráfico**")
+            st.markdown(f"**{_tr('titulo_grupos_por_grafico')}**")
+            sem_tec = _tr("rotulo_sem_tecnica")
             resumo_graf = [
                 {
                     "Gráfico": f"#{num}",
-                    "Técnica(s)": ", ".join(sorted({rot.get(l.tecnica, l.tecnica) or "(sem técnica)" for l in itens_g})),
+                    "Técnica(s)": ", ".join(sorted({rot.get(l.tecnica, l.tecnica) or sem_tec for l in itens_g})),
                     "Qtd. arquivos": len(itens_g),
                     "Arquivos": "; ".join(l.arquivo for l in itens_g),
                 }
                 for num, itens_g in graficos.items()
             ]
-            st.dataframe(pd.DataFrame(resumo_graf), use_container_width=True, hide_index=True)
+            st.dataframe(
+                pd.DataFrame(resumo_graf),
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "Gráfico": _tr("col_grafico"),
+                    "Técnica(s)": _tr("col_tecnicas"),
+                    "Qtd. arquivos": _tr("col_qtd_arquivos"),
+                    "Arquivos": _tr("col_arquivos"),
+                },
+            )
 
 
 # ==============================================================================
@@ -590,7 +759,7 @@ def _executar(
     def conteudo_de(linha: nucleo.LinhaPlano) -> bytes:
         return arquivos_por_chave[linha.chave].getvalue()
 
-    barra = st.progress(0.0, text="Iniciando o lote…")
+    barra = st.progress(0.0, text=_tr("progresso_iniciando"))
 
     def progresso(i: int, total: int, texto: str) -> None:
         barra.progress(min(1.0, i / total) if total else 1.0, text=texto)
@@ -622,10 +791,16 @@ def _calcular_subs_item(
     arquivos_por_chave: Dict[Tuple[str, str], Any],
     parametros: Dict[str, Dict[str, Any]],
     opcoes_parser: Any,
+    *,
+    msg_tecnica_inativa: Optional[str] = None,
+    msg_sem_arquivo: Optional[str] = None,
 ) -> List[nucleo.SubResultado]:
     tec = tecnicas.get(item.tecnica)
     if tec is None:
-        raise ValueError(f"A técnica '{item.tecnica}' está inativa. Reative o add-on correspondente na barra lateral.")
+        raise ValueError(
+            msg_tecnica_inativa
+            or f"A técnica '{item.tecnica}' está inativa. Reative o add-on correspondente na barra lateral."
+        )
     linhas_item = [
         l for l in linhas
         if l.arquivo in item.arquivos
@@ -634,7 +809,10 @@ def _calcular_subs_item(
         and l.tecnica == item.tecnica
     ]
     if not linhas_item:
-        raise ValueError(f"Nenhum arquivo legível disponível para '{item.amostra}' ({tec.rotulo}).")
+        raise ValueError(
+            msg_sem_arquivo
+            or f"Nenhum arquivo legível disponível para '{item.amostra}' ({tec.rotulo})."
+        )
     return nucleo.calcular_grupo(
         linhas_item,
         tec,
@@ -684,16 +862,16 @@ def _secao_personalizar_grupo(num_sel: int, grupo_itens: List[nucleo.ItemProcess
     cfg_g: Dict[str, Any] = todos_cfg.setdefault(str(num_sel), {"titulo": "", "rotulos": {}})
     rotulos_salvos: Dict[str, str] = cfg_g.setdefault("rotulos", {})
 
-    with st.expander("✏️ Personalizar título e legendas deste gráfico conjunto", expanded=False):
+    with st.expander(_tr("expander_personalizar_grupo"), expanded=False):
         novo_titulo = st.text_input(
-            "Título superior do gráfico conjunto (opcional)",
+            _tr("input_titulo_grupo"),
             value=str(cfg_g.get("titulo", "")),
             key=f"lote_grp_titulo_{num_sel}",
-            placeholder="Deixe vazio para gráfico sem título superior (padrão Origin)",
+            placeholder=_tr("placeholder_titulo_grupo"),
         )
         cfg_g["titulo"] = novo_titulo
 
-        st.caption("Edite o texto que aparece na legenda para cada curva deste grupo:")
+        st.caption(_tr("caption_personalizar_legendas"))
         df_leg = pd.DataFrame(
             [
                 {
@@ -712,9 +890,9 @@ def _secao_personalizar_grupo(num_sel: int, grupo_itens: List[nucleo.ItemProcess
             num_rows="fixed",
             disabled=["Amostra canônica", "Arquivo(s)"],
             column_config={
-                "Amostra canônica": st.column_config.TextColumn("Amostra canônica"),
-                "Arquivo(s)": st.column_config.TextColumn("Arquivo(s)"),
-                "Legenda no gráfico": st.column_config.TextColumn("Legenda no gráfico"),
+                "Amostra canônica": st.column_config.TextColumn(_tr("col_amostra_canonica")),
+                "Arquivo(s)": st.column_config.TextColumn(_tr("col_arquivos_opc")),
+                "Legenda no gráfico": st.column_config.TextColumn(_tr("col_legenda_grafico")),
             },
         )
         for _, row in edit_leg.iterrows():
@@ -742,21 +920,51 @@ def _secao_resultados(
     resultado = nucleo.ResultadoLote(itens=itens, iniciado_em=ultimo.get("iniciado_em", ""), concluido_em=ultimo.get("concluido_em", ""))
     totais = resultado.totais(linhas)
 
-    st.markdown("#### Resumo do último processamento")
-    st.caption(f"Iniciado em {resultado.iniciado_em} · concluído em {resultado.concluido_em}")
+    st.markdown(f"#### {_tr('titulo_resumo_ultimo')}")
+    st.caption(_tr("caption_horarios_lote", inicio=resultado.iniciado_em, fim=resultado.concluido_em))
     linha_metricas(
-        [("Arquivos", totais["arquivos"]), ("OK", totais["arquivos_ok"]), ("Com erro", totais["arquivos_erro"]), ("Ignorados", totais["arquivos_ignorados"])],
+        [
+            (_tr("metrica_arquivos"), totais["arquivos"]),
+            (_tr("metrica_ok"), totais["arquivos_ok"]),
+            (_tr("metrica_com_erro"), totais["arquivos_erro"]),
+            (_tr("metrica_ignorados"), totais["arquivos_ignorados"]),
+        ],
         usar_virgula=bool(cfg_plot.get("usar_virgula", True)),
     )
     linha_metricas(
-        [("Grupos amostra×técnica", totais["grupos"]), ("Grupos OK", totais["grupos_ok"]), ("Amostras consolidadas", totais["amostras_consolidadas"]), ("Registros no relatório", totais["registros"])],
+        [
+            (_tr("metrica_grupos"), totais["grupos"]),
+            (_tr("metrica_grupos_ok"), totais["grupos_ok"]),
+            (_tr("metrica_amostras_cons"), totais["amostras_consolidadas"]),
+            (_tr("metrica_registros"), totais["registros"]),
+        ],
         usar_virgula=bool(cfg_plot.get("usar_virgula", True)),
     )
     df_rel = resultado.para_dataframe()
-    rot = nucleo.rotulos_tecnicas(tecnicas)
-    df_rel["Técnica"] = df_rel["Técnica"].map(lambda t: rot.get(t, t))
-    st.dataframe(df_rel, use_container_width=True, hide_index=True)
-    botao_download_csv(df_rel, "Relatorio_Processamento_Lote", cfg_plot, "lote_rel", label="📊 Baixar relatório do processamento (.CSV)")
+    rot_core = nucleo.rotulos_tecnicas(tecnicas)
+    rot = _rotulos_tecnicas_ui(tecnicas)
+    rot_status = _rotulos_status_ui()
+    df_rel_vis = df_rel.copy()
+    df_rel_vis["Técnica"] = df_rel_vis["Técnica"].map(lambda t_id: rot.get(t_id, t_id))
+    df_rel_vis["Status"] = df_rel_vis["Status"].map(lambda s: rot_status.get(s, s))
+    df_rel["Técnica"] = df_rel["Técnica"].map(lambda t_id: rot_core.get(t_id, t_id))
+    st.dataframe(
+        df_rel_vis,
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "Amostra canônica": _tr("col_amostra_canonica"),
+            "Técnica": _tr("col_tecnica"),
+            "Gráfico": _tr("col_grafico"),
+            "Arquivos": _tr("col_arquivos"),
+            "Status": _tr("col_status"),
+            "Registros gerados": _tr("col_registros_gerados"),
+            "Situação no registro": _tr("col_situacao_registro"),
+            "Mensagem": _tr("col_mensagem"),
+            "Avisos": _tr("col_avisos"),
+        },
+    )
+    botao_download_csv(df_rel, "Relatorio_Processamento_Lote", cfg_plot, "lote_rel", label=_tr("btn_dl_relatorio_csv"))
 
     candidatos = [i for i in itens if i.status == nucleo.OK]
     if not candidatos:
@@ -765,45 +973,53 @@ def _secao_resultados(
     candidatos_inativos = [i for i in candidatos if i.tecnica not in tecnicas]
     if candidatos_inativos:
         tecs_inativas = ", ".join(sorted({i.tecnica for i in candidatos_inativos}))
-        msg_aviso(
-            f"{len(candidatos_inativos)} item(ns) do último processamento usam técnica(s) atualmente inativa(s) "
-            f"({tecs_inativas}). Reative o add-on correspondente na barra lateral para visualizar ou exportar gráficos."
-        )
+        msg_aviso(_tr("aviso_tecnicas_inativas", qtd=len(candidatos_inativos), tecnicas=tecs_inativas))
     if not candidatos_ativos:
         return
 
-    with st.expander("👁️ Gráficos sob demanda e Pacote Consolidado (.zip)", expanded=False):
+    with st.expander(_tr("expander_previa_zip"), expanded=False):
         p_col1, p_col2 = st.columns([1.4, 1.0])
+        rotulos_presets = _rotulos_presets_ui()
         preset_id = p_col1.selectbox(
-            "Preset de Visualização e Exportação",
+            _tr("sel_preset_vis"),
             options=list(PRESETS_VISUALIZACAO.keys()),
             index=0,
-            format_func=lambda k: PRESETS_VISUALIZACAO[k].nome,
+            format_func=lambda k: rotulos_presets.get(k, PRESETS_VISUALIZACAO[k].nome),
             key="lote_preset_vis",
         )
+        rotulos_paletas = _rotulos_paletas_ui()
         pal_sel = p_col2.selectbox(
-            "Paleta de Cores",
+            _tr("sel_paleta_cores"),
             options=["_preset_"] + list(PALETAS_CORES.keys()),
             index=0,
-            format_func=lambda k: "Automática do Preset" if k == "_preset_" else ROTULOS_PALETAS[k],
+            format_func=lambda k: rotulos_paletas.get(k, ROTULOS_PALETAS.get(k, k)),
             key="lote_preset_pal",
         )
         pal_override = None if pal_sel == "_preset_" else pal_sel
         cfg_efetivo = aplicar_preset_cfg(cfg_plot, preset_id, palette_override=pal_override)
 
         rotulos_item = {n: f"{i.amostra} · {rot.get(i.tecnica, i.tecnica)}" for n, i in enumerate(candidatos_ativos)}
-        escolhido = st.selectbox("Item (amostra × técnica)", list(rotulos_item), format_func=lambda n: rotulos_item[n], key="lote_prev_item")
+        escolhido = st.selectbox(_tr("sel_item_previa"), list(rotulos_item), format_func=lambda n: rotulos_item[n], key="lote_prev_item")
         item = candidatos_ativos[escolhido]
         tec = tecnicas[item.tecnica]
         linhas_item = [l for l in linhas if l.arquivo in item.arquivos and nucleo.nome_amostra_limpo(l.amostra) == item.amostra and l.tecnica == item.tecnica]
         ids_saida = nucleo.saidas_efetivas(linhas_item[0], tec, saidas) if linhas_item else []
         if not ids_saida:
-            st.caption("Este item está configurado como 'Somente métricas'. Altere o perfil de saídas na grade para gerar gráficos.")
+            st.caption(_tr("caption_item_somente_metricas"))
         elif tec.gerar_saida is None:
-            st.caption(f"A técnica '{tec.rotulo}' não possui gerador de gráficos individuais.")
-        elif st.button("Gerar gráficos deste item", key="lote_btn_prev", use_container_width=True):
+            st.caption(_tr("caption_sem_gerador_ind", tecnica=_rotulo_tecnica_ui(tec)))
+        elif st.button(_tr("btn_gerar_graficos_item"), key="lote_btn_prev", use_container_width=True):
             try:
-                subs = _calcular_subs_item(item, linhas, tecnicas, arquivos_por_chave, parametros, opcoes_parser)
+                subs = _calcular_subs_item(
+                    item,
+                    linhas,
+                    tecnicas,
+                    arquivos_por_chave,
+                    parametros,
+                    opcoes_parser,
+                    msg_tecnica_inativa=_tr("erro_tecnica_inativa", tecnica=item.tecnica),
+                    msg_sem_arquivo=_tr("erro_sem_arquivo_legivel", amostra=item.amostra, tecnica=_rotulo_tecnica_ui(tec)),
+                )
                 if tec.preparar_subs_exibicao is not None:
                     pares_exib = tec.preparar_subs_exibicao(item.amostra, subs, ids_saida)
                 else:
@@ -817,32 +1033,41 @@ def _secao_resultados(
                             fig = tec.gerar_saida(sub, sid, cfg_efetivo)
                             st.pyplot(fig)
                         except Exception as exc:  # noqa: BLE001 - falha em uma saída não impede as demais
-                            msg_aviso(f"Saída '{sid}' indisponível para '{item.amostra}': {type(exc).__name__}: {exc}")
+                            msg_aviso(_tr("aviso_saida_indisponivel", sid=sid, amostra=item.amostra, erro=f"{type(exc).__name__}: {exc}"))
                         finally:
                             if fig is not None:
                                 plt.close(fig)
             except Exception as exc:  # noqa: BLE001 - pré-visualização nunca derruba a aba
-                msg_aviso(f"Não foi possível gerar os gráficos: {type(exc).__name__}: {exc}")
+                msg_aviso(_tr("aviso_erro_gerar_graficos", erro=f"{type(exc).__name__}: {exc}"))
 
         conjuntos = _grupos_conjuntos_ok(candidatos_ativos, linhas, tecnicas, saidas)
         if conjuntos:
             st.markdown("---")
-            st.markdown("**Gráficos conjuntos por número (`Gráfico`)**")
+            st.markdown(f"**{_tr('titulo_graficos_conjuntos')}**")
             opcoes_graf = {
-                num: f"Gráfico #{num} — {rot.get(its[0].tecnica, its[0].tecnica)} ({len(its)} item(ns))"
+                num: _tr("opcao_grupo_conjunto", num=num, tecnica=rot.get(its[0].tecnica, its[0].tecnica), qtd=len(its))
                 for num, its in conjuntos.items()
             }
-            num_sel = st.selectbox("Grupo conjunto", list(opcoes_graf), format_func=lambda g: opcoes_graf[g], key="lote_prev_grupo_graf")
+            num_sel = st.selectbox(_tr("sel_grupo_conjunto"), list(opcoes_graf), format_func=lambda g: opcoes_graf[g], key="lote_prev_grupo_graf")
             grupo_itens = conjuntos[num_sel]
             titulo_custom, rotulos_custom = _secao_personalizar_grupo(num_sel, grupo_itens)
 
-            if st.button("Gerar gráfico conjunto deste grupo", key="lote_btn_prev_grupo", use_container_width=True):
+            if st.button(_tr("btn_gerar_grafico_conjunto"), key="lote_btn_prev_grupo", use_container_width=True):
                 try:
                     tid_g = grupo_itens[0].tecnica
                     tec_g = tecnicas[tid_g]
                     series_g: List[Tuple[str, nucleo.SubResultado]] = []
                     for it_g in grupo_itens:
-                        for sub_g in _calcular_subs_item(it_g, linhas, tecnicas, arquivos_por_chave, parametros, opcoes_parser):
+                        for sub_g in _calcular_subs_item(
+                            it_g,
+                            linhas,
+                            tecnicas,
+                            arquivos_por_chave,
+                            parametros,
+                            opcoes_parser,
+                            msg_tecnica_inativa=_tr("erro_tecnica_inativa", tecnica=it_g.tecnica),
+                            msg_sem_arquivo=_tr("erro_sem_arquivo_legivel", amostra=it_g.amostra, tecnica=_rotulo_tecnica_ui(tec_g)),
+                        ):
                             series_g.append((it_g.amostra, sub_g))
                     linhas_prim = [
                         l for l in linhas
@@ -862,12 +1087,12 @@ def _secao_resultados(
                             )
                             st.pyplot(fig)
                         except Exception as exc:  # noqa: BLE001
-                            msg_aviso(f"Saída '{sid}' indisponível para o grupo #{num_sel}: {type(exc).__name__}: {exc}")
+                            msg_aviso(_tr("aviso_saida_grupo_indisponivel", sid=sid, num=num_sel, erro=f"{type(exc).__name__}: {exc}"))
                         finally:
                             if fig is not None:
                                 plt.close(fig)
                 except Exception as exc:  # noqa: BLE001
-                    msg_aviso(f"Não foi possível gerar o gráfico conjunto: {type(exc).__name__}: {exc}")
+                    msg_aviso(_tr("aviso_erro_gerar_conjunto", erro=f"{type(exc).__name__}: {exc}"))
 
         st.markdown("---")
         limite = int(opcoes["max_itens_zip"])
@@ -883,17 +1108,15 @@ def _secao_resultados(
             parametros,
             limite,
             st.session_state.get("lote_graficos_cfg", {}),
+            idioma=str(st.session_state.get("idioma", DEFAULT_LOCALE)),
         )
         if st.session_state.get("lote_zip_assin") != assin_zip:
             st.session_state.pop("lote_zip", None)
             st.session_state["lote_zip_assin"] = assin_zip
 
-        st.caption(
-            f"Pacote consolidado: {len(com_saida)} item(ns) individuais, {len(conjuntos)} grupo(s) conjunto(s) "
-            f"e relatórios CSV do lote (máx. {limite} itens individuais)."
-            + (f" ({len(itens_zip_extra)} item(ns) com pacotes/tabelas extras da técnica.)" if itens_zip_extra else "")
-        )
-        if (com_saida or conjuntos or itens_zip_extra) and st.button("📦 Gerar pacote consolidado (.zip)", key="lote_btn_zip", use_container_width=True):
+        extra_info = _tr("caption_pacote_extra", qtd=len(itens_zip_extra)) if itens_zip_extra else ""
+        st.caption(_tr("caption_pacote_consolidado", ind=len(com_saida), grp=len(conjuntos), limite=limite, extra=extra_info))
+        if (com_saida or conjuntos or itens_zip_extra) and st.button(_tr("btn_gerar_zip"), key="lote_btn_zip", use_container_width=True):
             _gerar_zip(
                 com_saida[:limite],
                 conjuntos,
@@ -909,7 +1132,7 @@ def _secao_resultados(
             )
         pacote = st.session_state.get("lote_zip")
         if pacote:
-            st.download_button("📥 Baixar pacote consolidado (.zip)", data=pacote[0], file_name=pacote[1], mime="application/zip", key="lote_dl_zip", use_container_width=True)
+            st.download_button(_tr("btn_dl_zip"), data=pacote[0], file_name=pacote[1], mime="application/zip", key="lote_dl_zip", use_container_width=True)
 
 
 def _saidas_do_item(item: nucleo.ItemProcessado, linhas: List[nucleo.LinhaPlano], tecnicas: Dict[str, nucleo.TecnicaLote], saidas: Dict[str, List[str]]) -> List[str]:
@@ -932,6 +1155,7 @@ def _calcular_assinatura_zip(
     parametros: Dict[str, Dict[str, Any]],
     max_itens_zip: int,
     graficos_cfg: Dict[str, Any],
+    idioma: str = DEFAULT_LOCALE,
 ) -> str:
     """Gera hash determinístico cobrindo visual, saídas, parâmetros e limites do pacote .zip."""
     payload = {
@@ -944,6 +1168,7 @@ def _calcular_assinatura_zip(
         "parametros": {str(k): v for k, v in sorted(parametros.items())},
         "max_itens_zip": int(max_itens_zip),
         "graficos_cfg": {str(k): v for k, v in sorted((graficos_cfg or {}).items())},
+        "idioma": str(idioma),
     }
     bruto = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha1(bruto.encode("utf-8")).hexdigest()[:12]
@@ -986,7 +1211,7 @@ def _gerar_zip(
             extra_por_tec.setdefault(item_ex.tecnica, []).append(item_ex)
 
     passos = len(itens_fig_padrao) + len(conjuntos) + len(extra_por_tec)
-    barra = st.progress(0.0, text="Gerando pacote consolidado…")
+    barra = st.progress(0.0, text=_tr("progresso_gerando_zip"))
     caminhos_usados: set = set()
     avisos_zip: List[str] = []
 
@@ -1011,7 +1236,7 @@ def _gerar_zip(
             for item in itens_fig_padrao:
                 atual += 1
                 tec = tecnicas[item.tecnica]
-                barra.progress(min(1.0, (atual - 1) / max(1, passos)), text=f"{item.amostra} · {tec.rotulo}")
+                barra.progress(min(1.0, (atual - 1) / max(1, passos)), text=f"{item.amostra} · {_rotulo_tecnica_ui(tec)}")
                 if tec.gerar_saida is None:
                     continue
                 linhas_item = [
@@ -1023,7 +1248,16 @@ def _gerar_zip(
                 ]
                 sids_item = nucleo.saidas_efetivas(linhas_item[0], tec, saidas) if linhas_item else list(tec.saidas_padrao)
                 try:
-                    subs = _calcular_subs_item(item, linhas, tecnicas, arquivos_por_chave, parametros, opcoes_parser)
+                    subs = _calcular_subs_item(
+                        item,
+                        linhas,
+                        tecnicas,
+                        arquivos_por_chave,
+                        parametros,
+                        opcoes_parser,
+                        msg_tecnica_inativa=_tr("erro_tecnica_inativa", tecnica=item.tecnica),
+                        msg_sem_arquivo=_tr("erro_sem_arquivo_legivel", amostra=item.amostra, tecnica=_rotulo_tecnica_ui(tec)),
+                    )
                     pares_zip = (
                         tec.preparar_subs_exibicao(item.amostra, subs, sids_item)
                         if tec.preparar_subs_exibicao is not None
@@ -1051,11 +1285,20 @@ def _gerar_zip(
             for tid_ex, lista_ex in extra_por_tec.items():
                 atual += 1
                 tec_ex = tecnicas[tid_ex]
-                barra.progress(min(1.0, (atual - 1) / max(1, passos)), text=f"{tec_ex.rotulo} (tabelas, curvas e figuras)")
+                barra.progress(min(1.0, (atual - 1) / max(1, passos)), text=_tr("progresso_zip_extra", tecnica=_rotulo_tecnica_ui(tec_ex)))
                 itens_subs: List[Tuple[str, List[nucleo.SubResultado]]] = []
                 for item_ex in lista_ex:
                     try:
-                        subs_ex = _calcular_subs_item(item_ex, linhas, tecnicas, arquivos_por_chave, parametros, opcoes_parser)
+                        subs_ex = _calcular_subs_item(
+                            item_ex,
+                            linhas,
+                            tecnicas,
+                            arquivos_por_chave,
+                            parametros,
+                            opcoes_parser,
+                            msg_tecnica_inativa=_tr("erro_tecnica_inativa", tecnica=item_ex.tecnica),
+                            msg_sem_arquivo=_tr("erro_sem_arquivo_legivel", amostra=item_ex.amostra, tecnica=_rotulo_tecnica_ui(tec_ex)),
+                        )
                         itens_subs.append((item_ex.amostra, subs_ex))
                     except Exception as exc:  # noqa: BLE001
                         pacote.registrar_aviso(f"{item_ex.amostra} · {tec_ex.rotulo}: {type(exc).__name__}: {exc}")
@@ -1071,12 +1314,21 @@ def _gerar_zip(
                 tec_g = tecnicas.get(tid_g)
                 if tec_g is None:
                     continue
-                barra.progress(min(1.0, (atual - 1) / max(1, passos)), text=f"Gráfico #{num_graf} · {tec_g.rotulo}")
+                barra.progress(min(1.0, (atual - 1) / max(1, passos)), text=_tr("progresso_zip_grupo", num=num_graf, tecnica=_rotulo_tecnica_ui(tec_g)))
                 try:
                     titulo_custom, rotulos_custom = _config_custom_grupo(num_graf, grupo_itens)
                     series_g: List[Tuple[str, nucleo.SubResultado]] = []
                     for it_g in grupo_itens:
-                        for sub_g in _calcular_subs_item(it_g, linhas, tecnicas, arquivos_por_chave, parametros, opcoes_parser):
+                        for sub_g in _calcular_subs_item(
+                            it_g,
+                            linhas,
+                            tecnicas,
+                            arquivos_por_chave,
+                            parametros,
+                            opcoes_parser,
+                            msg_tecnica_inativa=_tr("erro_tecnica_inativa", tecnica=it_g.tecnica),
+                            msg_sem_arquivo=_tr("erro_sem_arquivo_legivel", amostra=it_g.amostra, tecnica=_rotulo_tecnica_ui(tec_g)),
+                        ):
                             series_g.append((it_g.amostra, sub_g))
                     linhas_prim = [
                         l for l in linhas
@@ -1114,7 +1366,7 @@ def _gerar_zip(
 
     st.session_state["lote_zip"] = (zip_bytes, "pacote_lote.zip" if extra_por_tec else "graficos_lote.zip")
     if avisos_zip:
-        msg_aviso(f"{len(avisos_zip)} item(ns) apresentaram aviso na exportação (detalhes no LEIAME.txt do pacote).")
+        msg_aviso(_tr("aviso_itens_exportacao", qtd=len(avisos_zip)))
 
 
 def _nome_seguro(nome: str) -> str:
@@ -1128,9 +1380,8 @@ def _render_corpo(cfg_plot: dict) -> None:
     tecnicas, avisos_plugins = _carregar_tecnicas_ativas()
 
     cabecalho_secao(
-        "🗂️ Processamento em Lote por Amostra Canônica",
-        "Envie vários arquivos, vincule cada um a uma amostra canônica e a uma técnica, escolha as saídas e processe tudo de uma vez. "
-        "Os resultados vão para o registro central e aparecem no relatório consolidado.",
+        _tr("cabecalho_titulo"),
+        _tr("cabecalho_descricao"),
     )
     for av_p in avisos_plugins:
         msg_aviso(av_p)
@@ -1139,7 +1390,7 @@ def _render_corpo(cfg_plot: dict) -> None:
     # ---- 1) Upload (parser global do lote: o override vale para todos os arquivos)
     entrada = painel_entrada(
         KEY,
-        "Envie os arquivos de medidas — vários de uma vez",
+        _tr("uploader_label"),
         tipos=TIPOS_UPLOAD,
         multiplos=True,
         key_uploader="lote_uploader",
@@ -1181,10 +1432,10 @@ def _render_corpo(cfg_plot: dict) -> None:
         if reabertos:
             _salvar_linhas(linhas)
             _bump_editor()
-            msg_aviso(f"{reabertos} grupo(s) do lote tiveram o registro removido ou alterado fora daqui e voltaram a 'pendente'.")
+            msg_aviso(_tr("aviso_grupos_reabertos", qtd=reabertos))
 
     if not linhas:
-        msg_sem_dados("Envie um ou mais arquivos para montar a grade de vínculo.")
+        msg_sem_dados(_tr("sem_dados_msg"))
         _secao_importar_plano(linhas, tecnicas)
         return
 
@@ -1198,11 +1449,16 @@ def _render_corpo(cfg_plot: dict) -> None:
     problemas = nucleo.validar_plano(linhas, tecnicas)
     n_proc = sum(1 for l in linhas if l.processar)
     c1, c2 = st.columns([1, 2])
-    if c1.button("▶️ Processar lote", type="primary", use_container_width=True, key="lote_btn_processar", disabled=n_proc == 0):
+    if c1.button(_tr("btn_processar_lote"), type="primary", use_container_width=True, key="lote_btn_processar", disabled=n_proc == 0):
         _executar(linhas, tecnicas, arquivos_por_chave, parametros, entrada.opcoes, opcoes)
     c2.caption(
-        f"{n_proc} de {len(linhas)} arquivo(s) marcados para processar · "
-        f"{sum(1 for p in problemas if p.nivel == nucleo.NIVEL_ERRO)} erro(s) e {sum(1 for p in problemas if p.nivel == nucleo.NIVEL_AVISO)} aviso(s) no plano."
+        _tr(
+            "caption_resumo_execucao",
+            n_proc=n_proc,
+            total=len(linhas),
+            erros=sum(1 for p in problemas if p.nivel == nucleo.NIVEL_ERRO),
+            avisos=sum(1 for p in problemas if p.nivel == nucleo.NIVEL_AVISO),
+        )
     )
 
     # ---- 6) Grade, conferência e agrupamento
