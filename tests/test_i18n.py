@@ -13,6 +13,7 @@ Testes da fundação de internacionalização (i18n) do Lab Suite:
 from __future__ import annotations
 
 import json
+import re
 import string
 import subprocess
 import sys
@@ -312,3 +313,19 @@ class TestIntegracaoTraducaoShellECore:
         assert any("file(s) retained in session" in c for c in captions)
         assert botoes_up == ["🗑️ Clear files"]
         assert plt.get_fignums() == []
+
+
+class TestChavesAddonsInternacionalizados:
+    def test_chaves_usadas_pelo_addon_iv_dc_existem_em_pt_br_e_en(self):
+        fonte = (RAIZ_PROJETO / "addons" / "addon_iv_dc.py").read_text(encoding="utf-8")
+        usadas = set(re.findall(r'\b_tr\(\s*["\']([a-z0-9_]+)["\']', fonte))
+        assert usadas, "Nenhuma chamada _tr(...) encontrada em addon_iv_dc.py"
+
+        i18n.clear_locale_cache()
+        for loc in i18n.SUPPORTED_LOCALES:
+            catalogo = i18n.load_locale(loc)
+            faltando = sorted(k for k in usadas if f"addons.iv_dc.{k}" not in catalogo)
+            assert not faltando, f"Chaves ausentes em {loc}: {faltando}"
+            declaradas = {k[len("addons.iv_dc."):] for k in catalogo if k.startswith("addons.iv_dc.")}
+            sobrando = sorted(declaradas - usadas)
+            assert not sobrando, f"Chaves sem uso em {loc}: {sobrando}"
