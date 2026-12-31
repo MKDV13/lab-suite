@@ -31,7 +31,7 @@ from core.addon_utils import (
     seletor_preset_ui,
 )
 from core.estilo import normalizar_cor_hex
-from core.i18n import DEFAULT_LOCALE, t
+from core.i18n import DEFAULT_LOCALE, SUPPORTED_LOCALES, t
 from core.parsers import (
     OpcoesParser,
     ResultadoLeituraTabela,
@@ -2173,9 +2173,8 @@ def _render_aba_beer_lambert_uv(
     unid_ua_atual = _tr("unidade_ua")
     unid_sug = next((u for u in unidades_inf if u), unid_ua_atual)
     chave_bl_unid = estado.key("bl_unid")
-    if chave_bl_unid in st.session_state and str(st.session_state[chave_bl_unid]) in (
-        t("addons.uvvis.unidade_ua", lang="pt_br"),
-        t("addons.uvvis.unidade_ua", lang="en"),
+    if chave_bl_unid in st.session_state and str(st.session_state[chave_bl_unid]) in tuple(
+        t("addons.uvvis.unidade_ua", lang=loc) for loc in SUPPORTED_LOCALES
     ):
         st.session_state[chave_bl_unid] = unid_ua_atual
     unid_conc = st.text_input(

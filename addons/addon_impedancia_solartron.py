@@ -56,7 +56,7 @@ from core.eis_core import (
     recuperar_colunas_brutas,
 )
 from core.estilo import normalizar_cor_hex
-from core.i18n import DEFAULT_LOCALE, t
+from core.i18n import DEFAULT_LOCALE, SUPPORTED_LOCALES, t
 from core.eis_share import (
     aplicar_sincronia_series_se_necessario,
     arquivos_efemeros_do_pacote,
@@ -3729,9 +3729,8 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         ("cap_tit", "cap_tit_padrao"),
         ("adm_tit", "adm_tit_padrao"),
     ):
-        if str(opts.get(k_tit_opt, "")) in (
-            t(f"addons.impedancia_solartron.{k_tit_tr}", lang="pt_br"),
-            t(f"addons.impedancia_solartron.{k_tit_tr}", lang="en"),
+        if str(opts.get(k_tit_opt, "")) in tuple(
+            t(f"addons.impedancia_solartron.{k_tit_tr}", lang=loc) for loc in SUPPORTED_LOCALES
         ):
             opts[k_tit_opt] = opts_default[k_tit_opt]
     estado.set("opts_subabas", opts)

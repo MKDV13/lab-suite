@@ -58,10 +58,11 @@ from core import i18n
 from core import plotting
 
 assert i18n.DEFAULT_LOCALE == "pt_br"
-assert i18n.SUPPORTED_LOCALES == ("pt_br", "en", "es", "fr")
+assert i18n.SUPPORTED_LOCALES == ("pt_br", "en", "es", "fr", "ru")
 assert i18n.t("app.page_title", lang="en") == "Modular Analytical Suite"
 assert i18n.t("app.page_title", lang="es") != "app.page_title"
 assert i18n.t("app.page_title", lang="fr") != "app.page_title"
+assert i18n.t("app.page_title", lang="ru") != "app.page_title"
 assert i18n.translate_addon_title("addon_lote_amostras", "Fallback", lang="en") == "Batch Processing"
 assert plotting is not None
 assert sys.modules.get("streamlit") is None
@@ -77,7 +78,7 @@ assert sys.modules.get("streamlit") is None
 
 class TestParidadeCatalogos:
     def test_paridade_exata_de_chaves_e_placeholders_entre_todos_idiomas(self):
-        assert i18n.SUPPORTED_LOCALES == ("pt_br", "en", "es", "fr")
+        assert i18n.SUPPORTED_LOCALES == ("pt_br", "en", "es", "fr", "ru")
         i18n.clear_locale_cache()
 
         catalogos = {loc: i18n.load_locale(loc) for loc in i18n.SUPPORTED_LOCALES}
@@ -132,6 +133,8 @@ class TestFallbacksEInterpolacao:
         assert i18n.normalize_locale("  ES ") == "es"
         assert i18n.normalize_locale("fr") == "fr"
         assert i18n.normalize_locale("  FR ") == "fr"
+        assert i18n.normalize_locale("ru") == "ru"
+        assert i18n.normalize_locale("  RU ") == "ru"
         assert i18n.normalize_locale("de") == "pt_br"
         assert i18n.normalize_locale(None) == "pt_br"
         assert i18n.normalize_locale(123) == "pt_br"
@@ -140,6 +143,7 @@ class TestFallbacksEInterpolacao:
         assert i18n.get_locale_label("en") == "English"
         assert i18n.get_locale_label("es") == "Español"
         assert i18n.get_locale_label("fr") == "Français"
+        assert i18n.get_locale_label("ru") == "Русский"
         assert i18n.get_locale_label("invalido") == "Português (BR)"
 
         # Chave ausente -> própria chave
@@ -239,11 +243,11 @@ class TestPersistenciaIdioma:
         assert estado["idioma"] == "en"
         assert ui_theme.carregar_preferencias(arq)["idioma"] == "en"
 
-    @pytest.mark.parametrize("idioma", ["es", "fr"])
-    def test_normalizacao_e_persistencia_es_e_fr(self, tmp_path, idioma):
+    @pytest.mark.parametrize("idioma", ["es", "fr", "ru"])
+    def test_normalizacao_e_persistencia_es_fr_e_ru(self, tmp_path, idioma):
         arq = tmp_path / ".lab_suite_prefs.json"
 
-        assert ui_theme.IDIOMAS_VALIDOS == ("pt_br", "en", "es", "fr")
+        assert ui_theme.IDIOMAS_VALIDOS == ("pt_br", "en", "es", "fr", "ru")
         assert ui_theme.normalizar_idioma(idioma) == idioma
         assert ui_theme.normalizar_idioma(f"  {idioma.upper()} ") == idioma
 
