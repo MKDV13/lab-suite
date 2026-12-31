@@ -20,6 +20,7 @@ import pandas as pd
 import streamlit as st
 
 from core.addon_utils import dict_para_meta_leitura, meta_leitura_para_dict
+from core.i18n import DEFAULT_LOCALE, t
 from core.parsers import (
     OpcoesParser,
     ResultadoLeituraTabela,
@@ -117,6 +118,11 @@ def _nome_amostra_registro(curva: Dict[str, Any], contagem_legendas: Counter) ->
     return base
 
 
+def _tr(chave: str, **kwargs: Any) -> str:
+    idioma = st.session_state.get("idioma", DEFAULT_LOCALE)
+    return t(f"addons.eis_solartron.{chave}", lang=idioma, **kwargs)
+
+
 def _registrar_resultados_eis(lote: Dict[str, Tuple[Dict[str, float], Dict[str, Any]]]) -> int:
     """
     Publica no registro central as métricas espectrais (em Ω e Hz, sem a escala de exibição) de cada curva ativa
@@ -136,7 +142,7 @@ def _registrar_resultados_eis(lote: Dict[str, Tuple[Dict[str, float], Dict[str, 
         registro_central.sincronizar(registro_central.TEC_EIS, _ORIGEM_REGISTRO, list(lote.keys()))
         return len(lote)
     except Exception as exc:
-        st.caption(f"⚠️ Registro central de resultados indisponível: {exc}")
+        st.caption(_tr("erro_registro_central", erro=exc))
         return 0
 
 
@@ -438,11 +444,11 @@ def _podar_estado_curvas_eis(
 def render(cfg_plot: dict) -> None:
     usar_virgula = bool(cfg_plot.get("usar_virgula", True))
 
-    st.subheader("Diagramas de Bode e Nyquist Multi-Curvas (Padrão Solartron / Origin)")
+    st.subheader(_tr("subtitulo_principal"))
 
     files_eis_plot = uploader_arquivos(
         "eis",
-        "Carregar um ou mais arquivos de Impedância da Solartron (.z, .txt, .csv, .dat) — ex.: Antes, Exposto em umidade, Após exposição",
+        _tr("uploader_label"),
         tipos=("z", "dat", "txt", "csv"),
         multiplos=True,
         key_uploader="eis_uploader_multi",
@@ -465,7 +471,7 @@ def render(cfg_plot: dict) -> None:
     cores_padrao_eis = ["#8C8C8C", "#29D9EB", "#F79AD3", "#1F618D", "#D35400", "#1E8449", "#7D3C98"]
     marcadores_padrao = ["s", "o", "^", "D", "v", "P", "X"]
 
-    with st.expander("🎛️ Unidades, Formato de Bode/Nyquist, Frequências e Rótulos", expanded=True):
+    with st.expander(_tr("expander_controles"), expanded=True):
         e1, e2, e3, e4 = st.columns(4)
         opcoes_unid_z_eis = ["kΩ", "Ω", "MΩ"]
         opcoes_modo_bode_eis = [
@@ -473,30 +479,47 @@ def render(cfg_plot: dict) -> None:
             "|Z| (esq) e Fase -θ (dir) — Bode Clássico",
             "log₁₀|Z| (esq) e Fase -θ (dir)",
         ]
+        rotulos_modo_bode_eis = {
+            "Z' (esq) e -Z'' (dir) — Padrão Lab": _tr("modo_bode_re_im"),
+            "|Z| (esq) e Fase -θ (dir) — Bode Clássico": _tr("modo_bode_classico"),
+            "log₁₀|Z| (esq) e Fase -θ (dir)": _tr("modo_bode_log"),
+        }
         opcoes_asp_nyq_eis = ["Livre (Estilo Origin)", "Isométrica 1:1 (Ortonormal)"]
+        rotulos_asp_nyq_eis = {
+            "Livre (Estilo Origin)": _tr("asp_nyq_livre"),
+            "Isométrica 1:1 (Ortonormal)": _tr("asp_nyq_isometrica"),
+        }
         opcoes_inv_zim_eis = ["Detecção Automática", "Forçar inversão (-Z'')", "Manter bruto"]
+        rotulos_inv_zim_eis = {
+            "Detecção Automática": _tr("inv_zim_auto"),
+            "Forçar inversão (-Z'')": _tr("inv_zim_forcar"),
+            "Manter bruto": _tr("inv_zim_manter"),
+        }
         unid_z_eis = e1.selectbox(
-            "Unidade de Impedância",
+            _tr("unid_impedancia"),
             opcoes_unid_z_eis,
             index=obter_indice_opcao_sessao(st.session_state, "eis_sol", "eis_unid_z", opcoes_unid_z_eis, 0),
             key="eis_unid_z",
         )
         modo_bode_sel = e2.selectbox(
-            "Formato do Diagrama de Bode",
+            _tr("formato_bode"),
             opcoes_modo_bode_eis,
             index=obter_indice_opcao_sessao(st.session_state, "eis_sol", "eis_modo_bode", opcoes_modo_bode_eis, 0),
+            format_func=lambda opt: rotulos_modo_bode_eis.get(opt, opt),
             key="eis_modo_bode",
         )
         aspecto_nyq = e3.selectbox(
-            "Proporção de Eixos no Nyquist",
+            _tr("proporcao_nyquist"),
             opcoes_asp_nyq_eis,
             index=obter_indice_opcao_sessao(st.session_state, "eis_sol", "eis_aspect_nyq", opcoes_asp_nyq_eis, 0),
+            format_func=lambda opt: rotulos_asp_nyq_eis.get(opt, opt),
             key="eis_aspect_nyq",
         )
         inverter_zim_manual = e4.selectbox(
-            "Convenção de Sinal Z'' no Arquivo",
+            _tr("convencao_sinal_zim"),
             opcoes_inv_zim_eis,
             index=obter_indice_opcao_sessao(st.session_state, "eis_sol", "eis_inv_zim", opcoes_inv_zim_eis, 0),
+            format_func=lambda opt: rotulos_inv_zim_eis.get(opt, opt),
             key="eis_inv_zim",
         )
         salvar_param_sessao(st.session_state, "eis_sol", "eis_unid_z", str(unid_z_eis))
@@ -505,42 +528,50 @@ def render(cfg_plot: dict) -> None:
         salvar_param_sessao(st.session_state, "eis_sol", "eis_inv_zim", str(inverter_zim_manual))
 
         e5, e6, e7, e8 = st.columns(4)
-        titulo_bode = e5.text_input("Título do Diagrama de Bode", value="S1 - Diagrama de Bode", key="eis_tit_b")
-        titulo_nyq = e6.text_input("Título do Diagrama de Nyquist", value="S1 - Diagrama de Nyquist", key="eis_tit_n")
+        titulo_bode = e5.text_input(_tr("titulo_bode_label"), value=_tr("titulo_bode_padrao"), key="eis_tit_b")
+        titulo_nyq = e6.text_input(_tr("titulo_nyq_label"), value=_tr("titulo_nyq_padrao"), key="eis_tit_n")
         anotacao_nyq = e7.text_input(
-            "Anotação interna no Nyquist (use \\n p/ quebrar linha)",
+            _tr("anotacao_nyq_label"),
             value="",
-            placeholder="Ex.: S1 - 342 kΩ\\nS2 - 624 kΩ",
+            placeholder=_tr("anotacao_nyq_placeholder"),
             key="eis_anot_nyq",
         )
         pos_leg_bode = e8.selectbox(
-            "Posição da Legenda (Bode)",
+            _tr("pos_legenda_bode"),
             ["center left", "upper right", "upper left", "center right", "best"],
             index=0,
             key="eis_pos_leg_b",
         )
 
         e9, e10, e11, e12 = st.columns(4)
-        notacao_pot_freq = e9.checkbox("Frequência em potências 10ⁿ no Bode", value=False, key="eis_pot10")
-        conectar_linhas_nyq = e10.checkbox("Conectar pontos com linha fina no Nyquist", value=False, key="eis_lin_nyq")
-        marcar_decadas_nyq = e11.checkbox("Destacar décadas de frequência (10ⁿ Hz) no Nyquist", value=False, key="eis_dec_nyq")
-        permitir_neg_zim = e12.checkbox("Exibir cauda indutiva (-Z'' < 0) se existir", value=False, key="eis_show_ind")
+        notacao_pot_freq = e9.checkbox(_tr("chk_pot10_bode"), value=False, key="eis_pot10")
+        conectar_linhas_nyq = e10.checkbox(_tr("chk_linhas_nyq"), value=False, key="eis_lin_nyq")
+        marcar_decadas_nyq = e11.checkbox(_tr("chk_decadas_nyq"), value=False, key="eis_dec_nyq")
+        permitir_neg_zim = e12.checkbox(_tr("chk_cauda_indutiva"), value=False, key="eis_show_ind")
 
         st.markdown("---")
         es1, es2, es3, es4 = st.columns([1.4, 1.0, 1.0, 1.0])
+        opcoes_escala_z = [
+            "Igualada Automática (Z' e -Z'' na mesma escala)",
+            "Manual Única (definir máx. para Z' e -Z'')",
+            "Manual Separada (Bode e Nyquist)",
+            "Automática Independente",
+        ]
+        rotulos_escala_z = {
+            "Igualada Automática (Z' e -Z'' na mesma escala)": _tr("escala_z_igualada"),
+            "Manual Única (definir máx. para Z' e -Z'')": _tr("escala_z_manual_unica"),
+            "Manual Separada (Bode e Nyquist)": _tr("escala_z_manual_sep"),
+            "Automática Independente": _tr("escala_z_auto_indep"),
+        }
         modo_escala_z = es1.selectbox(
-            "Escala dos Eixos de Impedância (Z' e -Z'')",
-            [
-                "Igualada Automática (Z' e -Z'' na mesma escala)",
-                "Manual Única (definir máx. para Z' e -Z'')",
-                "Manual Separada (Bode e Nyquist)",
-                "Automática Independente",
-            ],
+            _tr("escala_eixos_z"),
+            opcoes_escala_z,
             index=0,
+            format_func=lambda opt: rotulos_escala_z.get(opt, opt),
             key="eis_modo_escala_z",
         )
         escala_z_min_manual = es2.number_input(
-            f"Mínimo Z' / -Z'' ({unid_z_eis})",
+            _tr("min_z_label", unidade=unid_z_eis),
             value=0.0,
             step=10.0,
             format="%.2f",
@@ -548,7 +579,7 @@ def render(cfg_plot: dict) -> None:
             key="eis_z_min_man",
         )
         escala_z_max_manual = es3.number_input(
-            f"Máximo Z' / -Z'' ({unid_z_eis})",
+            _tr("max_z_label", unidade=unid_z_eis),
             value=800.0,
             min_value=0.0001,
             step=50.0,
@@ -557,7 +588,7 @@ def render(cfg_plot: dict) -> None:
             key="eis_z_max_man",
         )
         escala_nyq_max_manual = es4.number_input(
-            f"Máximo Nyquist ({unid_z_eis}) [Separada]",
+            _tr("max_nyq_label", unidade=unid_z_eis),
             value=800.0,
             min_value=0.0001,
             step=50.0,
@@ -622,7 +653,7 @@ def render(cfg_plot: dict) -> None:
                 }
             )
         except Exception as exc:
-            st.error(f"Erro ao ler `{f_obj.name}`: {exc}")
+            st.error(_tr("erro_leitura_arquivo", arquivo=f_obj.name, erro=exc))
 
     if meta_primeiro is not None:
         exibir_diagnostico_leitura(slot_diag, meta_primeiro, nome_primeiro)
@@ -671,7 +702,7 @@ def render(cfg_plot: dict) -> None:
 
     if chave_slider is not None:
         faixa_log = st.slider(
-            "Recortar Janela de Frequência Exibida — log₁₀(f / Hz)",
+            _tr("slider_freq_label"),
             min_value=log_min,
             max_value=log_max,
             value=(log_min, log_max),
@@ -682,7 +713,7 @@ def render(cfg_plot: dict) -> None:
         faixa_log = (log_min, log_max)
 
     curvas_eis: List[Dict] = []
-    with st.expander("👁️ Visibilidade e Marcadores por Curva", expanded=False):
+    with st.expander(_tr("expander_visibilidade_curvas"), expanded=False):
         cols_cfg_curvas = st.columns(min(len(cfg_series_eis), 4))
         for idx_f, serie_cfg in enumerate(cfg_series_eis):
             nome_can = serie_cfg["nome_original"]
@@ -691,9 +722,9 @@ def render(cfg_plot: dict) -> None:
             col_ui = cols_cfg_curvas[idx_f % len(cols_cfg_curvas)]
             with col_ui:
                 st.caption(f"**#{idx_f + 1}: {serie_cfg['rotulo']}**")
-                ativa_c = st.checkbox("Exibir", value=True, key=f"eis_on_{tag_c}")
+                ativa_c = st.checkbox(_tr("chk_exibir_curva"), value=True, key=f"eis_on_{tag_c}")
                 mk_c = st.selectbox(
-                    "Marcador",
+                    _tr("marcador_label"),
                     options=marcadores_padrao,
                     index=idx_f % len(marcadores_padrao),
                     key=f"eis_mk_{tag_c}",
@@ -748,7 +779,7 @@ def render(cfg_plot: dict) -> None:
 
     if not curvas_ativas:
         _registrar_resultados_eis({})
-        st.info("Marque pelo menos uma curva como ativa para visualizar os diagramas.")
+        st.info(_tr("info_selecione_curva_ativa"))
         return
 
     div_z = {"Ω": 1.0, "kΩ": 1e3, "MΩ": 1e6}[unid_z_eis]
@@ -854,7 +885,7 @@ def render(cfg_plot: dict) -> None:
         if eh_log_mod:
             ax_b1.set_yscale("log")
 
-        ax_b1.set_xlabel("Frequência (Hz)", fontsize=cfg_plot["font_labels"], labelpad=6)
+        ax_b1.set_xlabel(_tr("eixo_freq_hz"), fontsize=cfg_plot["font_labels"], labelpad=6)
 
         if eh_bode_re_im:
             ax_b1.set_ylabel(f"Z' ({unid_z_eis})", fontsize=cfg_plot["font_labels"], labelpad=6)
@@ -869,13 +900,13 @@ def render(cfg_plot: dict) -> None:
             titulo_grupo_1, titulo_grupo_2 = "Z'", "-Z''"
         else:
             ax_b1.set_ylabel(f"|Z| ({unid_z_eis})", fontsize=cfg_plot["font_labels"], labelpad=6)
-            ax_b2.set_ylabel("-Fase, -θ (°)", fontsize=cfg_plot["font_labels"], labelpad=8)
+            ax_b2.set_ylabel(_tr("eixo_menos_fase_theta"), fontsize=cfg_plot["font_labels"], labelpad=8)
             if not eh_log_mod:
                 if lim_bode_z is not None and not modo_escala_z.startswith("Igualada"):
                     ax_b1.set_ylim(lim_bode_z)
                 else:
                     _ajustar_origem_eixo_positivo(ax_b1, aplicar_y=True)
-            titulo_grupo_1, titulo_grupo_2 = "|Z|", "-Fase (°)"
+            titulo_grupo_1, titulo_grupo_2 = "|Z|", _tr("legenda_menos_fase")
 
         if titulo_bode.strip():
             ax_b1.set_title(titulo_bode, fontsize=cfg_plot["font_labels"], pad=8)
@@ -1047,14 +1078,24 @@ def render(cfg_plot: dict) -> None:
 
     n_registradas = _registrar_resultados_eis(lote_resultados)
 
-    with st.expander("📋 Resumo Espectral Rápido & Exportação Consolidada (.CSV)", expanded=False):
-        st.caption(
-            "💡 Todos os espectros carregados aqui já estão disponíveis automaticamente na aba "
-            "**4. Preditor Circuito ZView** para modelagem de circuitos equivalentes."
-        )
+    with st.expander(_tr("expander_resumo_espectral"), expanded=False):
+        st.caption(_tr("caption_disponivel_zview"))
         if n_registradas:
-            st.caption(f"📌 {n_registradas} curva(s) registrada(s) no registro central de resultados (técnica EIS).")
-        st.dataframe(pd.DataFrame(resumo_eis), use_container_width=True, hide_index=True)
+            st.caption(_tr("caption_registradas_eis", qtd=n_registradas))
+        colunas_resumo_eis = {
+            "Curva": _tr("col_curva"),
+            "Arquivo": _tr("col_arquivo"),
+            f"Z' Alta Freq ({unid_z_eis})": _tr("col_z_alta_freq", unidade=unid_z_eis),
+            f"Z' Máx Baixa Freq ({unid_z_eis})": _tr("col_z_max_baixa_freq", unidade=unid_z_eis),
+            f"-Z'' Pico ({unid_z_eis})": _tr("col_menos_zim_pico", unidade=unid_z_eis),
+            "f_pico Principal (Hz)": _tr("col_f_pico_principal"),
+        }
+        st.dataframe(
+            pd.DataFrame(resumo_eis),
+            use_container_width=True,
+            hide_index=True,
+            column_config=colunas_resumo_eis,
+        )
         if blocos_csv:
             df_tudo_eis = pd.concat(blocos_csv, ignore_index=True)
             botao_download_csv(df_tudo_eis, "Espectros_EIS_Consolidados", cfg_plot, "eis_all")

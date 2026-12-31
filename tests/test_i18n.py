@@ -343,3 +343,31 @@ class TestChavesAddonsInternacionalizados:
             declaradas = {k[len("addons.it_transiente."):] for k in catalogo if k.startswith("addons.it_transiente.")}
             sobrando = sorted(declaradas - usadas)
             assert not sobrando, f"Chaves sem uso em {loc}: {sobrando}"
+
+    def test_chaves_usadas_pelo_addon_eis_solartron_existem_em_pt_br_e_en(self):
+        fonte = (RAIZ_PROJETO / "addons" / "addon_eis_solartron.py").read_text(encoding="utf-8")
+        usadas = set(re.findall(r'\b_tr\(\s*["\']([a-z0-9_]+)["\']', fonte))
+        assert usadas, "Nenhuma chamada _tr(...) encontrada em addon_eis_solartron.py"
+
+        i18n.clear_locale_cache()
+        for loc in i18n.SUPPORTED_LOCALES:
+            catalogo = i18n.load_locale(loc)
+            faltando = sorted(k for k in usadas if f"addons.eis_solartron.{k}" not in catalogo)
+            assert not faltando, f"Chaves ausentes em {loc}: {faltando}"
+            declaradas = {k[len("addons.eis_solartron."):] for k in catalogo if k.startswith("addons.eis_solartron.")}
+            sobrando = sorted(declaradas - usadas)
+            assert not sobrando, f"Chaves sem uso em {loc}: {sobrando}"
+
+    def test_chaves_usadas_pelo_addon_zview_preditor_existem_em_pt_br_e_en(self):
+        fonte = (RAIZ_PROJETO / "addons" / "addon_zview_preditor.py").read_text(encoding="utf-8")
+        usadas = set(re.findall(r'\b_tr\(\s*["\']([a-z0-9_]+)["\']', fonte))
+        assert usadas, "Nenhuma chamada _tr(...) encontrada em addon_zview_preditor.py"
+
+        i18n.clear_locale_cache()
+        for loc in i18n.SUPPORTED_LOCALES:
+            catalogo = i18n.load_locale(loc)
+            faltando = sorted(k for k in usadas if f"addons.zview_preditor.{k}" not in catalogo)
+            assert not faltando, f"Chaves ausentes em {loc}: {faltando}"
+            declaradas = {k[len("addons.zview_preditor."):] for k in catalogo if k.startswith("addons.zview_preditor.")}
+            sobrando = sorted(declaradas - usadas)
+            assert not sobrando, f"Chaves sem uso em {loc}: {sobrando}"

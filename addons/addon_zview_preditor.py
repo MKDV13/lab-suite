@@ -31,6 +31,7 @@ except ImportError:
 
 from core import resultados as registro_central
 from core.addon_utils import dict_para_meta_leitura, meta_leitura_para_dict
+from core.i18n import DEFAULT_LOCALE, t
 from core.eis_share import (
     listar_origens_eis_disponiveis,
     normalizar_item_compartilhado,
@@ -885,7 +886,15 @@ def _draw_box_elem(
         )
 
 
-def desenhar_esquema_zview(res: ResultadoCircuito, usar_virgula: bool = True) -> plt.Figure:
+def desenhar_esquema_zview(
+    res: ResultadoCircuito,
+    usar_virgula: bool = True,
+    *,
+    titulo_prefixo: str = "Topologia Recomendada ZView:",
+    rotulo_r1_hf: str = "R1 (Alta f)",
+    rotulo_r2_lf: str = "R2 (Baixa f)",
+    rotulo_cpe1_filme: str = "CPE1 (Filme)",
+) -> plt.Figure:
     """
     Desenha dinamicamente a cadeia de estágios em série/paralelo/escada do circuito recomendado,
     adaptando automaticamente o comprimento caso L1 e/ou Rs estejam presentes.
@@ -937,14 +946,14 @@ def desenhar_esquema_zview(res: ResultadoCircuito, usar_virgula: bool = True) ->
         estagios.append(
             (
                 "parallel",
-                ("R1 (Alta f)", _f_ohm(pv["R1"]), "#1B4F72", "#EBF5FB"),
+                (rotulo_r1_hf, _f_ohm(pv["R1"]), "#1B4F72", "#EBF5FB"),
                 ("CPE1", _f_cpe("CPE1-T", "CPE1-P"), "#7D3C98", "#F5EEF8"),
             )
         )
         estagios.append(
             (
                 "parallel",
-                ("R2 (Baixa f)", _f_ohm(pv["R2"]), "#922B21", "#FDEDEC"),
+                (rotulo_r2_lf, _f_ohm(pv["R2"]), "#922B21", "#FDEDEC"),
                 ("CPE2", _f_cpe("CPE2-T", "CPE2-P"), "#7D3C98", "#F5EEF8"),
             )
         )
@@ -952,7 +961,7 @@ def desenhar_esquema_zview(res: ResultadoCircuito, usar_virgula: bool = True) ->
         estagios.append(
             (
                 "ladder",
-                ("CPE1 (Filme)", _f_cpe("CPE1-T", "CPE1-P"), "#7D3C98", "#F5EEF8"),
+                (rotulo_cpe1_filme, _f_cpe("CPE1-T", "CPE1-P"), "#7D3C98", "#F5EEF8"),
                 ("R1", _f_ohm(pv["R1"]), "#1B4F72", "#EBF5FB"),
                 ("R2", _f_ohm(pv["R2"]), "#922B21", "#FDEDEC"),
                 ("CPE2", _f_cpe("CPE2-T", "CPE2-P"), "#7D3C98", "#F5EEF8"),
@@ -971,7 +980,7 @@ def desenhar_esquema_zview(res: ResultadoCircuito, usar_virgula: bool = True) ->
         estagios.append(
             (
                 "parallel",
-                ("R1 (Alta f)", _f_ohm(pv["R1"]), "#1B4F72", "#EBF5FB"),
+                (rotulo_r1_hf, _f_ohm(pv["R1"]), "#1B4F72", "#EBF5FB"),
                 ("CPE1", _f_cpe("CPE1-T", "CPE1-P"), "#7D3C98", "#F5EEF8"),
             )
         )
@@ -1061,7 +1070,7 @@ def desenhar_esquema_zview(res: ResultadoCircuito, usar_virgula: bool = True) ->
 
         ax.add_patch(Circle((x_cur + 0.08, 0.0), 0.08, facecolor="white", edgecolor=col_wire, linewidth=2.0, zorder=5))
         ax.set_title(
-            f"Topologia Recomendada ZView:  {res.codigo_zview}",
+            f"{titulo_prefixo}  {res.codigo_zview}",
             fontsize=12.5,
             fontweight="bold",
             pad=8,
@@ -1163,7 +1172,13 @@ def _float_finito_ou_none(val: Any) -> Optional[float]:
     return fval if np.isfinite(fval) else None
 
 
-def _formatar_derivados_zview_markdown(derivados: Mapping[str, Any]) -> List[str]:
+def _formatar_derivados_zview_markdown(
+    derivados: Mapping[str, Any],
+    *,
+    rotulo_arco1: str = "Arco 1 (Alta f)",
+    rotulo_arco2: str = "Arco 2 (Baixa f)",
+    sem_rs_texto: str = "sem Rs",
+) -> List[str]:
     """Formata capacitâncias efetivas, τ e f_pico em LaTeX omitindo valores não finitos."""
     def _fmt_sci_tex(chave: str, unid: str, texto_fallback: str = r"\text{—}") -> str:
         val = derivados.get(chave, float("nan"))
@@ -1188,11 +1203,11 @@ def _formatar_derivados_zview_markdown(derivados: Mapping[str, Any]) -> List[str
     partes: List[str] = []
     if "C1_eff (F)" in derivados:
         c1_hm_txt = _fmt_sci_tex("C1_eff (F)", "F")
-        c1_br_txt = _fmt_sci_tex("C1_brug (F)", "F", texto_fallback=r"\text{— (sem Rs)}")
+        c1_br_txt = _fmt_sci_tex("C1_brug (F)", "F", texto_fallback=rf"\text{{— ({sem_rs_texto})}}")
         tau1_txt = _fmt_sci_tex("tau1 (s)", "s")
         fp1_txt = _fmt_freq_tex("f_pico1 (Hz)", 1)
         partes.append(
-            f"- **Arco 1 (Alta f):** $C_{{1,\\text{{HM}}}} = {c1_hm_txt}$ "
+            f"- **{rotulo_arco1}:** $C_{{1,\\text{{HM}}}} = {c1_hm_txt}$ "
             f"| $C_{{1,\\text{{Brug}}}} = {c1_br_txt}$ "
             f"| $\\tau_1 = {tau1_txt}$ "
             f"($f_{{pico,1}} \\approx {fp1_txt}$)"
@@ -1202,7 +1217,7 @@ def _formatar_derivados_zview_markdown(derivados: Mapping[str, Any]) -> List[str
         tau2_txt = _fmt_sci_tex("tau2 (s)", "s")
         fp2_txt = _fmt_freq_tex("f_pico2 (Hz)", 2)
         partes.append(
-            f"- **Arco 2 (Baixa f):** $C_{{2,\\text{{HM}}}} = {c2_hm_txt}$ "
+            f"- **{rotulo_arco2}:** $C_{{2,\\text{{HM}}}} = {c2_hm_txt}$ "
             f"| $\\tau_2 = {tau2_txt}$ "
             f"($f_{{pico,2}} \\approx {fp2_txt}$)"
         )
@@ -1484,13 +1499,17 @@ def _construir_opcoes_fonte_zview(
     origens_eis: Sequence[Mapping[str, Any]],
     pacotes_por_origem: Mapping[str, Mapping[str, Any]],
     arqs_aba3_legado: Sequence[str],
+    *,
+    rotulo_nenhum: str = "Nenhum (usar arquivo enviado acima)",
+    prefixo_aba3: str = "📂 Reutilizar da Aba 3:",
+    rotulos_demos: Optional[Mapping[str, str]] = None,
 ) -> Tuple[List[str], Dict[str, str], Dict[str, Tuple[str, str, int, int, Dict[str, Any]]], int]:
     """
     Constrói opções de origem compartilhada/demo usando IDs estáveis `(origem_id, nome_arquivo/sha1)`
     separados dos rótulos exibidos em `format_func`, preservando seleção ao renomear legendas.
     """
     opcoes_ids: List[str] = ["__none__"]
-    rotulos_por_id: Dict[str, str] = {"__none__": "Nenhum (usar arquivo enviado acima)"}
+    rotulos_por_id: Dict[str, str] = {"__none__": rotulo_nenhum}
     mapa_opcoes_share: Dict[str, Tuple[str, str, int, int, Dict[str, Any]]] = {}
 
     vistos_id_share: set[str] = set()
@@ -1541,18 +1560,18 @@ def _construir_opcoes_fonte_zview(
     for k_a in arqs_aba3_legado:
         opt_id_a3 = f"aba3::{k_a}"
         opcoes_ids.append(opt_id_a3)
-        rotulos_por_id[opt_id_a3] = f"📂 Reutilizar da Aba 3: {k_a}"
+        rotulos_por_id[opt_id_a3] = f"{prefixo_aba3} {k_a}"
         n_compartilhados += 1
 
-    demos = (
+    demos_padrao = (
         ("demo::1_arco_po", "🧪 Exemplo 1: P3HT Pó (1 Semicírculo Homogêneo)"),
         ("demo::2_arcos_palha", "🧪 Exemplo 2: P3HT 'Palha' (2 Semicírculos / 2 Picos no Bode)"),
         ("demo::warburg", "🧪 Exemplo 3: Filme com Difusão de Umidade (Warburg)"),
         ("demo::2_arcos_indutor", "🧪 Exemplo 4: Alta Frequência com Indutância de Cabo (L1)"),
     )
-    for d_id, d_lbl in demos:
+    for d_id, d_lbl_padrao in demos_padrao:
         opcoes_ids.append(d_id)
-        rotulos_por_id[d_id] = d_lbl
+        rotulos_por_id[d_id] = rotulos_demos.get(d_id, d_lbl_padrao) if rotulos_demos else d_lbl_padrao
 
     return opcoes_ids, rotulos_por_id, mapa_opcoes_share, n_compartilhados
 
@@ -1574,24 +1593,120 @@ def _podar_sliders_zview(
     return removidas
 
 
+def _tr(chave: str, **kwargs: Any) -> str:
+    idioma = st.session_state.get("idioma", DEFAULT_LOCALE)
+    return t(f"addons.zview_preditor.{chave}", lang=idioma, **kwargs)
+
+
+def _nome_curto_modelo_ui(res: ResultadoCircuito) -> str:
+    mapa = {
+        "R_CPE_NO_RS": _tr("modelo_r_cpe_no_rs_nome"),
+        "RS_R_CPE": _tr("modelo_rs_r_cpe_nome"),
+        "RS_R_C": _tr("modelo_rs_r_c_nome"),
+        "VOIGT_2_NO_RS": _tr("modelo_voigt_2_no_rs_nome"),
+        "RS_VOIGT_2": _tr("modelo_rs_voigt_2_nome"),
+        "LADDER_NESTED_2": _tr("modelo_ladder_nested_2_nome"),
+        "RANDLES_WARBURG": _tr("modelo_randles_warburg_nome"),
+        "VOIGT2_WARBURG": _tr("modelo_voigt2_warburg_nome"),
+    }
+    base = mapa.get(res.id_modelo, res.nome_curto)
+    return f"{base}{_tr('sufixo_indutor_l1')}" if res.tem_l1 else base
+
+
+def _interpretacao_fisica_ui(res: ResultadoCircuito) -> str:
+    mapa = {
+        "R_CPE_NO_RS": _tr("modelo_r_cpe_no_rs_fisica"),
+        "RS_R_CPE": _tr("modelo_rs_r_cpe_fisica"),
+        "RS_R_C": _tr("modelo_rs_r_c_fisica"),
+        "VOIGT_2_NO_RS": _tr("modelo_voigt_2_no_rs_fisica"),
+        "RS_VOIGT_2": _tr("modelo_rs_voigt_2_fisica"),
+        "LADDER_NESTED_2": _tr("modelo_ladder_nested_2_fisica"),
+        "RANDLES_WARBURG": _tr("modelo_randles_warburg_fisica"),
+        "VOIGT2_WARBURG": _tr("modelo_voigt2_warburg_fisica"),
+    }
+    base = mapa.get(res.id_modelo, res.interpretacao_fisica)
+    return f"{base} {_tr('fisica_sufixo_l1')}" if res.tem_l1 else base
+
+
+def _passos_zview_ui(res: ResultadoCircuito) -> List[str]:
+    mapa: Dict[str, List[str]] = {
+        "R_CPE_NO_RS": [
+            _tr("modelo_r_cpe_no_rs_passo_1"),
+            _tr("modelo_r_cpe_no_rs_passo_2"),
+            _tr("modelo_r_cpe_no_rs_passo_3"),
+            _tr("modelo_r_cpe_no_rs_passo_4"),
+        ],
+        "RS_R_CPE": [
+            _tr("modelo_rs_r_cpe_passo_1"),
+            _tr("modelo_rs_r_cpe_passo_2"),
+            _tr("modelo_rs_r_cpe_passo_3"),
+        ],
+        "RS_R_C": [
+            _tr("modelo_rs_r_c_passo_1"),
+            _tr("modelo_rs_r_c_passo_2"),
+            _tr("modelo_rs_r_c_passo_3"),
+        ],
+        "VOIGT_2_NO_RS": [
+            _tr("modelo_voigt_2_no_rs_passo_1"),
+            _tr("modelo_voigt_2_no_rs_passo_2"),
+            _tr("modelo_voigt_2_no_rs_passo_3"),
+            _tr("modelo_voigt_2_no_rs_passo_4"),
+        ],
+        "RS_VOIGT_2": [
+            _tr("modelo_rs_voigt_2_passo_1"),
+            _tr("modelo_rs_voigt_2_passo_2"),
+            _tr("modelo_rs_voigt_2_passo_3"),
+        ],
+        "LADDER_NESTED_2": [
+            _tr("modelo_ladder_nested_2_passo_1"),
+            _tr("modelo_ladder_nested_2_passo_2"),
+            _tr("modelo_ladder_nested_2_passo_3"),
+        ],
+        "RANDLES_WARBURG": [
+            _tr("modelo_randles_warburg_passo_1"),
+            _tr("modelo_randles_warburg_passo_2"),
+            _tr("modelo_randles_warburg_passo_3"),
+        ],
+        "VOIGT2_WARBURG": [
+            _tr("modelo_voigt2_warburg_passo_1"),
+            _tr("modelo_voigt2_warburg_passo_2"),
+        ],
+    }
+    passos = list(mapa.get(res.id_modelo, res.passos_zview))
+    return ([_tr("passo_indutor_l1")] + passos) if res.tem_l1 else passos
+
+
+def _traduzir_penalidade_motivo_ui(motivo_bruto: str) -> str:
+    mapa = {
+        "Ajuste bem condicionado": _tr("motivo_bem_condicionado"),
+        "Rs desprezível / erro alto": _tr("motivo_rs_desprezivel"),
+        "L1 mal condicionado (erro >55%)": _tr("motivo_l1_mal_cond"),
+        "Constantes τ1 e τ2 sobrepostas/redundantes": _tr("motivo_tau_sobrepostas"),
+        "2º arco <2,5% da resistência total": _tr("motivo_arco2_pequeno"),
+        "Sem cauda difusional clara": _tr("motivo_sem_warburg"),
+        "Parâmetros mal condicionados (erro >65%)": _tr("motivo_params_mal_cond"),
+    }
+    partes = [p.strip() for p in str(motivo_bruto or "").split(";") if p.strip()]
+    return "; ".join(mapa.get(p, p) for p in partes) if partes else str(motivo_bruto or "")
+
+
 def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     usar_virgula = bool(cfg_plot.get("usar_virgula", True))
 
     cabecalho_secao(
-        "🧠 Preditor Automático de Circuito Equivalente para o ZView 2.9c",
-        "Analisa a topologia espectral da Solartron, valida Kramers-Kronig (Lin-KK), ajusta todos os modelos "
-        "candidatos via CNLS com cache instantâneo e entrega o diagrama + parâmetros prontos para o ZView.",
+        _tr("cabecalho_titulo"),
+        _tr("cabecalho_descricao"),
     )
 
     if not SCIPY_AVAILABLE:
-        st.error("A biblioteca `scipy` não está instalada. Execute `pip install scipy` no terminal e reinicie.")
+        st.error(_tr("erro_scipy_ausente"))
         return
 
     col_src1, col_src2 = st.columns([1.9, 1.3])
     with col_src1:
         arquivos_zv = uploader_arquivos(
             "zv",
-            "Carregar espectro individual da Solartron (.z, .txt, .csv, .dat)",
+            _tr("uploader_label"),
             tipos=("z", "dat", "txt", "csv"),
             key_uploader="zv_uploader",
         )
@@ -1613,10 +1728,19 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             if "eis_solartron" in ids_origens_eis
             else list(st.session_state.get("eis_carregados_aba3", {}).keys())
         )
+        rotulos_demos_ui = {
+            "demo::1_arco_po": _tr("demo_1_arco_po"),
+            "demo::2_arcos_palha": _tr("demo_2_arcos_palha"),
+            "demo::warburg": _tr("demo_warburg"),
+            "demo::2_arcos_indutor": _tr("demo_2_arcos_indutor"),
+        }
         opcoes_ids, rotulos_por_id, mapa_opcoes_share, n_disp_share = _construir_opcoes_fonte_zview(
             origens_eis,
             pacotes_por_origem,
             arqs_aba3,
+            rotulo_nenhum=_tr("fonte_nenhum"),
+            prefixo_aba3=_tr("fonte_prefixo_aba3"),
+            rotulos_demos=rotulos_demos_ui,
         )
 
         sel_atual_zv = st.session_state.get("zv_src_sel")
@@ -1628,7 +1752,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 st.session_state.pop("zv_src_sel", None)
 
         fonte_aux = st.selectbox(
-            "Ou reutilize um espectro compartilhado / exemplo de calibração:",
+            _tr("fonte_aux_label"),
             options=opcoes_ids,
             index=0,
             format_func=lambda oid: rotulos_por_id.get(oid, str(oid)),
@@ -1638,15 +1762,19 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         if fonte_aux in mapa_opcoes_share and not arquivos_zv:
             _, orot_sel, over_sel, n_ativos_sel, _ = mapa_opcoes_share[fonte_aux]
             st.info(
-                f"🔗 **Origem compartilhada ativa:** **{orot_sel}** — "
-                f"**{n_ativos_sel}** espectro(s) ativo(s) (versão {over_sel})."
+                _tr(
+                    "info_origem_compartilhada",
+                    origem=orot_sel,
+                    qtd=n_ativos_sel,
+                    versao=over_sel,
+                )
             )
             c_zv_s, c_zv_d = st.columns(2)
             c_zv_s.button(
-                "🔄 Sincronizar",
+                _tr("btn_sincronizar"),
                 key="zv_btn_sync_aba3",
                 use_container_width=True,
-                help="Relê os espectros ativos publicados pela origem selecionada.",
+                help=_tr("help_btn_sincronizar"),
             )
 
             def _desvincular_zv_cb() -> None:
@@ -1654,22 +1782,22 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 _podar_sliders_zview(None)
 
             c_zv_d.button(
-                "🔓 Desvincular / Usar upload próprio",
+                _tr("btn_desvincular"),
                 key="zv_btn_desv_share",
                 on_click=_desvincular_zv_cb,
                 use_container_width=True,
-                help="Encerra o vínculo compartilhado e retorna ao modo de upload próprio.",
+                help=_tr("help_btn_desvincular"),
             )
         else:
             versao_aba3 = int(st.session_state.get("eis_aba3_versao", 0))
             st.caption(
-                f"🔗 Compartilhados: {n_disp_share} espectro(s) disponível(is) · sincronização Aba 3 nº {versao_aba3}."
+                _tr("caption_compartilhados", qtd=n_disp_share, versao=versao_aba3)
             )
             st.button(
-                "🔄 Sincronizar espectros compartilhados",
+                _tr("btn_sync_compartilhados"),
                 key="zv_btn_sync_aba3",
                 use_container_width=True,
-                help="Relê os espectros ativos publicados pelos demais módulos EIS.",
+                help=_tr("help_btn_sync_compartilhados"),
             )
 
     opcoes_parser, slot_diag = render_painel_override_parser("zv")
@@ -1684,7 +1812,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             entrada,
             _extrair_solartron_zview_ui,
             nome_kwarg="nome_arquivo",
-            contexto_erro="arquivo Solartron",
+            contexto_erro=_tr("ctx_arquivo_solartron"),
         )
         if not lidos:
             _podar_sliders_zview(None)
@@ -1762,9 +1890,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     if df_alvo_zv is None or df_alvo_zv.empty:
         _podar_sliders_zview(None)
-        msg_sem_dados(
-            "Envie um espectro individual da Solartron ou selecione um espectro da Aba 3 / exemplo de calibração."
-        )
+        msg_sem_dados(_tr("sem_dados_msg"))
         return
 
     zc1, zc2, zc3, zc4 = st.columns([1.6, 1.2, 1.3, 0.9])
@@ -1774,38 +1900,49 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     _podar_sliders_zview(chave_slider_zv)
     if chave_slider_zv is not None:
         faixa_log_f = zc1.slider(
-            "Janela de Frequência — log₁₀(f / Hz)",
+            _tr("slider_freq_label"),
             min_value=log_f_min,
             max_value=log_f_max,
             value=(log_f_min, log_f_max),
             step=0.1,
-            help="Permite cortar ruído extremo de alta frequência ou deriva em mHz antes do ajuste.",
+            help=_tr("slider_freq_help"),
             key=chave_slider_zv,
         )
     else:
         faixa_log_f = (log_f_min, log_f_max)
     opcoes_peso_zv = ["Modulus (Padrão ZView)", "Proporcional à Escala Máxima"]
+    rotulos_peso_zv = {
+        "Modulus (Padrão ZView)": _tr("peso_modulus"),
+        "Proporcional à Escala Máxima": _tr("peso_proporcional"),
+    }
     opcoes_l1_zv = [
         "Automático (Se Z'' > 0 em alta f)",
         "Forçar inclusão de L1 em série",
         "Sem indutor L1 (Apenas R/C/CPE/W)",
     ]
+    rotulos_l1_zv = {
+        "Automático (Se Z'' > 0 em alta f)": _tr("l1_auto"),
+        "Forçar inclusão de L1 em série": _tr("l1_forcar"),
+        "Sem indutor L1 (Apenas R/C/CPE/W)": _tr("l1_sem"),
+    }
     opcoes_unid_zv = ["kΩ", "Ω", "MΩ"]
     modo_peso_zv = zc2.selectbox(
-        "Ponderação CNLS",
+        _tr("ponderacao_cnls_label"),
         opcoes_peso_zv,
         index=obter_indice_opcao_sessao(st.session_state, "zview", "zv_peso", opcoes_peso_zv, 0),
+        format_func=lambda opt: rotulos_peso_zv.get(opt, opt),
         key="zv_peso",
     )
     modo_indutor_zv = zc3.selectbox(
-        "Indutor Série L1 (Alta Freq.)",
+        _tr("indutor_l1_label"),
         opcoes_l1_zv,
         index=obter_indice_opcao_sessao(st.session_state, "zview", "zv_l1_mode", opcoes_l1_zv, 0),
-        help="Compensa a reatância indutiva dos cabos/ponteiras da Solartron em altas frequências.",
+        format_func=lambda opt: rotulos_l1_zv.get(opt, opt),
+        help=_tr("indutor_l1_help"),
         key="zv_l1_mode",
     )
     unid_zv_plot = zc4.selectbox(
-        "Unidade Gráfica",
+        _tr("unidade_grafica_label"),
         opcoes_unid_zv,
         index=obter_indice_opcao_sessao(st.session_state, "zview", "zv_unid_p", opcoes_unid_zv, 0),
         key="zv_unid_p",
@@ -1824,7 +1961,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     )
 
     if len(df_fit) < 8:
-        msg_aviso("Selecione uma janela de frequência com pelo menos 8 pontos experimentais.")
+        msg_aviso(_tr("aviso_min_8_pontos"))
         return
 
     f_tup = tuple(float(x) for x in df_fit["Freq"].values)
@@ -1832,7 +1969,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     zi_tup = tuple(float(x) for x in df_fit["Z_imag"].values)
 
     try:
-        with st.spinner("Ajustando biblioteca de circuitos ZView (resultado em cache para troca instantânea)..."):
+        with st.spinner(_tr("spinner_ajustando")):
             ranking_raw, diag_info = executar_predicao_cnls_cached(
                 f_tup,
                 zr_tup,
@@ -1846,7 +1983,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     ranking_modelos = [ResultadoCircuito(**d) for d in ranking_raw]
     if not ranking_modelos:
-        st.error("Não foi possível convergir os modelos matemáticos sobre os dados fornecidos.")
+        st.error(_tr("erro_convergencia"))
         return
 
     if amostra_registro is not None:
@@ -1865,62 +2002,79 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         )
 
     # 1. DIAGNÓSTICO AUTOMÁTICO DO ESPECTRO
-    st.markdown("#### 1. Diagnóstico Físico Automatizado do Espectro Solartron")
+    st.markdown(f"#### {_tr('sec1_titulo')}")
     d1, d2, d3, d4 = st.columns(4)
     picos_txt = ", ".join(
         [f"{fp:.1f} Hz" if fp < 1000 else f"{fp / 1e3:.1f} kHz" for fp in diag_info["picos_freq"]]
     )
-    d1.metric("Constantes Capacitivas", f"{diag_info['n_picos']} pico(s)", f"f_pico: {picos_txt}")
-    d2.metric(
-        "Resistência Série (Rs em Alta f)",
-        f"{diag_info['zr_hf']:.1f} Ω",
-        "Relevante no circuito" if diag_info["rs_relevante"] else "Desprezível (<0,8% de Z'máx)",
+    d1.metric(
+        _tr("metrica_constantes_cap"),
+        _tr("metrica_n_picos", qtd=diag_info["n_picos"]),
+        _tr("metrica_fpico_delta", picos=picos_txt),
     )
+    d2.metric(
+        _tr("metrica_rs_hf"),
+        f"{diag_info['zr_hf']:.1f} Ω",
+        _tr("metrica_rs_relevante") if diag_info["rs_relevante"] else _tr("metrica_rs_desprezivel"),
+    )
+    sim_txt = _tr("sim")
+    nao_txt = _tr("nao")
     d3.metric(
-        "Indutância HF / Warburg BF",
-        f"L1: {'Sim' if diag_info['tem_indutancia_hf'] else 'Não'} | W: {'Sim' if diag_info['tem_warburg'] else 'Não'}",
-        f"L_est ≈ {diag_info['l1_seed'] * 1e6:.2f} µH" if diag_info["tem_indutancia_hf"] else "Sem cauda indutiva",
+        _tr("metrica_ind_warburg"),
+        f"L1: {sim_txt if diag_info['tem_indutancia_hf'] else nao_txt} | W: {sim_txt if diag_info['tem_warburg'] else nao_txt}",
+        _tr("metrica_l_est", valor=f"{diag_info['l1_seed'] * 1e6:.2f}") if diag_info["tem_indutancia_hf"] else _tr("metrica_sem_cauda_ind"),
     )
     kk_val = diag_info["kk_erro_pct"]
-    kk_status = "Causal e estacionário (<1,5%)" if (np.isfinite(kk_val) and kk_val < 1.5) else "Verificar deriva/ruído"
-    d4.metric("Validação Kramers-Kronig (Lin-KK)", f"{kk_val:.2f} %" if np.isfinite(kk_val) else "—", kk_status)
+    kk_status = _tr("metrica_linkk_ok") if (np.isfinite(kk_val) and kk_val < 1.5) else _tr("metrica_linkk_verificar")
+    d4.metric(_tr("metrica_linkk"), f"{kk_val:.2f} %" if np.isfinite(kk_val) else "—", kk_status)
 
     if diag_info["tem_indutancia_hf"]:
-        st.info(
-            "💡 **Indutância em Alta Frequência Detectada ($Z'' > 0$ / $-Z'' < 0$):** O motor incluiu automaticamente "
-            "modelos com indutor série **`L1`** na competição. Alternativamente, você pode cortar o extremo de alta "
-            "frequência no seletor `log₁₀(f)` acima e exportar o espectro limpo `.z` direto para o ZView."
-        )
+        st.info(_tr("info_indutancia_hf"))
 
     # 2. RANKING ESTATÍSTICO
-    st.markdown("#### 2. Ranking Estatístico de Modelos Equivalentes (AIC / BIC / χ²)")
+    st.markdown(f"#### {_tr('sec2_titulo')}")
     linhas_rank = []
     for idx_r, r_mod in enumerate(ranking_modelos):
         status_str = (
-            "🏆 1º RECOMENDADO"
+            _tr("rank_recomendado")
             if idx_r == 0
-            else ("✅ Alternativa Viável" if idx_r == 1 else "⚪ Secundário")
+            else (_tr("rank_alternativa") if idx_r == 1 else _tr("rank_secundario"))
         )
         linhas_rank.append(
             {
                 "Posição": status_str,
                 "Circuito ZView": r_mod.codigo_zview,
-                "Modelo Físico": r_mod.nome_curto,
+                "Modelo Físico": _nome_curto_modelo_ui(r_mod),
                 "Nº Parâm.": len(r_mod.param_nomes),
                 "Erro Médio |ΔZ| (%)": round(r_mod.erro_medio_pct, 2),
                 "χ² Reduzido": f"{r_mod.chi2_red:.3e}",
                 "BIC (Menor = Melhor)": round(r_mod.bic, 1),
-                "Diagnóstico Numérico": r_mod.penalidade_motivo,
+                "Diagnóstico Numérico": _traduzir_penalidade_motivo_ui(r_mod.penalidade_motivo),
             }
         )
-    st.dataframe(pd.DataFrame(linhas_rank), use_container_width=True, hide_index=True)
+    colunas_rank = {
+        "Posição": _tr("col_posicao"),
+        "Circuito ZView": _tr("col_circuito_zview"),
+        "Modelo Físico": _tr("col_modelo_fisico"),
+        "Nº Parâm.": _tr("col_n_params"),
+        "Erro Médio |ΔZ| (%)": _tr("col_erro_medio"),
+        "χ² Reduzido": _tr("col_chi2_red"),
+        "BIC (Menor = Melhor)": _tr("col_bic"),
+        "Diagnóstico Numérico": _tr("col_diag_numerico"),
+    }
+    st.dataframe(
+        pd.DataFrame(linhas_rank),
+        use_container_width=True,
+        hide_index=True,
+        column_config=colunas_rank,
+    )
 
     opcoes_inspecao = [
-        f"{'🏆 ' if i == 0 else ''}{m.codigo_zview} — {m.nome_curto} (Erro: {m.erro_medio_pct:.2f}%)"
+        f"{'🏆 ' if i == 0 else ''}{m.codigo_zview} — {_nome_curto_modelo_ui(m)} ({_tr('label_erro_curto', valor=f'{m.erro_medio_pct:.2f}')})"
         for i, m in enumerate(ranking_modelos)
     ]
     idx_escolhido = st.selectbox(
-        "Inspecionar Diagrama, Chutes Iniciais e Curva Ajustada do Modelo:",
+        _tr("sel_inspecionar_modelo"),
         options=range(len(opcoes_inspecao)),
         format_func=lambda i: opcoes_inspecao[i],
         index=0,
@@ -1929,8 +2083,15 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     modelo_ativo = ranking_modelos[idx_escolhido]
 
     # 3. DIAGRAMA ELÉTRICO + TABELA E EXPORTAÇÃO LIMPA PARA O ZVIEW
-    st.markdown("#### 3. Diagrama Esquemático e Parâmetros Limpos para o ZView 2.9c")
-    fig_circ = desenhar_esquema_zview(modelo_ativo, usar_virgula=usar_virgula)
+    st.markdown(f"#### {_tr('sec3_titulo')}")
+    fig_circ = desenhar_esquema_zview(
+        modelo_ativo,
+        usar_virgula=usar_virgula,
+        titulo_prefixo=_tr("esquema_titulo_prefixo"),
+        rotulo_r1_hf=_tr("esquema_r1_hf"),
+        rotulo_r2_lf=_tr("esquema_r2_lf"),
+        rotulo_cpe1_filme=_tr("esquema_cpe1_filme"),
+    )
     try:
         st.pyplot(fig_circ)
         botao_download_figura(fig_circ, f"Esquema_ZView_{modelo_ativo.id_modelo}", cfg_plot, "zv_schem")
@@ -1939,20 +2100,20 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
 
     col_guia, col_chutes = st.columns([1.1, 1.4])
     with col_guia:
-        st.success(f"**Interpretação Física:** {modelo_ativo.interpretacao_fisica}")
-        st.markdown("**Passo a passo na janela `Equivalent Circuits` do ZView:**")
-        for num_p, texto_passo in enumerate(modelo_ativo.passos_zview, start=1):
+        st.success(_tr("interpretacao_fisica_box", texto=_interpretacao_fisica_ui(modelo_ativo)))
+        st.markdown(_tr("passos_zview_titulo"))
+        for num_p, texto_passo in enumerate(_passos_zview_ui(modelo_ativo), start=1):
             st.markdown(f"{num_p}. {texto_passo}")
 
         # Bloco copiável direto (sempre com ponto decimal padrão ZView)
-        linhas_clip = [f"# Circuito ZView: {modelo_ativo.codigo_zview}"]
+        linhas_clip = [_tr("clip_cabecalho", codigo=modelo_ativo.codigo_zview)]
         for p_nome in modelo_ativo.param_nomes:
             linhas_clip.append(f"{p_nome:<10} = {fmt_eng_zview(modelo_ativo.param_valores[p_nome])}")
-        st.markdown("**Cola Rápida (Valores em Padrão Ponto Decimal do ZView):**")
+        st.markdown(_tr("cola_rapida_titulo"))
         st.code("\n".join(linhas_clip), language="ini")
 
     with col_chutes:
-        st.markdown("**Tabela de Chutes Iniciais Pré-Convergidos (CNLS):**")
+        st.markdown(_tr("tabela_chutes_titulo"))
         linhas_params = []
         for p_nome in modelo_ativo.param_nomes:
             val_p = modelo_ativo.param_valores[p_nome]
@@ -1981,11 +2142,34 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 }
             )
         df_chutes = pd.DataFrame(linhas_params)
-        st.dataframe(df_chutes, use_container_width=True, hide_index=True)
+        df_chutes_exib = df_chutes.copy()
+        df_chutes_exib["Unidade"] = df_chutes_exib["Unidade"].replace("adim. (0–1)", _tr("unid_adimensional"))
+        df_chutes_exib["Modo Sugerido"] = df_chutes_exib["Modo Sugerido"].replace(
+            "Fixed (1ª rodada) -> Free (+)",
+            _tr("modo_sug_fixed_free"),
+        )
+        colunas_chutes = {
+            "Elemento ZView": _tr("col_elemento_zview"),
+            "Valor Inicial (ZView)": _tr("col_valor_inicial"),
+            "Unidade": _tr("col_unidade"),
+            "Modo Sugerido": _tr("col_modo_sugerido"),
+            "Incerteza (%)": _tr("col_incerteza"),
+        }
+        st.dataframe(
+            df_chutes_exib,
+            use_container_width=True,
+            hide_index=True,
+            column_config=colunas_chutes,
+        )
 
         if modelo_ativo.derivados:
-            st.markdown("**Capacitâncias Efetivas Reais Extraídas (Hsu-Mansfeld & Brug):**")
-            partes_deriv = _formatar_derivados_zview_markdown(modelo_ativo.derivados)
+            st.markdown(_tr("cap_efetivas_titulo"))
+            partes_deriv = _formatar_derivados_zview_markdown(
+                modelo_ativo.derivados,
+                rotulo_arco1=_tr("deriv_arco1"),
+                rotulo_arco2=_tr("deriv_arco2"),
+                sem_rs_texto=_tr("deriv_sem_rs"),
+            )
             if partes_deriv:
                 st.markdown("\n".join(partes_deriv))
 
@@ -2017,12 +2201,12 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 f"Parametros_ZView_{nome_alvo_zv}",
                 cfg_plot,
                 "zv_params",
-                label="📋 Baixar Parâmetros ZView (.CSV)",
+                label=_tr("btn_baixar_params_csv"),
             )
         with c_exp2:
             nome_z_limpo = re.sub(r"[^\w\-]+", "_", nome_alvo_zv.rsplit(".", 1)[0]).strip("_") or "espectro"
             st.download_button(
-                label="💾 Exportar Espectro Filtrado (.z p/ ZView)",
+                label=_tr("btn_exportar_zplot"),
                 data=_exportar_formato_zplot_ascii(df_fit),
                 file_name=f"{nome_z_limpo}_filtrado.z",
                 mime="text/plain",
@@ -2031,20 +2215,27 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             )
 
     # 4. GRÁFICOS DE CONFERÊNCIA DO AJUSTE (NYQUIST, BODE E RESÍDUOS)
-    st.markdown("#### 4. Conferência Visual do Ajuste (Experimental Solartron vs. Circuito Previsto)")
+    st.markdown(f"#### {_tr('sec4_titulo')}")
     c_es1, c_es2, c_es3, c_es4, c_es5 = st.columns([1.45, 0.85, 0.85, 1.0, 0.95])
+    opcoes_esc_v4 = [
+        "Igualada Automática (Z' e -Z'' na mesma escala)",
+        "Manual (definir mín. e máx.)",
+        "Automática Independente",
+    ]
+    rotulos_esc_v4 = {
+        "Igualada Automática (Z' e -Z'' na mesma escala)": _tr("escala_v4_igualada"),
+        "Manual (definir mín. e máx.)": _tr("escala_v4_manual"),
+        "Automática Independente": _tr("escala_v4_auto_indep"),
+    }
     modo_esc_v4 = c_es1.selectbox(
-        "Escala de Z' e -Z''",
-        [
-            "Igualada Automática (Z' e -Z'' na mesma escala)",
-            "Manual (definir mín. e máx.)",
-            "Automática Independente",
-        ],
+        _tr("escala_v4_label"),
+        opcoes_esc_v4,
         index=0,
+        format_func=lambda opt: rotulos_esc_v4.get(opt, opt),
         key="zv_v4_modo_escala",
     )
     min_esc_v4 = c_es2.number_input(
-        f"Mín. ({unid_zv_plot})",
+        _tr("min_v4_label", unidade=unid_zv_plot),
         value=0.0,
         step=10.0,
         format="%.2f",
@@ -2052,7 +2243,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         key="zv_v4_min_escala",
     )
     max_esc_v4 = c_es3.number_input(
-        f"Máx. ({unid_zv_plot})",
+        _tr("max_v4_label", unidade=unid_zv_plot),
         value=1400.0,
         min_value=0.0001,
         step=50.0,
@@ -2061,14 +2252,20 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         key="zv_v4_max_escala",
     )
     notacao_pot_v4 = c_es4.checkbox(
-        "Freq. em 10ⁿ",
+        _tr("chk_freq_pot10_v4"),
         value=True,
         key="zv_v4_pot10",
     )
+    opcoes_layout_v4 = ["Separados (2 linhas)", "Lado a lado (3 painéis)"]
+    rotulos_layout_v4 = {
+        "Separados (2 linhas)": _tr("layout_separados"),
+        "Lado a lado (3 painéis)": _tr("layout_lado_a_lado"),
+    }
     layout_v4 = c_es5.selectbox(
-        "Layout",
-        ["Separados (2 linhas)", "Lado a lado (3 painéis)"],
+        _tr("layout_v4_label"),
+        opcoes_layout_v4,
         index=0,
+        format_func=lambda opt: rotulos_layout_v4.get(opt, opt),
         key="zv_v4_layout",
     )
 
@@ -2091,7 +2288,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
         [_zv_ser_exp, _zv_ser_fit, _zv_ser_zre, _zv_ser_zim],
         cfg_plot,
         "zv_series",
-        titulo="🎨 Ordem, Legendas e Cores das Séries",
+        titulo=_tr("titulo_series_zv"),
         paleta_padrao=("#222222", "#E60000", "#1F618D", "#C0392B"),
     )
     zv_mapa = {s["nome_original"]: s for s in cfg_series_zv}
@@ -2106,11 +2303,11 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
     cor_zre = zv_mapa[_zv_ser_zre]["cor"]
     rot_zre_raw = zv_mapa[_zv_ser_zre]["rotulo"]
     lbl_zre_bode = "Z' Fit" if rot_zre_raw == _zv_ser_zre else rot_zre_raw
-    lbl_zre_res = "Resíduo ΔZ' / |Z| (%)" if rot_zre_raw == _zv_ser_zre else rot_zre_raw
+    lbl_zre_res = _tr("legenda_residuo_re") if rot_zre_raw == _zv_ser_zre else rot_zre_raw
     cor_zim = zv_mapa[_zv_ser_zim]["cor"]
     rot_zim_raw = zv_mapa[_zv_ser_zim]["rotulo"]
     lbl_zim_bode = "-Z'' Exp." if rot_zim_raw == _zv_ser_zim else rot_zim_raw
-    lbl_zim_res = "Resíduo Δ(-Z'') / |Z| (%)" if rot_zim_raw == _zv_ser_zim else rot_zim_raw
+    lbl_zim_res = _tr("legenda_residuo_im") if rot_zim_raw == _zv_ser_zim else rot_zim_raw
 
     def _aplicar_escala_v4(ax_n, ax_b_left, ax_b_right) -> None:
         if modo_esc_v4.startswith("Igualada"):
@@ -2154,7 +2351,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 ax_n.plot(zr_c, mzi_c, "-", color=cor_fit, linewidth=2.0, label=lbl_fit_nyq, zorder=3 + idx_ord)
         ax_n.set_xlabel(f"Z' ({unid_zv_plot})", fontsize=cfg_plot["font_labels"])
         ax_n.set_ylabel(f"-Z'' ({unid_zv_plot})", fontsize=cfg_plot["font_labels"])
-        ax_n.set_title("Nyquist (Exp. vs Fit)", fontsize=cfg_plot["font_labels"])
+        ax_n.set_title(_tr("titulo_plot_nyquist"), fontsize=cfg_plot["font_labels"])
         legenda_origin(ax_n, cfg_plot, loc="best", fontsize=max(8, cfg_plot["font_legend"] - 1))
         aplicar_estilo_origin(ax_n, cfg_plot)
 
@@ -2186,10 +2383,10 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                 )
                 handles_bode.append(h_fit)
         formatar_eixo_freq_bode(ax_b_left, usar_virgula=usar_virgula, notacao_potencia=notacao_pot_v4)
-        ax_b_left.set_xlabel("Frequência (Hz)", fontsize=cfg_plot["font_labels"])
+        ax_b_left.set_xlabel(_tr("eixo_freq_hz"), fontsize=cfg_plot["font_labels"])
         ax_b_left.set_ylabel(f"Z' ({unid_zv_plot})", fontsize=cfg_plot["font_labels"], color=cor_zre)
         ax_b_right.set_ylabel(f"-Z'' ({unid_zv_plot})", fontsize=cfg_plot["font_labels"], color=cor_zim)
-        ax_b_left.set_title("Bode (Exp. vs Fit)", fontsize=cfg_plot["font_labels"])
+        ax_b_left.set_title(_tr("titulo_plot_bode"), fontsize=cfg_plot["font_labels"])
         aplicar_estilo_origin(ax_b_left, cfg_plot, log_x=True, right_spine=False)
         aplicar_estilo_origin(ax_b_right, cfg_plot, log_x=True, top_spine=False)
         ax_b_right.grid(False)
@@ -2210,9 +2407,9 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             elif nome_s == _zv_ser_zim:
                 ax_r.plot(f_fit, res_im_pct, "s-", color=cor_zim, markersize=3.8, lw=1.0, label=lbl_zim_res, zorder=3 + idx_ord)
         formatar_eixo_freq_bode(ax_r, usar_virgula=usar_virgula, notacao_potencia=notacao_pot_v4)
-        ax_r.set_xlabel("Frequência (Hz)", fontsize=cfg_plot["font_labels"])
-        ax_r.set_ylabel("Resíduo Relativo (%)", fontsize=cfg_plot["font_labels"])
-        ax_r.set_title("Qualidade dos Resíduos", fontsize=cfg_plot["font_labels"])
+        ax_r.set_xlabel(_tr("eixo_freq_hz"), fontsize=cfg_plot["font_labels"])
+        ax_r.set_ylabel(_tr("eixo_residuo_rel"), fontsize=cfg_plot["font_labels"])
+        ax_r.set_title(_tr("titulo_plot_residuos"), fontsize=cfg_plot["font_labels"])
         legenda_origin(ax_r, cfg_plot, loc="best", fontsize=max(8, cfg_plot["font_legend"] - 1))
         aplicar_estilo_origin(ax_r, cfg_plot, log_x=True)
 
@@ -2267,7 +2464,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
             f"Curvas_CNLS_{nome_alvo_zv}",
             cfg_plot,
             "zv_curves",
-            label="📊 Baixar Curva Experimental + Ajustada (.CSV)",
+            label=_tr("btn_baixar_curvas_csv"),
         )
     else:
         fig_ver, (ax_vn, ax_vb, ax_vr) = plt.subplots(1, 3, figsize=(15.5, 4.6), dpi=140)
@@ -2287,7 +2484,7 @@ def _render_corpo(cfg_plot: dict, coletor: ColetorResultados) -> None:
                     f"Curvas_CNLS_{nome_alvo_zv}",
                     cfg_plot,
                     "zv_curves",
-                    label="📊 Baixar Curva Experimental + Ajustada (.CSV)",
+                    label=_tr("btn_baixar_curvas_csv"),
                 )
         finally:
             plt.close(fig_ver)
