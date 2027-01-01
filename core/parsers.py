@@ -25,6 +25,7 @@ from core.upload_store import (
     obter_numero_sessao,
     salvar_param_sessao,
 )
+from core.i18n import DEFAULT_LOCALE, t as _i18n_t
 
 st: Any = None
 
@@ -36,6 +37,18 @@ def _obter_streamlit() -> Any:
     import streamlit as _st  # noqa: PLC0415
 
     return _st
+
+
+def _idioma_ui(st_mod: Any) -> str:
+    estado = getattr(st_mod, "session_state", None)
+    obter = getattr(estado, "get", None)
+    idioma = obter("idioma", DEFAULT_LOCALE) if callable(obter) else DEFAULT_LOCALE
+    return idioma if isinstance(idioma, str) else DEFAULT_LOCALE
+
+
+def _tr(chave_tr: str, **kwargs: Any) -> str:
+    st_mod = _obter_streamlit()
+    return _i18n_t(chave_tr, lang=_idioma_ui(st_mod), **kwargs)
 
 
 # ==============================================================================
@@ -1560,7 +1573,7 @@ def render_painel_override_parser(key_prefix: str) -> Tuple[OpcoesParser, Any]:
     ss = ss_raw if isinstance(ss_raw, MutableMapping) else None
     ns_p = f"parser_{key_prefix}"
 
-    exp = st_mod.expander("🛠️ Inspecionar Leitura Bruta / Override Manual de Separador e Decimal", expanded=False)
+    exp = st_mod.expander(_tr("core.parsers.expander_title"), expanded=False)
     with exp:
         c1, c2, c3, c4 = st_mod.columns(4)
         sep_map = {
@@ -1582,6 +1595,25 @@ def render_painel_override_parser(key_prefix: str) -> Tuple[OpcoesParser, Any]:
             "Latin-1 (ISO-8859-1)": "latin-1",
             "UTF-16": "utf-16",
         }
+        sep_chaves = dict(zip(sep_map, (
+            "core.parsers.option_sep_auto",
+            "core.parsers.option_sep_comma",
+            "core.parsers.option_sep_semicolon",
+            "core.parsers.option_sep_tab",
+            "core.parsers.option_sep_spaces",
+        )))
+        dec_chaves = dict(zip(dec_map, (
+            "core.parsers.option_decimal_auto",
+            "core.parsers.option_decimal_point",
+            "core.parsers.option_decimal_comma",
+        )))
+        enc_chaves = dict(zip(enc_map, (
+            "core.parsers.option_encoding_auto",
+            "core.parsers.option_encoding_utf8",
+            "core.parsers.option_encoding_cp1252",
+            "core.parsers.option_encoding_latin1",
+            "core.parsers.option_encoding_utf16",
+        )))
         sep_opcoes = list(sep_map.keys())
         dec_opcoes = list(dec_map.keys())
         enc_opcoes = list(enc_map.keys())
@@ -1591,10 +1623,20 @@ def render_painel_override_parser(key_prefix: str) -> Tuple[OpcoesParser, Any]:
         idx_enc = obter_indice_opcao_sessao(ss, ns_p, "enc", enc_opcoes, padrao_index=0)
         skip_def = int(obter_numero_sessao(ss, ns_p, "skp", 0, min_val=0, max_val=500, tipo=int))
 
-        sep_lbl = c1.selectbox("Separador de Colunas", sep_opcoes, index=idx_sep, key=f"p_sep_{key_prefix}")
-        dec_lbl = c2.selectbox("Separador Decimal", dec_opcoes, index=idx_dec, key=f"p_dec_{key_prefix}")
-        enc_lbl = c3.selectbox("Codificação de Texto", enc_opcoes, index=idx_enc, key=f"p_enc_{key_prefix}")
-        skip_ex = c4.number_input("Pular linhas extras (topo)", 0, 500, skip_def, step=1, key=f"p_skp_{key_prefix}")
+        kw_sep = {"index": idx_sep, "key": f"p_sep_{key_prefix}"}
+        kw_dec = {"index": idx_dec, "key": f"p_dec_{key_prefix}"}
+        kw_enc = {"index": idx_enc, "key": f"p_enc_{key_prefix}"}
+        if _idioma_ui(st_mod) != DEFAULT_LOCALE:
+            kw_sep["format_func"] = lambda opcao: _tr(sep_chaves[opcao])
+            kw_dec["format_func"] = lambda opcao: _tr(dec_chaves[opcao])
+            kw_enc["format_func"] = lambda opcao: _tr(enc_chaves[opcao])
+
+        sep_lbl = c1.selectbox(_tr("core.parsers.label_separator"), sep_opcoes, **kw_sep)
+        dec_lbl = c2.selectbox(_tr("core.parsers.label_decimal"), dec_opcoes, **kw_dec)
+        enc_lbl = c3.selectbox(_tr("core.parsers.label_encoding"), enc_opcoes, **kw_enc)
+        skip_ex = c4.number_input(
+            _tr("core.parsers.label_skip_extra"), 0, 500, skip_def, step=1, key=f"p_skp_{key_prefix}"
+        )
 
         if ss is not None:
             salvar_param_sessao(ss, ns_p, "sep", sep_lbl)
@@ -1617,22 +1659,31 @@ def exibir_diagnostico_leitura(slot_container: Any, meta: ResultadoLeituraTabela
     if slot_container is None or meta is None:
         return
     st_mod = _obter_streamlit()
-    sep_legivel = {"\t": "TAB (\\t)", r"\s+": "Espaços (\\s+)", ",": "Vírgula (,)", ";": "Ponto-e-vírgula (;)"}.get(
-        meta.sep_usado, meta.sep_usado
-    )
+    sep_chaves = {
+        "\t": "core.parsers.diagnostic_sep_tab",
+        r"\s+": "core.parsers.diagnostic_sep_spaces",
+        ",": "core.parsers.diagnostic_sep_comma",
+        ";": "core.parsers.diagnostic_sep_semicolon",
+    }
+    sep_legivel = _tr(sep_chaves[meta.sep_usado]) if meta.sep_usado in sep_chaves else meta.sep_usado
     with slot_container:
         st_mod.caption(
-            f"**Diagnóstico `{nome_arquivo or '1º arquivo'}`:** "
-            f"Encoding = `{meta.encoding_usado}` | "
-            f"Separador = `{sep_legivel}` | "
-            f"Decimal = `'{meta.decimal_usado}'` | "
-            f"Início da tabela = `linha {meta.linha_inicio_dados + 1}` | "
-            f"Cabeçalho detectado = `{'Sim' if meta.tem_cabecalho else 'Não'}`"
+            _tr(
+                "core.parsers.diagnostic_caption",
+                arquivo=nome_arquivo or _tr("core.parsers.default_first_file"),
+                encoding=meta.encoding_usado,
+                separador=sep_legivel,
+                decimal=meta.decimal_usado,
+                linha=meta.linha_inicio_dados + 1,
+                cabecalho=_tr(
+                    "core.parsers.diagnostic_yes" if meta.tem_cabecalho else "core.parsers.diagnostic_no"
+                ),
+            )
         )
         col_raw, col_df = st_mod.columns([1.1, 1.3])
         with col_raw:
-            st_mod.markdown("**Primeiras linhas brutas do arquivo:**")
+            st_mod.markdown(_tr("core.parsers.raw_lines_title"))
             st_mod.code("\n".join(meta.linhas_brutas_topo[:12]), language="text")
         with col_df:
-            st_mod.markdown("**Prévia da tabela bruta extraída:**")
+            st_mod.markdown(_tr("core.parsers.raw_preview_title"))
             st_mod.dataframe(meta.df.head(6), use_container_width=True, hide_index=True)

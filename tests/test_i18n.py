@@ -75,8 +75,66 @@ assert sys.modules.get("streamlit") is None
         )
         assert proc.returncode == 0, f"Falha headless em core.i18n:\n{proc.stderr}\n{proc.stdout}"
 
+    def test_importa_core_parsers_sem_streamlit(self):
+        script = r"""
+import sys
+sys.modules["streamlit"] = None
+
+from core import parsers
+
+assert parsers.OpcoesParser().sep == "auto"
+assert sys.modules.get("streamlit") is None
+"""
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=str(RAIZ_PROJETO),
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, f"Falha ao importar core.parsers sem streamlit:\n{proc.stderr}\n{proc.stdout}"
+
 
 class TestParidadeCatalogos:
+    def test_paridade_exata_das_chaves_core_parsers_nos_idiomas_suportados(self):
+        esperadas = {
+            "core.parsers.expander_title",
+            "core.parsers.option_sep_auto",
+            "core.parsers.option_sep_comma",
+            "core.parsers.option_sep_semicolon",
+            "core.parsers.option_sep_tab",
+            "core.parsers.option_sep_spaces",
+            "core.parsers.option_decimal_auto",
+            "core.parsers.option_decimal_point",
+            "core.parsers.option_decimal_comma",
+            "core.parsers.option_encoding_auto",
+            "core.parsers.option_encoding_utf8",
+            "core.parsers.option_encoding_cp1252",
+            "core.parsers.option_encoding_latin1",
+            "core.parsers.option_encoding_utf16",
+            "core.parsers.label_separator",
+            "core.parsers.label_decimal",
+            "core.parsers.label_encoding",
+            "core.parsers.label_skip_extra",
+            "core.parsers.diagnostic_sep_tab",
+            "core.parsers.diagnostic_sep_spaces",
+            "core.parsers.diagnostic_sep_comma",
+            "core.parsers.diagnostic_sep_semicolon",
+            "core.parsers.diagnostic_caption",
+            "core.parsers.default_first_file",
+            "core.parsers.diagnostic_yes",
+            "core.parsers.diagnostic_no",
+            "core.parsers.raw_lines_title",
+            "core.parsers.raw_preview_title",
+        }
+        i18n.clear_locale_cache()
+        for locale in i18n.SUPPORTED_LOCALES:
+            catalogo = i18n.load_locale(locale)
+            declaradas = {chave for chave in catalogo if chave.startswith("core.parsers.")}
+            assert declaradas == esperadas, (
+                f"Chaves core.parsers divergentes em {locale}: "
+                f"faltando={sorted(esperadas - declaradas)}, sobrando={sorted(declaradas - esperadas)}"
+            )
+
     def test_paridade_exata_de_chaves_e_placeholders_entre_todos_idiomas(self):
         assert i18n.SUPPORTED_LOCALES == ("pt_br", "en", "es", "fr", "ru")
         i18n.clear_locale_cache()
